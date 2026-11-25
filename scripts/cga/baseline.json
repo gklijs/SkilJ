@@ -7,7 +7,7 @@
     "package": "skilj-core",
     "patch_sha256": "b771644542d9176e189cb0006ff956c615a788a31ab3077579cf8e25d9cb1be8",
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
-    "lock_sha256": "589e85fc64ccdd32e30870d6618ebad8541ff3db0f65ea733af582c910dfe508"
+    "lock_sha256": "6581ee38df32ff6a9b548b8c67fb772338e8d0d1f71407ac96a71bbd47949d81"
   },
   "skipped_generic_targets": {
     "<jsonschema::keywords::additional_items::AdditionalItemsBooleanValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
