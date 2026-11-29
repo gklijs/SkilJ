@@ -919,14 +919,16 @@ pub(crate) async fn inspect(
         let (approval_state, approval_issue) =
             super::concurrent_indexes::approval_index_status(conn, name).await?;
         if let Some(detail) = approval_issue {
-            let code = if approval_state == super::IndexState::Foreign {
-                "approval_index_foreign"
+            refusals.push(if approval_state == super::IndexState::Foreign {
+                Refusal {
+                    code: "approval_index_foreign".into(),
+                    detail,
+                }
             } else {
-                "duplicate_open_proposals"
-            };
-            refusals.push(Refusal {
-                code: code.into(),
-                detail,
+                Refusal {
+                    code: "duplicate_open_proposals".into(),
+                    detail,
+                }
             });
         }
         bounded_contexts.push(report);

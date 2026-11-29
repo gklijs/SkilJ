@@ -75,5 +75,13 @@ changing the skilj version. Without the links, an agent that reads
 cargo test --no-default-features
 ```
 
-What that doesn't cover (tag selection, projection keys, authorization,
+Before starting the server, run the application's doctor (in a project
+generated from skilj-template; the `skilj` guide's "Doctor" section):
+
+```sh
+cargo run --bin doctor               # the declarations, no database
+cargo run --bin doctor -- --local    # the server stopped: local mode's data too
+```
+
+What neither covers (tag selection, projection keys, authorization,
 concurrency) needs the application running against Postgres.

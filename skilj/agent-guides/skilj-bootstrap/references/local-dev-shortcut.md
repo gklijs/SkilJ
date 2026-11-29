@@ -28,10 +28,12 @@ println!("send as `authorization: Bearer {token}`");
 admin.close().await;
 ```
 
-A bounded context added later goes in the list `seed_admin` is given:
-one it wasn't given has no grant, shows up in
-`report.skipped_no_access`, and skilj logs a warning per skipped
-registration (`code=skipped_no_access`, with a hint and a guide).
+A bounded context added later goes in the list `seed_admin` is given -
+in a project generated from skilj-template, `BOUNDED_CONTEXTS` in
+`src/lib.rs`, which the server passes to it: one it wasn't given has no
+grant, shows up in `report.skipped_no_access`, and skilj logs a warning
+per skipped registration (`code=skipped_no_access`, with a hint and a
+guide). `cargo run --bin doctor` reports it before the server starts.
 
 `create_command_token` answers `Error::Database(sqlx::Error::RowNotFound)`
 for a command type that isn't registered, or a bounded context that

@@ -96,6 +96,44 @@ README.md, "Status and stability").
   (`RUST_LOG`, `info` by default) to show them; a project generated from an
   older template that printed `report.skipped_no_access` can drop that.
   (#224)
+- `build()`'s configuration refusals have codes of their own instead of
+  `database_error` (#225, docs/architecture.md §259): `invalid_pool_size`,
+  `blind_index_key_missing`, `invalid_master_key_configuration`,
+  `blind_tag_not_declared`, `blind_tag_mismatch`, `blind_subject_tag_missing`,
+  `blind_subject_tag_is_blind`, `blind_snapshot_conflict`,
+  `invalid_consistency_query`, `retraction_conflict` and
+  `invalid_federation_options`, as the new `skilj_core::Error::Configuration`
+  variant. The message reads as before; code matching
+  `Error::Database(sqlx::Error::Configuration(_))` matches
+  `Error::Configuration { .. }` instead.
+- Local mode no longer stops a server it didn't start (#225). A start that
+  failed - another server running on the data directory - used to stop that
+  server's Postgres as a side effect. Now it fails with
+  `local::Error::InUse`, naming the cause and the command that stops it,
+  `<postgres bin>/pg_ctl stop -D <data dir>`. A Postgres a killed server left
+  running is therefore not stopped by the next start any more: every start
+  fails until that command is run. A start that times out may leave its own
+  server running. A start that fails before its server runs removes the data
+  directory, with `cleanup`, only when it created and initialized it itself.
+  Starts on one data directory take turns, holding a lock on
+  `<data_dir>.lock` (`local::lock_file`) while they make or start the
+  cluster; so do `start_existing` and a `cleanup` shutdown, which holds it
+  until the files are removed. The lock file stays, also after a `cleanup`
+  shutdown. A `LocalPostgres` with `cleanup` dropped without `shutdown`
+  still stops its embedded server, but removes its files only when no start
+  or shutdown holds the data directory's turn at that moment; as root, the
+  system backend's server keeps running when dropped, as before. A
+  `cleanup` shutdown no longer removes `<data_dir>.log` and
+  `<data_dir>.sockets` on the embedded backend, which never makes them, and
+  on the system backend (as root) only when that server's start created
+  them; a file or directory of that name that was there before stays.
+- A project generated from the template keeps what the server adds to the
+  builder in `src/lib.rs`: `BOUNDED_CONTEXTS`, which `seed_admin` is given,
+  and `configure(setup, builder)`, shared by `src/bin/server.rs` and the new
+  `src/bin/doctor.rs`. A project made earlier keeps working; to add the
+  doctor, move those there (the `skilj-bootstrap` guide), and add
+  `default-run = "server"` to its `Cargo.toml`, so a bare `cargo run` still
+  picks the server.
 
 ### Changed
 
@@ -131,6 +169,27 @@ README.md, "Status and stability").
 
 ### Added
 
+- `doctor` (#225, docs/architecture.md §259): `SkiljBuilder::doctor` checks
+  whether an application's types will work before a server starts, and
+  writes nothing. It reports every problem as a finding with a stable code,
+  severity, the bounded context, type and fields it names, and a hint and
+  guide: what `build()` would refuse about the configuration and each
+  declaration, without a database; with one, every type against the stored
+  one (`schema_incompatible` names each field and what changed), the
+  registrations a missing grant skips, the stored blind tags and data keys,
+  and `preflight()`'s report. Warnings `command_reads_nothing`,
+  `command_tag_unmatched` and `encryption_master_key_not_configured`; a name
+  two Rust types register is `duplicate_registration`.
+  `skilj::doctor::run` is the command line of the template's new
+  `cargo run --bin doctor` (`--format json`, `--local` for local mode's
+  data), exiting 1 on an error. New: `skilj::dev::Setup`,
+  `KeyFileProvider::open_without_creating`, `LocalPostgres::start_existing`,
+  `local::Error::InUse` and `NoDatabase`, `schema_incompatibilities`, the
+  `*_declaration_problems` functions and `db::get_event_type_before_upgrade`
+  and `get_command_type_before_upgrade` in `skilj-core`. Doctor can't predict
+  what only writing shows: folding history into a new synchronous
+  projection, migrations, the database role's permissions, a key
+  provider's writes.
 - Hints and guide pointers on codes (#224, docs/architecture.md §258). A
   GraphQL error's `extensions` and a REST error body carry `hint` (what to
   change, one line) and `guide` (`<skill>` or `<skill>#<anchor>`, a section

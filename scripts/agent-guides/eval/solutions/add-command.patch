@@ -1,6 +1,6 @@
-diff -ruN ../pristine/src/bin/server.rs src/bin/server.rs
---- a/src/bin/server.rs	2026-11-11 16:58:41.834420249 +0100
-+++ b/src/bin/server.rs	2026-11-11 16:58:41.847837313 +0100
+diff -ruN a/src/bin/server.rs b/src/bin/server.rs
+--- a/src/bin/server.rs
++++ b/src/bin/server.rs
 @@ -24,7 +24,7 @@
  
  use skilj::Skilj;
@@ -10,9 +10,9 @@ diff -ruN ../pristine/src/bin/server.rs src/bin/server.rs
  
  // A `main` returning `Result` prints its error with `Debug`; this prints
  // the message instead, which for local mode says what to install or set.
-diff -ruN ../pristine/src/wallet.rs src/wallet.rs
---- a/src/wallet.rs	2026-11-11 16:58:41.834468987 +0100
-+++ b/src/wallet.rs	2026-11-11 16:58:41.847497202 +0100
+diff -ruN a/src/wallet.rs b/src/wallet.rs
+--- a/src/wallet.rs
++++ b/src/wallet.rs
 @@ -10,7 +10,9 @@
  //! There's no separate "open wallet" step: the first `Deposit` for a
  //! given `wallet_id` is what brings it into existence - `decide()`
@@ -179,9 +179,9 @@ diff -ruN ../pristine/src/wallet.rs src/wallet.rs
          }
      }
  }
-diff -ruN ../pristine/tests/wallet_fixture.rs tests/wallet_fixture.rs
---- a/tests/wallet_fixture.rs	2026-11-11 16:58:41.834564475 +0100
-+++ b/tests/wallet_fixture.rs	2026-11-11 16:58:41.847919936 +0100
+diff -ruN a/tests/wallet_fixture.rs b/tests/wallet_fixture.rs
+--- a/tests/wallet_fixture.rs
++++ b/tests/wallet_fixture.rs
 @@ -6,10 +6,84 @@
  use skilj_test_fixture::command::GivenEvents as GivenCommandEvents;
  use skilj_test_fixture::projection::GivenEvents as GivenProjectionEvents;

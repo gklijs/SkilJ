@@ -2,6 +2,9 @@
 name = "{{project-name}}"
 version = "0.4.0"
 edition = "2021"
+# `cargo run` starts the server; `cargo run --bin doctor` checks the
+# application before it starts.
+default-run = "server"
 
 [features]
 # Without DATABASE_URL, `cargo run --bin server` starts an embedded Postgres
@@ -32,3 +35,7 @@ ignored = ["jiff"]
 [[bin]]
 name = "server"
 path = "src/bin/server.rs"
+
+[[bin]]
+name = "doctor"
+path = "src/bin/doctor.rs"

@@ -10,36 +10,35 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
  
  // A `main` returning `Result` prints its error with `Debug`; this prints
  // the message instead, which for local mode says what to install or set.
-@@ -67,11 +67,29 @@
-         .and_then(|p| p.parse().ok())
-         .unwrap_or(8080);
- 
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -55,6 +55,23 @@
+     setup: &skilj::dev::Setup,
+     builder: skilj::SkiljBuilder,
+ ) -> Result<skilj::SkiljBuilder, Box<dyn std::error::Error>> {
+-    let _ = setup;
+-    Ok(builder)
 +    // A statement is encrypted under its owner's key, which a master key
 +    // protects: here one in a file, next to the embedded Postgres's data or
 +    // where KEY_FILE says. Losing the file loses every statement. A
 +    // deployment keeps the key in Vault or OpenBao instead
 +    // (`skilj::VaultTransitProvider`).
-+    #[cfg(feature = "local")]
-+    let local_key_file = local_postgres
-+        .as_ref()
-+        .map(|postgres| skilj::local::key_file(postgres.data_dir()));
-+    #[cfg(not(feature = "local"))]
-+    let local_key_file: Option<std::path::PathBuf> = None;
 +    let key_file = match std::env::var("KEY_FILE") {
-+        Ok(path) => path.into(),
-+        Err(_) => local_key_file.unwrap_or_else(|| "skilj.keys.json".into()),
++        Ok(path) => std::path::PathBuf::from(path),
++        Err(_) => match &setup.local_data_dir {
++            Some(data_dir) => data_dir.with_extension("keys.json"),
++            None => std::path::PathBuf::from("skilj.keys.json"),
++        },
 +    };
-+    let keys = skilj::KeyFileProvider::open(&key_file)?;
-+
-     let bounded_context = template_check::wallet::BOUNDED_CONTEXT;
-     let admin =
-         skilj::dev::seed_admin(&database_url, "template_check admin", &[bounded_context]).await?;
- 
-     let (skilj, report) = template_check::register(Skilj::builder(database_url))
-+        .key_provider(keys)
-         .reconciliation_role(admin.external_subject())
-         .build()
-         .await?;
++    // The doctor writes nothing: it reads the key file without creating it.
++    let keys = if setup.create_key_files {
++        skilj::KeyFileProvider::open(&key_file)?
++    } else {
++        skilj::KeyFileProvider::open_without_creating(&key_file)?
++    };
++    Ok(builder.key_provider(keys))
+ }
 diff -ruN a/src/wallet.rs b/src/wallet.rs
 --- a/src/wallet.rs
 +++ b/src/wallet.rs

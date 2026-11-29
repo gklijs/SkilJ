@@ -200,6 +200,58 @@ docs/architecture.md §45 for what this deliberately does and doesn't
 replace - it's a complement to a real Postgres-backed integration test
 (`skilj-demo/tests/banking.rs`), not a substitute for one.
 
+## Doctor
+
+Run the application's `doctor` before starting the server, after every
+change to a type: it says whether the types will work, with every problem
+at once instead of the server stopping at the first, and writes nothing.
+In a project generated from skilj-template:
+
+```sh
+cargo run --bin doctor                 # no database: the declarations only
+cargo run --bin doctor -- --local      # the server stopped: local mode's data too
+```
+
+With `DATABASE_URL` set it checks that database instead of local mode's.
+Exit status 1 means an error: fix it before starting the server. Each line
+is `severity[code] bounded context: kind name (fields): message`, followed
+by `hint:` and `guide:` where a guide section explains the code;
+`--format json` gives the same as JSON. An `error` is something `build()`
+refuses or a registration it skips, a `warning` starts but is likely a
+mistake, `info` is a note (`not_checked` says what wasn't checked, and
+why). Against a database it compares every type with the stored one, so a
+`schema_incompatible` names the field and what changed.
+
+Its own codes:
+
+- **`duplicate_registration`** - two Rust types register the same name in
+  one bounded context (two `#[auto_register]` impls with the same `NAME`,
+  often a copied type). `build()` silently keeps the last one. Give each
+  type its own `NAME`, or delete one.
+- **`command_reads_nothing`** (warning) - a command type has no
+  `tag_mappings()` and no `consistency_query()`, so `decide()` always gets
+  no events. Give it the tag keys of the events it decides on; a command
+  that needs no history says so with
+  `consistency_query()` returning `vec![QueryItemMapping::nothing()]`.
+- **`command_tag_unmatched`** (warning) - a command maps a tag key that no
+  event type of its bounded context maps, so the key selects no event:
+  usually a misspelled key, or one the event types never got. Map the same
+  key on the event types `decide()` needs.
+- **`invalid_consistency_query`** - `build()` refuses the command type's
+  `consistency_query()`: it names an event type its bounded context
+  doesn't register, a tag mapping that isn't one of the command's own
+  `tag_mappings()`, a snapshot item that doesn't fit its snapshot, or
+  `nothing()` next to other items. The message says which.
+
+A project without the `doctor` binary (made before it existed) gets one
+from three lines: `src/bin/doctor.rs` calling `skilj::doctor::run` with the
+crate's `register`, a `configure` holding what `server.rs` adds to the
+builder, and the list of bounded contexts `seed_admin` is given (see the
+`skilj-bootstrap` skill). With a second binary, a bare `cargo run` no
+longer knows which to run: add `default-run = "server"` to `[package]` in
+`Cargo.toml`, as the template has. Until then, run the server and read what
+it logs.
+
 ## If a registration or a submission gets rejected
 
 Don't guess at the cause - [references/common-mistakes.md](references/common-mistakes.md)

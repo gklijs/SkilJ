@@ -43,6 +43,21 @@
 //              tracing::warn!/error!(code = X) (skilj/src/lib.rs)
 //                                            `%"lit"`, or a delegating
 //                                            `%e.code()`
+//              Configuration { code: X, .. } (skilj-core, skilj/src/lib.rs,
+//                                            skilj/src/config_refusals.rs)
+//                                            the literal; `code` in its
+//                                            fn code arm delegates to them
+//              Refusal { code: X, .. }, Refusal::new(X, ..) (skilj-core,
+//                                            skilj/src/lib.rs) the literal
+//                                            (`"lit".into()`), or a
+//                                            delegating `x.code()` /
+//                                            `SkiljRejection::code(&x)`
+//              Finding::error/warning/info(X, ..), Finding::new(_, X, ..)
+//                                            (skilj/src/doctor.rs) the
+//                                            literal, or a delegating
+//                                            `x.code()`; Finding::of and
+//                                            Finding::forwarded pass another
+//                                            producer's code on
 //              Rejected/CommandRejected { kind: "lit".to_string(), .. },
 //              and every snake_case literal of a fn returning a StanceRefusal
 //                                            (skilj-core) a rejection kind
@@ -413,9 +428,13 @@ export function withoutTests(masked, file) {
   return { masked: out.join(''), testFiles };
 }
 
+/** `SkiljBuilder`'s own sources, which construct configuration refusals. */
+const builderSource = file => file === 'skilj/src/lib.rs' || file === 'skilj/src/config_refusals.rs';
+
 /** The sources the producer inventory reads. */
 export const producerSource = file =>
-  /^(skilj-core|skilj-rest|skilj-graphql|skilj-codegen)\/src\/.*\.rs$/.test(file) || file === 'skilj/src/lib.rs';
+  /^(skilj-core|skilj-rest|skilj-graphql|skilj-codegen)\/src\/.*\.rs$/.test(file) ||
+  builderSource(file) || file === 'skilj/src/doctor.rs';
 
 /**
  * Every code the non-test sources produce, from the forms in this file's
@@ -465,6 +484,7 @@ export function producers(root = ROOT, files = tracked(root)) {
           else if (/^\w+\.code\(\)$/.test(result.text)) { /* delegation */ }
           else if (result.text === 'kind' && /CommandRejected/.test(arm.pattern)) { /* business */ }
           else if (result.text === 'code' && /BatchFailed/.test(arm.pattern)) { /* copied */ }
+          else if (result.text === 'code' && /Configuration/.test(arm.pattern)) { /* its constructions */ }
           else unknown(result.at, `fn code arm \`${result.text}\``);
         }
       }
@@ -567,6 +587,40 @@ export function producers(root = ROOT, files = tracked(root)) {
         if (lit !== null) produce(lit);
         else if (!(arg?.text === 'code' && ['push', 'problem', 'new'].includes(enclosingFn(masked, match.index)))) {
           unknown(match.index, `${match[1]}(..) with code \`${arg?.text}\``);
+        }
+      }
+    }
+    if (crate === 'skilj-core' || builderSource(file)) {
+      // A configuration refusal's and a preflight refusal's literal code.
+      for (const match of masked.matchAll(/\b(Configuration|Refusal)\s*\{\s*code\s*:/g)) {
+        const start = match.index + match[0].length;
+        const open = masked.indexOf('{', match.index);
+        const end = splitTop(masked, start, closing(masked, open))[0][1];
+        const value = trimmed(masked, [start, end]);
+        if (/^(?:String|&'static str)$/.test(value.text)) continue; // the declaration
+        const lit = /^"\s*"(?:\.(?:into|to_string)\(\))?$/.test(value.text) ? literalAt(masked, original, value.at) : null;
+        if (lit !== null) produce(lit);
+        else unknown(value.at, `${match[1]} code \`${value.text}\``);
+      }
+      for (const match of masked.matchAll(/\bRefusal::new\s*\(/g)) {
+        if (isDefinition(match.index)) continue;
+        const arg = callArgs(match.index + match[0].length - 1)[0];
+        const lit = arg ? literal(arg) : null;
+        if (lit !== null) produce(lit);
+        else if (!/(?:^\w+\.code\(\)$)|(?:SkiljRejection::code\(&\w+\)$)|^code$/.test(arg?.text ?? '')) {
+          unknown(match.index, `Refusal::new(..) with code \`${arg?.text}\``);
+        }
+      }
+    }
+    if (file === 'skilj/src/doctor.rs') {
+      for (const match of masked.matchAll(/\bFinding::(error|warning|info|new)\s*\(/g)) {
+        const args = callArgs(match.index + match[0].length - 1);
+        const arg = args[match[1] === 'new' ? 1 : 0];
+        const lit = arg ? literal(arg) : null;
+        if (lit !== null) produce(lit);
+        else if (!(/^\w+\.code\(\)$/.test(arg?.text ?? '') ||
+          (arg?.text === 'code' && ['new', 'error', 'warning', 'info', 'forwarded', 'of'].includes(enclosingFn(masked, match.index))))) {
+          unknown(match.index, `Finding::${match[1]}(..) with code \`${arg?.text}\``);
         }
       }
     }

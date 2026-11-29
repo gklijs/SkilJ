@@ -398,9 +398,12 @@ async fn contain_panic(
 /// directly by hand-written code; `SkiljBuilder::auto_register()` is the
 /// intended entry point.
 pub use inventory;
+mod config_refusals;
+use config_refusals::*;
 /// Seeding a development database with an admin role and command tokens
 /// (docs/architecture.md §220) - see `dev`'s own module docs.
 pub mod dev;
+pub mod doctor;
 /// The one table of codes (docs/architecture.md §258).
 #[doc = include_str!("error_codes.md")]
 pub mod error_codes {}
@@ -408,11 +411,13 @@ pub mod error_codes {}
 /// `local` feature. See `local`'s own module docs.
 #[cfg(feature = "local")]
 pub mod local;
+mod type_decisions;
 pub use skilj_core::access_control::{IdpConfig, SigningAlgorithm};
 pub use skilj_core::blind::{normalize, BlindIndexKey};
 /// `sqlx`'s pool options, for [`SkiljBuilder::pool_options`] - re-exported
 /// here because `skilj_core::db` is internal (docs/architecture.md §220).
 pub use skilj_core::db::PgPoolOptions;
+use type_decisions::*;
 // A key provider of your own implements `KeyProvider` with these.
 pub use skilj_core::encryption::provider::{BoxFuture, UnwrappedBatch};
 pub use skilj_core::encryption::{
@@ -1230,6 +1235,8 @@ impl Skilj {
             application_version: None,
             schema_changes: SchemaChanges::Apply,
             concurrent_index_interval: Some(CONCURRENT_INDEX_INTERVAL),
+            registered_types: HashMap::new(),
+            displaced: Vec::new(),
         }
     }
 
@@ -1555,18 +1562,21 @@ impl MasterKeyRotation {
 
     /// `build()` refuses a zero `check_interval` (a busy loop) and a zero
     /// `every` (a rotation at every check).
-    fn validate(&self) -> Result<(), skilj_core::Error> {
+    fn validate(&self) -> Vec<skilj_core::Error> {
+        let mut refusals = Vec::new();
         if self.check_interval.is_zero() {
-            return Err(skilj_core::Error::configuration(
-                "master_key_rotation's check_interval must be more than zero",
-            ));
+            refusals.push(skilj_core::Error::Configuration {
+                code: "invalid_master_key_configuration",
+                message: "master_key_rotation's check_interval must be more than zero".into(),
+            });
         }
         if self.every.is_some_and(|every| every.is_zero()) {
-            return Err(skilj_core::Error::configuration(
-                "master_key_rotation's every must be more than zero",
-            ));
+            refusals.push(skilj_core::Error::Configuration {
+                code: "invalid_master_key_configuration",
+                message: "master_key_rotation's every must be more than zero".into(),
+            });
         }
-        Ok(())
+        refusals
     }
 }
 
@@ -1585,11 +1595,46 @@ async fn check_encryption_keys(
     key_service: &KeyService,
     record: bool,
 ) -> Result<(), skilj_core::Error> {
+    if let Some((_, err)) = data_key_problems(pool, key_service, true)
+        .await?
+        .into_iter()
+        .next()
+    {
+        return Err(err);
+    }
+    // A preflight (docs/architecture.md §249) records nothing.
+    if !record {
+        return Ok(());
+    }
+    if let Err(err) = record_key_in_use(pool, key_service.provider(), None).await {
+        tracing::error!(
+            provider = key_service.provider_name(),
+            error = %err,
+            "the key provider did not answer at startup; sensitive writes fail until it does"
+        );
+    }
+    Ok(())
+}
+
+/// [`check_encryption_keys`]'s check, reading only: every bounded context
+/// whose stored data keys this process could not read, with why
+/// (docs/architecture.md §259); with `first_only`, as startup asks, it
+/// stops at the first. `Err` for a failure not about one bounded context,
+/// and for a database error other than a column an older bounded context
+/// lacks (`42703`), which the next bounded contexts would only repeat.
+async fn data_key_problems(
+    pool: &Pool,
+    key_service: &KeyService,
+    first_only: bool,
+) -> Result<Vec<(String, skilj_core::Error)>, skilj_core::Error> {
     skilj_core::db::register_known_keys(pool, key_service).await?;
     // Each key is checked once per startup, whatever the number of bounded
     // contexts using it.
     let mut settled = BTreeSet::new();
-    for bounded_context in skilj_core::db::list_bounded_contexts(pool).await? {
+    let mut problems = Vec::new();
+    let mut contexts = skilj_core::db::list_bounded_contexts(pool).await?;
+    contexts.sort_by(|a, b| a.name.cmp(&b.name));
+    for bounded_context in contexts {
         match skilj_core::db::check_data_key_wraps(
             pool,
             &bounded_context.name,
@@ -1608,21 +1653,19 @@ async fn check_encryption_keys(
                     .as_database_error()
                     .and_then(|e| e.code())
                     .is_some_and(|code| code == "42P01" || code == "3F000") => {}
-            Err(err) => return Err(err),
+            Err(err) if first_only => return Ok(vec![(bounded_context.name, err)]),
+            Err(skilj_core::Error::Database(err))
+                if err
+                    .as_database_error()
+                    .and_then(|e| e.code())
+                    .is_none_or(|code| code != "42703") =>
+            {
+                return Err(skilj_core::Error::Database(err))
+            }
+            Err(err) => problems.push((bounded_context.name, err)),
         }
     }
-    // A preflight (docs/architecture.md §249) records nothing.
-    if !record {
-        return Ok(());
-    }
-    if let Err(err) = record_key_in_use(pool, key_service.provider(), None).await {
-        tracing::error!(
-            provider = key_service.provider_name(),
-            error = %err,
-            "the key provider did not answer at startup; sensitive writes fail until it does"
-        );
-    }
-    Ok(())
+    Ok(problems)
 }
 
 /// Warns, once per startup, about every bounded context whose encryption
@@ -2379,117 +2422,6 @@ struct RegisteredCommandType {
     decide_from_snapshot: DecideFromSnapshotFn,
 }
 
-/// Says which type a refused blob field declaration belongs to.
-fn invalid_blob_declaration(
-    kind: &str,
-    bounded_context: &str,
-    name: &str,
-    error: skilj_core::Error,
-) -> skilj_core::Error {
-    use skilj_core::error::SkiljRejection;
-    skilj_core::event_store::Error::InvalidBlobField(format!(
-        "{kind} {name:?} in bounded context {bounded_context:?}: {}",
-        error.message()
-    ))
-    .into()
-}
-
-/// What `build()` refuses about blind tags (docs/architecture.md §205): a
-/// declared `BlindTag` without a `blind_index_key`; a type mapping a key
-/// blind that no `BlindTag` declares in its bounded context, or mapping a
-/// declared key plainly; for a `BlindErasure::WithSubject` tag, a type
-/// mapping it without also mapping its `subject_tag` plainly, a
-/// `subject_tag` that is itself blind, or a snapshot keyed by it, whose
-/// rows would keep the hash.
-fn validate_blind_tags(
-    blind_tags: &HashMap<(String, String), RegisteredBlindTag>,
-    has_key: bool,
-    event_types: &HashMap<(String, String), RegisteredEventType>,
-    command_types: &HashMap<(String, String), RegisteredCommandType>,
-    snapshots: &HashMap<(String, String), RegisteredSnapshot>,
-) -> Result<(), skilj_core::Error> {
-    if !blind_tags.is_empty() && !has_key {
-        return Err(skilj_core::Error::configuration(
-            "a BlindTag is declared, but no blind_index_key is configured \
-             (SkiljBuilder::blind_index_key)",
-        ));
-    }
-    let types = event_types
-        .iter()
-        .map(|((bc, name), t)| (bc, name, &t.tag_mappings))
-        .chain(
-            command_types
-                .iter()
-                .map(|((bc, name), t)| (bc, name, &t.tag_mappings)),
-        );
-    let mut types: Vec<_> = types.collect();
-    types.sort_by_key(|(bc, name, _)| (bc.as_str(), name.as_str()));
-    for (bc, name, tag_mappings) in types {
-        let refuse = |why: String| {
-            Err(skilj_core::Error::configuration(format!(
-                "type {name} in bounded context {bc}: {why}"
-            )))
-        };
-        for mapping in tag_mappings {
-            let declared = blind_tags.get(&(bc.clone(), mapping.key.clone()));
-            match (mapping.blind, declared) {
-                (true, None) => {
-                    return refuse(format!(
-                        "tag key {} is mapped blind, but no BlindTag declares it",
-                        mapping.key
-                    ))
-                }
-                (false, Some(_)) => {
-                    return refuse(format!(
-                        "tag key {} is a BlindTag; map it with TagMapping::blind",
-                        mapping.key
-                    ))
-                }
-                (true, Some(declared)) => {
-                    if let skilj_core::blind::Erasure::WithSubject { subject_tag, .. } =
-                        &declared.erasure
-                    {
-                        if !tag_mappings
-                            .iter()
-                            .any(|m| &m.key == subject_tag && !m.blind)
-                        {
-                            return refuse(format!(
-                                "tag key {} is erased with its subject, so the type must also \
-                                 map its subject_tag {subject_tag} plainly",
-                                mapping.key
-                            ));
-                        }
-                    }
-                }
-                (false, None) => {}
-            }
-        }
-    }
-    let mut declared: Vec<_> = blind_tags.iter().collect();
-    declared.sort_by_key(|(key, _)| *key);
-    for ((bc, tag_key), blind_tag) in declared {
-        let skilj_core::blind::Erasure::WithSubject { subject_tag, .. } = &blind_tag.erasure else {
-            continue;
-        };
-        if blind_tags.contains_key(&(bc.clone(), subject_tag.clone())) {
-            return Err(skilj_core::Error::configuration(format!(
-                "blind tag {tag_key} in bounded context {bc}: its subject_tag {subject_tag} is \
-                 itself blind"
-            )));
-        }
-        if let Some(((_, snapshot), _)) = snapshots
-            .iter()
-            .find(|((sbc, _), s)| sbc == bc && s.tag_key == tag_key)
-        {
-            return Err(skilj_core::Error::configuration(format!(
-                "snapshot {snapshot} in bounded context {bc} is keyed by blind tag {tag_key}, \
-                 which is erased with its subject: the snapshot's rows would keep the hash"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// A blind tag stored at an older key generation than this process's
 /// current key (docs/architecture.md §209): its bounded context, the one
 /// declaring it (its template, for a tenant), the tag key and the stored
@@ -2518,15 +2450,62 @@ async fn check_stored_blind_tags(
     template_cache: &skilj_core::template_cache::TemplateCache,
     record: bool,
 ) -> Result<Vec<PendingBlindRotation>, skilj_core::Error> {
-    let mut pending = Vec::new();
+    let checked =
+        stored_blind_tag_problems(pool, blind_tags, blind_index, template_cache, true).await?;
+    if let Some(problem) = checked.problems.into_iter().next() {
+        return Err(problem.error);
+    }
+    // Recorded only once every check passed: a refused process records
+    // nothing. A preflight (docs/architecture.md §249) records nothing.
+    for (bc, tag_key, fingerprint) in checked.missing.into_iter().filter(|_| record) {
+        skilj_core::db::record_blind_tag_fingerprint(pool, &bc, &tag_key, &fingerprint).await?;
+    }
+    Ok(checked.pending)
+}
+
+/// One stored blind tag startup refuses to start with.
+struct StoredBlindTagProblem {
+    error: skilj_core::Error,
+    bounded_context: String,
+    tag_key: String,
+}
+
+/// What [`stored_blind_tag_problems`] found.
+struct StoredBlindTagCheck {
+    /// Every stored blind tag startup refuses, one problem per tag.
+    problems: Vec<StoredBlindTagProblem>,
+    /// The tags behind the current key, among the ones without a problem.
+    pending: Vec<PendingBlindRotation>,
+    /// Fingerprints startup records: `(bounded context, tag key, fingerprint)`.
+    missing: Vec<(String, String, String)>,
+}
+
+/// [`check_stored_blind_tags`]'s checks, reading only: every problem, not
+/// just the first, and what startup would rotate and record
+/// (docs/architecture.md §259). With `first_only`, as startup asks, it
+/// stops reading at the first problem, which is then the only one.
+async fn stored_blind_tag_problems(
+    pool: &Pool,
+    blind_tags: &HashMap<(String, String), RegisteredBlindTag>,
+    blind_index: &skilj_core::blind::BlindIndex,
+    template_cache: &skilj_core::template_cache::TemplateCache,
+    first_only: bool,
+) -> Result<StoredBlindTagCheck, skilj_core::Error> {
+    let mut checked = StoredBlindTagCheck {
+        problems: Vec::new(),
+        pending: Vec::new(),
+        missing: Vec::new(),
+    };
     if blind_tags.is_empty() {
-        return Ok(pending);
+        return Ok(checked);
     }
     let declaring: HashSet<&String> = blind_tags.keys().map(|(bc, _)| bc).collect();
-    // Recorded only once every check passed: a refused process records
-    // nothing.
-    let mut missing = Vec::new();
-    for bounded_context in skilj_core::db::list_bounded_contexts(pool).await? {
+    let mut contexts = skilj_core::db::list_bounded_contexts(pool).await?;
+    contexts.sort_by(|a, b| a.name.cmp(&b.name));
+    for bounded_context in contexts {
+        if first_only && !checked.problems.is_empty() {
+            break;
+        }
         let bc = bounded_context.name;
         let effective = template_cache.effective_bounded_context(&bc);
         if !declaring.contains(&effective) {
@@ -2546,26 +2525,42 @@ async fn check_stored_blind_tags(
             Err(err) => return Err(err),
         };
         for stored in stored_tags {
+            if first_only && !checked.problems.is_empty() {
+                break;
+            }
             let Some(declared) = blind_tags.get(&(effective.clone(), stored.tag_key.clone()))
             else {
                 continue;
             };
+            let mut problem = |error: skilj_core::Error| {
+                checked.problems.push(StoredBlindTagProblem {
+                    error,
+                    bounded_context: bc.clone(),
+                    tag_key: stored.tag_key.clone(),
+                })
+            };
             if declared.normalizer_version != stored.normalizer_version {
-                return Err(skilj_core::event_store::Error::BlindNormalizerChanged {
-                    tag_key: stored.tag_key,
-                    stored: i64::from(stored.normalizer_version),
-                    declared: declared.normalizer_version,
-                }
-                .into());
+                problem(
+                    skilj_core::event_store::Error::BlindNormalizerChanged {
+                        tag_key: stored.tag_key.clone(),
+                        stored: i64::from(stored.normalizer_version),
+                        declared: declared.normalizer_version,
+                    }
+                    .into(),
+                );
+                continue;
             }
             let generation = stored.key_generation;
             if generation > blind_index.current_generation() {
-                return Err(skilj_core::blind::Error::KeyNotConfigured {
-                    bounded_context: bc,
-                    tag_key: stored.tag_key,
-                    generation,
-                }
-                .into());
+                problem(
+                    skilj_core::blind::Error::KeyNotConfigured {
+                        bounded_context: bc.clone(),
+                        tag_key: stored.tag_key.clone(),
+                        generation,
+                    }
+                    .into(),
+                );
+                continue;
             }
             blind_index.observe_generation(&bc, &stored.tag_key, generation);
             let Some(fingerprint) = blind_index.fingerprint(&bc, &stored.tag_key, generation)
@@ -2574,17 +2569,22 @@ async fn check_stored_blind_tags(
             };
             match stored.key_fingerprint {
                 Some(stored_fingerprint) if stored_fingerprint != fingerprint => {
-                    return Err(skilj_core::event_store::Error::BlindIndexKeyChanged {
-                        bounded_context: bc,
-                        tag_key: stored.tag_key,
-                    }
-                    .into());
+                    problem(
+                        skilj_core::event_store::Error::BlindIndexKeyChanged {
+                            bounded_context: bc.clone(),
+                            tag_key: stored.tag_key.clone(),
+                        }
+                        .into(),
+                    );
+                    continue;
                 }
                 Some(_) => {}
-                None => missing.push((bc.clone(), stored.tag_key.clone(), fingerprint)),
+                None => checked
+                    .missing
+                    .push((bc.clone(), stored.tag_key.clone(), fingerprint)),
             }
             if generation < blind_index.current_generation() {
-                pending.push(PendingBlindRotation {
+                checked.pending.push(PendingBlindRotation {
                     bounded_context: bc.clone(),
                     declaring: effective.clone(),
                     tag_key: stored.tag_key,
@@ -2593,11 +2593,7 @@ async fn check_stored_blind_tags(
             }
         }
     }
-    // A preflight (docs/architecture.md §249) records nothing.
-    for (bc, tag_key, fingerprint) in missing.into_iter().filter(|_| record) {
-        skilj_core::db::record_blind_tag_fingerprint(pool, &bc, &tag_key, &fingerprint).await?;
-    }
-    Ok(pending)
+    Ok(checked)
 }
 
 /// Rewraps the stored tags of every constraint behind this process's
@@ -2706,193 +2702,6 @@ async fn reconcile_blind_tags(
             jiff::Timestamp::now(),
         )
         .await?;
-    }
-    Ok(())
-}
-
-/// What `build()` refuses in a command type's `consistency_query()`
-/// (docs/architecture.md §198): an event type its bounded context doesn't
-/// register in this builder, a tag mapping that isn't one of its own
-/// `tag_mappings()`, an item with neither types nor tags next to other
-/// items or with `latest` (alone, it is `QueryItemMapping::nothing()`: no
-/// history, §201), an item keeping the last 0 matches, a snapshot item
-/// (§202) naming a snapshot this builder doesn't register in the bounded
-/// context, with other than one tag mapping, of the snapshot's `TAG_KEY`
-/// and among the command type's, or with event types or `latest`, and a
-/// query together with `snapshot()`, which folds by
-/// tag and knows nothing of the query.
-/// Refuses what retractions can't work with (docs/architecture.md §235): an
-/// unowned [`EventRetracted`](skilj_core::retraction::EventRetracted) next to
-/// owner-scoped event types, since an event type with no owner key is visible to
-/// every scoped reader and a retraction carries the tags of what it retracts; and
-/// a command type using `snapshot()`, whose decider folds the events past the
-/// stored row itself. The same for doubts (§236): the owner rule, and a fold
-/// past the stored row that would meet one.
-fn validate_retractions(
-    event_types: &HashMap<(String, String), RegisteredEventType>,
-    command_types: &HashMap<(String, String), RegisteredCommandType>,
-) -> Result<(), skilj_core::Error> {
-    let mut commands: Vec<&(String, String)> = command_types.keys().collect();
-    commands.sort();
-    for key in commands {
-        let (bounded_context, name) = key;
-        let retractions = (
-            bounded_context.clone(),
-            skilj_core::retraction::RETRACTED_EVENT_TYPE.to_string(),
-        );
-        if command_types[key].snapshot_name.is_some() && event_types.contains_key(&retractions) {
-            return Err(skilj_core::Error::configuration(format!(
-                "command type {name} in bounded context {bounded_context}: snapshot() folds the \
-                 events since the stored row itself, which can't take a retracted event out \
-                 of it; read the state with a QueryItemMapping::snapshot item instead"
-            )));
-        }
-        let doubts = (
-            bounded_context.clone(),
-            skilj_core::retraction::DOUBTED_EVENT_TYPE.to_string(),
-        );
-        if command_types[key].snapshot_name.is_some() && event_types.contains_key(&doubts) {
-            return Err(skilj_core::Error::configuration(format!(
-                "command type {name} in bounded context {bounded_context}: snapshot() folds the \
-                 events since the stored row itself, which include doubts, its event type \
-                 doesn't convert; read the state with a QueryItemMapping::snapshot item instead"
-            )));
-        }
-    }
-    let mut names: Vec<&(String, String)> = event_types.keys().collect();
-    names.sort();
-    for key in names {
-        let (bounded_context, name) = key;
-        if event_types[key].owner_tag_key.is_none() {
-            continue;
-        }
-        let unowned = |built_in: &str| {
-            event_types
-                .get(&(bounded_context.clone(), built_in.to_string()))
-                .is_some_and(|registered| registered.owner_tag_key.is_none())
-        };
-        if unowned(skilj_core::retraction::RETRACTED_EVENT_TYPE) {
-            return Err(skilj_core::Error::configuration(format!(
-                "bounded context {bounded_context}: event type {name} is scoped by an owner tag, \
-                 so its retractions must be too; use retractions_owned_by instead of retractions"
-            )));
-        }
-        if skilj_core::retraction::DOUBT_EVENT_TYPES
-            .iter()
-            .any(|built_in| unowned(built_in))
-        {
-            return Err(skilj_core::Error::configuration(format!(
-                "bounded context {bounded_context}: event type {name} is scoped by an owner tag, \
-                 so its doubts must be too; use doubts_owned_by instead of doubts"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn validate_consistency_queries(
-    command_types: &HashMap<(String, String), RegisteredCommandType>,
-    event_types: &HashMap<(String, String), RegisteredEventType>,
-    snapshots: &HashMap<(String, String), RegisteredSnapshot>,
-) -> Result<(), skilj_core::Error> {
-    let mut names: Vec<&(String, String)> = command_types.keys().collect();
-    names.sort();
-    for key in names {
-        let (bounded_context, name) = key;
-        let registered = &command_types[key];
-        if registered.consistency_query.is_empty() {
-            continue;
-        }
-        let refuse = |why: String| {
-            Err(skilj_core::Error::configuration(format!(
-                "command type {name} in bounded context {bounded_context}: {why}"
-            )))
-        };
-        if registered.snapshot_name.is_some() {
-            return refuse(
-                "declares both consistency_query() and snapshot(); a snapshot folds by \
-                 tag and can't stand in for a query"
-                    .to_string(),
-            );
-        }
-        for item in &registered.consistency_query {
-            if let Some(snapshot) = &item.snapshot {
-                let Some(registered_snapshot) =
-                    snapshots.get(&(bounded_context.clone(), snapshot.clone()))
-                else {
-                    return refuse(format!(
-                        "consistency_query() names snapshot {snapshot}, which isn't registered \
-                         in this bounded context"
-                    ));
-                };
-                let [mapping] = item.tag_mappings.as_slice() else {
-                    return refuse(format!(
-                        "a consistency_query() item for snapshot {snapshot} needs exactly one \
-                         tag mapping, the value whose state it reads"
-                    ));
-                };
-                if mapping.key != registered_snapshot.tag_key {
-                    return refuse(format!(
-                        "a consistency_query() item for snapshot {snapshot} maps tag {}, but \
-                         the snapshot is keyed by {}",
-                        mapping.key, registered_snapshot.tag_key
-                    ));
-                }
-                if !item.event_types.is_empty() || item.latest.is_some() {
-                    return refuse(format!(
-                        "a consistency_query() item for snapshot {snapshot} folds every event \
-                         carrying its tag, so it takes neither event types nor latest"
-                    ));
-                }
-                if !registered.tag_mappings.contains(mapping) {
-                    return refuse(format!(
-                        "consistency_query() tag {} (field {}) isn't one of its tag_mappings()",
-                        mapping.key, mapping.field
-                    ));
-                }
-                continue;
-            }
-            if item.event_types.is_empty() && item.tag_mappings.is_empty() {
-                if registered.consistency_query.len() > 1 {
-                    return refuse(
-                        "a consistency_query() item names neither event types nor tags, so it \
-                         matches nothing; QueryItemMapping::nothing() stands alone"
-                            .to_string(),
-                    );
-                }
-                if item.latest.is_some() {
-                    return refuse(
-                        "QueryItemMapping::nothing() reads no events, so it can't keep the \
-                         latest of them"
-                            .to_string(),
-                    );
-                }
-                continue;
-            }
-            if item.latest == Some(0) {
-                return refuse(
-                    "a consistency_query() item keeps the last 0 matching events; \
-                     leave latest unset for every match"
-                        .to_string(),
-                );
-            }
-            for event_type in &item.event_types {
-                if !event_types.contains_key(&(bounded_context.clone(), event_type.clone())) {
-                    return refuse(format!(
-                        "consistency_query() names event type {event_type}, which isn't \
-                         registered in this bounded context"
-                    ));
-                }
-            }
-            for mapping in &item.tag_mappings {
-                if !registered.tag_mappings.contains(mapping) {
-                    return refuse(format!(
-                        "consistency_query() tag {} (field {}) isn't one of its tag_mappings()",
-                        mapping.key, mapping.field
-                    ));
-                }
-            }
-        }
     }
     Ok(())
 }
@@ -3338,6 +3147,33 @@ pub struct SkiljBuilder {
     application_version: Option<u64>,
     schema_changes: SchemaChanges,
     concurrent_index_interval: Option<std::time::Duration>,
+    /// The Rust type behind each registration, by `(kind, bounded context,
+    /// name)` (docs/architecture.md §259).
+    registered_types: HashMap<(&'static str, String, String), (std::any::TypeId, &'static str)>,
+    /// Registrations another Rust type replaced under the same name - the
+    /// last one wins, as always, and [`SkiljBuilder::doctor`] reports both.
+    displaced: Vec<Displaced>,
+}
+
+/// A registration a different Rust type replaced (docs/architecture.md
+/// §259).
+struct Displaced {
+    kind: &'static str,
+    bounded_context: String,
+    name: String,
+    /// The Rust type replaced, and the one replacing it.
+    displaced_type: &'static str,
+    by_type: &'static str,
+    declaration: DisplacedDeclaration,
+}
+
+/// What the replaced registration declared, for [`SkiljBuilder::doctor`]
+/// to check as well.
+enum DisplacedDeclaration {
+    EventType(RegisteredEventType),
+    CommandType(RegisteredCommandType),
+    Projection(RegisteredProjection),
+    Other,
 }
 
 impl SkiljBuilder {
@@ -3354,6 +3190,43 @@ impl SkiljBuilder {
 
     fn current_bounded_context(&self) -> String {
         self.current_bounded_context.clone()
+    }
+
+    /// Notes `T` as what registers `(kind, bounded_context, name)`;
+    /// `Some(the type it replaces)` when that was a different Rust type
+    /// (docs/architecture.md §259). The same type again is no change.
+    fn note_type<T: 'static>(
+        &mut self,
+        kind: &'static str,
+        bounded_context: &str,
+        name: &str,
+    ) -> Option<&'static str> {
+        let this = (std::any::TypeId::of::<T>(), std::any::type_name::<T>());
+        self.registered_types
+            .insert((kind, bounded_context.to_string(), name.to_string()), this)
+            .filter(|(previous, _)| *previous != this.0)
+            .map(|(_, previous_name)| previous_name)
+    }
+
+    /// Keeps a registration a different Rust type replaced.
+    fn displace<T: 'static>(
+        &mut self,
+        kind: &'static str,
+        bounded_context: String,
+        name: String,
+        displaced_type: Option<&'static str>,
+        declaration: Option<DisplacedDeclaration>,
+    ) {
+        if let (Some(displaced_type), Some(declaration)) = (displaced_type, declaration) {
+            self.displaced.push(Displaced {
+                kind,
+                bounded_context,
+                name,
+                displaced_type,
+                by_type: std::any::type_name::<T>(),
+                declaration,
+            });
+        }
     }
 
     /// Applies every `#[auto_register]`-tagged `EventType`/`CommandType`/
@@ -3389,8 +3262,18 @@ impl SkiljBuilder {
     /// this without a call.
     pub fn event_type<T: EventType + 'static>(mut self) -> Self {
         let bc = self.current_bounded_context();
-        self.event_types
-            .insert((bc, T::NAME.to_string()), registered_event_type::<T>());
+        let replaced = self.note_type::<T>("event_type", &bc, T::NAME);
+        let old = self.event_types.insert(
+            (bc.clone(), T::NAME.to_string()),
+            registered_event_type::<T>(),
+        );
+        self.displace::<T>(
+            "event_type",
+            bc,
+            T::NAME.to_string(),
+            replaced,
+            old.map(DisplacedDeclaration::EventType),
+        );
         self
     }
 
@@ -3398,8 +3281,18 @@ impl SkiljBuilder {
     /// this process's decider for it; see [`event_type`](Self::event_type).
     pub fn command_type<T: CommandType + 'static>(mut self) -> Self {
         let bc = self.current_bounded_context();
-        self.command_types
-            .insert((bc, T::NAME.to_string()), registered_command_type::<T>());
+        let replaced = self.note_type::<T>("command_type", &bc, T::NAME);
+        let old = self.command_types.insert(
+            (bc.clone(), T::NAME.to_string()),
+            registered_command_type::<T>(),
+        );
+        self.displace::<T>(
+            "command_type",
+            bc,
+            T::NAME.to_string(),
+            replaced,
+            old.map(DisplacedDeclaration::CommandType),
+        );
         self
     }
 
@@ -3407,8 +3300,18 @@ impl SkiljBuilder {
     /// this process's folder for it; see [`event_type`](Self::event_type).
     pub fn projection<T: Projection + 'static>(mut self) -> Self {
         let bc = self.current_bounded_context();
-        self.projections
-            .insert((bc, T::NAME.to_string()), registered_projection::<T>());
+        let replaced = self.note_type::<T>("projection", &bc, T::NAME);
+        let old = self.projections.insert(
+            (bc.clone(), T::NAME.to_string()),
+            registered_projection::<T>(),
+        );
+        self.displace::<T>(
+            "projection",
+            bc,
+            T::NAME.to_string(),
+            replaced,
+            old.map(DisplacedDeclaration::Projection),
+        );
         self
     }
 
@@ -3436,9 +3339,18 @@ impl SkiljBuilder {
             "owner",
         )];
         registered.owner_tag_key = Some(owner_tag_key);
-        self.event_types.insert(
-            (bc, skilj_core::retraction::RETRACTED_EVENT_TYPE.to_string()),
-            registered,
+        let name = skilj_core::retraction::RETRACTED_EVENT_TYPE;
+        let replaced =
+            self.note_type::<skilj_core::retraction::EventRetracted>("event_type", &bc, name);
+        let old = self
+            .event_types
+            .insert((bc.clone(), name.to_string()), registered);
+        self.displace::<skilj_core::retraction::EventRetracted>(
+            "event_type",
+            bc,
+            name.to_string(),
+            replaced,
+            old.map(DisplacedDeclaration::EventType),
         );
         self
     }
@@ -3464,14 +3376,18 @@ impl SkiljBuilder {
     pub fn doubts_owned_by(mut self, owner_tag_key: impl Into<String>) -> Self {
         let owner_tag_key = owner_tag_key.into();
         let bc = self.current_bounded_context();
-        for (name, mut registered) in [
+        for (name, mut registered, type_id, type_name) in [
             (
                 skilj_core::retraction::DOUBTED_EVENT_TYPE,
                 registered_event_type::<skilj_core::retraction::EventDoubted>(),
+                std::any::TypeId::of::<skilj_core::retraction::EventDoubted>(),
+                std::any::type_name::<skilj_core::retraction::EventDoubted>(),
             ),
             (
                 skilj_core::retraction::DOUBT_LIFTED_EVENT_TYPE,
                 registered_event_type::<skilj_core::retraction::DoubtLifted>(),
+                std::any::TypeId::of::<skilj_core::retraction::DoubtLifted>(),
+                std::any::type_name::<skilj_core::retraction::DoubtLifted>(),
             ),
         ] {
             registered.tag_mappings = vec![skilj_core::shared::TagMapping::new(
@@ -3479,8 +3395,27 @@ impl SkiljBuilder {
                 "owner",
             )];
             registered.owner_tag_key = Some(owner_tag_key.clone());
-            self.event_types
+            let replaced = self
+                .registered_types
+                .insert(
+                    ("event_type", bc.clone(), name.to_string()),
+                    (type_id, type_name),
+                )
+                .filter(|(previous, _)| *previous != type_id)
+                .map(|(_, previous_name)| previous_name);
+            let old = self
+                .event_types
                 .insert((bc.clone(), name.to_string()), registered);
+            if let (Some(displaced_type), Some(old)) = (replaced, old) {
+                self.displaced.push(Displaced {
+                    kind: "event_type",
+                    bounded_context: bc.clone(),
+                    name: name.to_string(),
+                    displaced_type,
+                    by_type: type_name,
+                    declaration: DisplacedDeclaration::EventType(old),
+                });
+            }
         }
         self
     }
@@ -3490,8 +3425,18 @@ impl SkiljBuilder {
     /// see `skilj_core::plugin::Snapshot`'s own doc comment for why.
     pub fn snapshot<T: Snapshot + 'static>(mut self) -> Self {
         let bc = self.current_bounded_context();
-        self.snapshots
-            .insert((bc, T::NAME.to_string()), registered_snapshot::<T>());
+        let replaced = self.note_type::<T>("snapshot", &bc, T::NAME);
+        let old = self.snapshots.insert(
+            (bc.clone(), T::NAME.to_string()),
+            registered_snapshot::<T>(),
+        );
+        self.displace::<T>(
+            "snapshot",
+            bc,
+            T::NAME.to_string(),
+            replaced,
+            old.map(|_| DisplacedDeclaration::Other),
+        );
         self
     }
 
@@ -3502,13 +3447,21 @@ impl SkiljBuilder {
     /// [`blind_index_key`](Self::blind_index_key).
     pub fn blind_tag<B: BlindTag + 'static>(mut self) -> Self {
         let bc = self.current_bounded_context();
-        self.blind_tags.insert(
-            (bc, B::TAG_KEY.to_string()),
+        let replaced = self.note_type::<B>("blind_tag", &bc, B::TAG_KEY);
+        let old = self.blind_tags.insert(
+            (bc.clone(), B::TAG_KEY.to_string()),
             RegisteredBlindTag {
                 normalizer_version: B::NORMALIZER_VERSION,
                 erasure: B::ERASURE.into(),
                 normalize: B::normalize,
             },
+        );
+        self.displace::<B>(
+            "blind_tag",
+            bc,
+            B::TAG_KEY.to_string(),
+            replaced,
+            old.map(|_| DisplacedDeclaration::Other),
         );
         self
     }
@@ -4136,55 +4089,26 @@ impl SkiljBuilder {
 
     /// The checks of this configuration that need no database, which
     /// [`build`](Self::build) and [`preflight`](Self::preflight) both run
-    /// first.
+    /// first: the first refusal of [`refusals`](Self::refusals).
     fn validate(&self) -> Result<(), skilj_core::Error> {
-        // docs/architecture.md §186: the cross-instance listener keeps one
-        // connection for good, so a pool of one serves nothing else.
-        if let Some(options) = &self.pool_options {
-            let max_connections = options.get_max_connections();
-            if max_connections < MIN_POOL_CONNECTIONS {
-                return Err(skilj_core::Error::configuration(format!(
-                    "max_connections is {max_connections}, at least \
-                     {MIN_POOL_CONNECTIONS} needed: the cross-instance listener \
-                     keeps one connection for the process's lifetime"
-                )));
-            }
+        match self.refusals(true).into_iter().next() {
+            Some(refusal) => Err(refusal.error),
+            None => Ok(()),
         }
-        // docs/architecture.md §198.
-        validate_consistency_queries(&self.command_types, &self.event_types, &self.snapshots)?;
-        validate_retractions(&self.event_types, &self.command_types)?;
-        // docs/architecture.md §209.
-        if !self.previous_blind_index_keys.is_empty() && self.blind_index_key.is_none() {
-            return Err(skilj_core::Error::configuration(
-                "previous_blind_index_keys is configured without a blind_index_key to rotate to",
-            ));
+    }
+
+    /// The GraphQL federation naming `build()` refuses an invalid prefix of
+    /// (docs/architecture.md §194).
+    fn federation_naming(&self) -> Result<skilj_graphql::naming::Naming, skilj_core::Error> {
+        match &self.graphql_federation {
+            Some(options) => options
+                .naming()
+                .map_err(|message| skilj_core::Error::Configuration {
+                    code: "invalid_federation_options",
+                    message,
+                }),
+            None => Ok(skilj_graphql::naming::Naming::default()),
         }
-        // docs/architecture.md §230.
-        self.master_key_rotation.validate()?;
-        if self.legacy_encryption_master_key.is_some() && self.key_service.is_none() {
-            return Err(skilj_core::Error::configuration(
-                "legacy_encryption_master_key is configured without a key_provider to rewrap \
-                 its data keys with",
-            ));
-        }
-        // docs/architecture.md §205.
-        validate_blind_tags(
-            &self.blind_tags,
-            self.blind_index_key.is_some(),
-            &self.event_types,
-            &self.command_types,
-            &self.snapshots,
-        )?;
-        // docs/architecture.md §239.
-        for ((bc, name), t) in &self.event_types {
-            skilj_core::blob::validate_blob_fields(&t.schema, &t.blob_fields, &t.sensitive_fields)
-                .map_err(|e| invalid_blob_declaration("event type", bc, name, e))?;
-        }
-        for ((bc, name), t) in &self.command_types {
-            skilj_core::blob::validate_blob_fields(&t.schema, &t.blob_fields, &t.sensitive_fields)
-                .map_err(|e| invalid_blob_declaration("command type", bc, name, e))?;
-        }
-        Ok(())
     }
 
     /// What [`build`](Self::build) would change, refuse or leave
@@ -4461,10 +4385,7 @@ impl SkiljBuilder {
     pub async fn build(self) -> Result<(Skilj, ReconciliationReport), skilj_core::Error> {
         self.validate()?;
         // docs/architecture.md §194.
-        let graphql_naming = match &self.graphql_federation {
-            Some(options) => options.naming().map_err(skilj_core::Error::configuration)?,
-            None => skilj_graphql::naming::Naming::default(),
-        };
+        let graphql_naming = self.federation_naming()?;
         let graphql_federation = self.graphql_federation.map(Arc::new);
         let pool = skilj_core::db::connect_with_statement_cache(
             &self.database_url,
@@ -6362,7 +6283,7 @@ async fn reconcile_event_types(
         };
 
         let existing = skilj_core::db::get_event_type(pool, bounded_context_name, name).await?;
-        if existing.is_some()
+        let older_than_stored = existing.is_some()
             && version
                 .is_older_than_stored(
                     pool,
@@ -6370,86 +6291,29 @@ async fn reconcile_event_types(
                     skilj_core::db::RegistrationTable::EventTypes,
                     name,
                 )
-                .await?
-        {
-            tracing::warn!(
-                event_type = %key,
-                "a newer application version registered this EventType - keeping its registration"
-            );
-            report.kept_newer.push(key);
-            continue;
-        }
-        let (sensitive_fields, private_fields, owner_tag_key, kept_protections) = match &existing {
-            Some(stored) => keep_stored_protections(
-                &registered.sensitive_fields,
-                &registered.private_fields,
-                &registered.owner_tag_key,
-                &stored.sensitive_fields,
-                &stored.private_fields,
-                &stored.owner_tag_key,
-            ),
-            None => (
-                registered.sensitive_fields.clone(),
-                registered.private_fields.clone(),
-                registered.owner_tag_key.clone(),
-                false,
-            ),
-        };
-        let blob_fields = keep_stored_blob_subjects(
-            &registered.blob_fields,
-            existing.as_ref().map(|e| e.blob_fields.as_slice()),
-        );
-        let register = |existing: Option<&skilj_core::event_store::EventType>| {
-            skilj_core::event_store::register_event_type(
-                &mapping,
-                &bc,
-                name.clone(),
-                registered.schema.clone(),
-                registered.tag_mappings.clone(),
-                owner_tag_key.clone(),
-                sensitive_fields.clone(),
-                private_fields.clone(),
-                blob_fields.clone(),
-                registered.external_creation_allowed,
-                registered.direct_creation_allowed,
-                registered.system_triggered_allowed,
-                registered.system_triggered_schedule.clone(),
-                registered.missed_occurrence_policy,
-                registered.event_read_allowed,
-                existing,
-                now,
-            )
-        };
-        let registration = match (register(existing.as_ref()), existing.as_ref()) {
-            (Ok(registration), _) => registration,
-            // docs/architecture.md §101: refused as a narrowing - but if the
-            // stored registration is itself a valid evolution of this
-            // process's, this process is simply older. Keep the newer one.
-            (Err(e), Some(stored)) if is_older_than_stored_rejection(&e) => {
-                let ours = register(None)?;
-                let stored_evolves_ours = skilj_core::event_store::register_event_type(
-                    &mapping,
-                    &bc,
-                    name.clone(),
-                    stored.schema.clone(),
-                    stored.tag_mappings.clone(),
-                    stored.owner_tag_key.clone(),
-                    stored.sensitive_fields.clone(),
-                    stored.private_fields.clone(),
-                    stored.blob_fields.clone(),
-                    stored.external_creation_allowed,
-                    stored.direct_creation_allowed,
-                    stored.system_triggered_allowed,
-                    stored.system_triggered_schedule.clone(),
-                    stored.missed_occurrence_policy,
-                    stored.event_read_allowed,
-                    Some(ours.event_type()),
-                    now,
-                )
-                .is_ok();
-                if !stored_evolves_ours {
-                    return Err(e);
-                }
+                .await?;
+        let (registration, kept_protections) = match decide_event_type(
+            &mapping,
+            &bc,
+            name,
+            registered,
+            existing.as_ref(),
+            older_than_stored,
+            now,
+        ) {
+            TypeDecision::Register {
+                registration,
+                kept_protections,
+            } => (registration, kept_protections),
+            TypeDecision::KeptNewer { stamped: true } => {
+                tracing::warn!(
+                    event_type = %key,
+                    "a newer application version registered this EventType - keeping its registration"
+                );
+                report.kept_newer.push(key);
+                continue;
+            }
+            TypeDecision::KeptNewer { stamped: false } => {
                 tracing::warn!(
                     event_type = %key,
                     "this process declares an older shape of this EventType than the stored one \
@@ -6458,7 +6322,7 @@ async fn reconcile_event_types(
                 report.kept_newer.push(key);
                 continue;
             }
-            (Err(e), _) => return Err(e),
+            TypeDecision::Refused { error, .. } => return Err(error),
         };
         if kept_protections {
             tracing::warn!(
@@ -6510,7 +6374,7 @@ async fn reconcile_command_types(
         };
 
         let existing = skilj_core::db::get_command_type(pool, bounded_context_name, name).await?;
-        if existing.is_some()
+        let older_than_stored = existing.is_some()
             && version
                 .is_older_than_stored(
                     pool,
@@ -6518,72 +6382,28 @@ async fn reconcile_command_types(
                     skilj_core::db::RegistrationTable::CommandTypes,
                     name,
                 )
-                .await?
-        {
-            tracing::warn!(
-                command_type = %key,
-                "a newer application version registered this CommandType - keeping its registration"
-            );
-            report.kept_newer.push(key);
-            continue;
-        }
-        let (sensitive_fields, private_fields, owner_tag_key, kept_protections) = match &existing {
-            Some(stored) => keep_stored_protections(
-                &registered.sensitive_fields,
-                &registered.private_fields,
-                &registered.owner_tag_key,
-                &stored.sensitive_fields,
-                &stored.private_fields,
-                &stored.owner_tag_key,
-            ),
-            None => (
-                registered.sensitive_fields.clone(),
-                registered.private_fields.clone(),
-                registered.owner_tag_key.clone(),
-                false,
-            ),
-        };
-        let blob_fields = keep_stored_blob_subjects(
-            &registered.blob_fields,
-            existing.as_ref().map(|e| e.blob_fields.as_slice()),
-        );
-        let register = |existing: Option<&skilj_core::event_store::CommandType>| {
-            skilj_core::event_store::register_command_type(
-                &mapping,
-                &bc,
-                name.clone(),
-                registered.schema.clone(),
-                registered.tag_mappings.clone(),
-                owner_tag_key.clone(),
-                sensitive_fields.clone(),
-                private_fields.clone(),
-                blob_fields.clone(),
-                registered.rest_trigger_allowed,
-                existing,
-            )
-        };
-        let registration = match (register(existing.as_ref()), existing.as_ref()) {
-            (Ok(registration), _) => registration,
-            // docs/architecture.md §101 - see `reconcile_event_types`.
-            (Err(e), Some(stored)) if is_older_than_stored_rejection(&e) => {
-                let ours = register(None)?;
-                let stored_evolves_ours = skilj_core::event_store::register_command_type(
-                    &mapping,
-                    &bc,
-                    name.clone(),
-                    stored.schema.clone(),
-                    stored.tag_mappings.clone(),
-                    stored.owner_tag_key.clone(),
-                    stored.sensitive_fields.clone(),
-                    stored.private_fields.clone(),
-                    stored.blob_fields.clone(),
-                    stored.rest_trigger_allowed,
-                    Some(ours.command_type()),
-                )
-                .is_ok();
-                if !stored_evolves_ours {
-                    return Err(e);
-                }
+                .await?;
+        let (registration, kept_protections) = match decide_command_type(
+            &mapping,
+            &bc,
+            name,
+            registered,
+            existing.as_ref(),
+            older_than_stored,
+        ) {
+            TypeDecision::Register {
+                registration,
+                kept_protections,
+            } => (registration, kept_protections),
+            TypeDecision::KeptNewer { stamped: true } => {
+                tracing::warn!(
+                    command_type = %key,
+                    "a newer application version registered this CommandType - keeping its registration"
+                );
+                report.kept_newer.push(key);
+                continue;
+            }
+            TypeDecision::KeptNewer { stamped: false } => {
                 tracing::warn!(
                     command_type = %key,
                     "this process declares an older shape of this CommandType than the stored \
@@ -6592,7 +6412,7 @@ async fn reconcile_command_types(
                 report.kept_newer.push(key);
                 continue;
             }
-            (Err(e), _) => return Err(e),
+            TypeDecision::Refused { error, .. } => return Err(error),
         };
         if kept_protections {
             tracing::warn!(
@@ -6757,13 +6577,11 @@ async fn reconcile_projections(
             // ours, this process is older: keep the stored projection as
             // it is (no rebuild staged back to the older shape).
             Err(e)
-                if is_older_than_stored_rejection(&e)
-                    && existing.as_ref().is_some_and(|stored| {
-                        skilj_core::event_store::schema_is_backwards_compatible(
-                            &registered.schema,
-                            &stored.schema,
-                        )
-                    }) =>
+                if projection_is_older_than_stored(
+                    &e,
+                    &registered.schema,
+                    existing.as_ref().map(|stored| stored.schema.as_str()),
+                ) =>
             {
                 tracing::warn!(
                     projection = %key,

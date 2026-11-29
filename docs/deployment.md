@@ -89,6 +89,14 @@ write. The report lists:
 A `refused` verdict means startup would fail. `skilj::preflight::inspect(&pool,
 ..)` gives the database part from any binary.
 
+`SkiljBuilder::doctor` (docs/architecture.md §259) embeds that report and goes
+further: every problem rather than the first, each type compared with the
+stored one field by field, and the registrations a missing grant would skip,
+each a finding with a code. A project generated from the template runs it as
+`DATABASE_URL=... cargo run --bin doctor` (`--format json` for a pipeline);
+it exits 1 when startup would refuse or skip something. Like the preflight it
+only reads.
+
 ### During: who migrates, and locks
 
 By default the first instance to start upgrades the schema. Several starting

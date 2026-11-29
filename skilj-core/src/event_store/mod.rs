@@ -20,6 +20,11 @@ use crate::access_control::{
 use crate::blind::BlindIndex;
 use crate::encryption::DataKey;
 use crate::error::SkiljRejection;
+pub use crate::registration_checks::{
+    command_type_declaration_problems, event_type_declaration_problems, schema_incompatibilities,
+    schema_is_backwards_compatible, DeclarationProblem, SchemaIncompatibility,
+    SchemaIncompatibilityReason,
+};
 use crate::shared::{
     CommandDecision, Filter, FilterOperator, Metadata, PrivateField, PrivateFieldKind, QueryItem,
     QueryItemMapping, SensitiveField, Tag, TagMapping,
@@ -1256,7 +1261,9 @@ pub fn valid_filters(event_type: &EventType, filters: &[Filter]) -> bool {
 /// `None` for anything that doesn't parse as `{"properties": {...}, ...}`,
 /// which callers treat as "no fields exist", the same closed-world answer
 /// an empty `properties` map gives.
-fn schema_properties(schema: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+pub(crate) fn schema_properties(
+    schema: &str,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
     let parsed: serde_json::Value = serde_json::from_str(schema).ok()?;
     parsed.get("properties")?.as_object().cloned()
 }
@@ -1275,7 +1282,7 @@ fn schema_definitions(schema: &str) -> Option<serde_json::Map<String, serde_json
 /// `schema`'s top-level `required` array, as field names - `[]` for
 /// anything that doesn't parse or declares none, the same "absence reads
 /// as empty" treatment `schema_properties` gives `properties`.
-fn schema_required(schema: &str) -> Vec<String> {
+pub(crate) fn schema_required(schema: &str) -> Vec<String> {
     serde_json::from_str::<serde_json::Value>(schema)
         .ok()
         .and_then(|v| v.get("required").cloned())
@@ -1538,7 +1545,7 @@ pub fn valid_private_fields(schema: &str, private_fields: &[PrivateField]) -> bo
 /// [`valid_private_fields`], where a declared blob field also counts as a
 /// field: it holds a reference, not a leaf, and a private one redacts to
 /// `null` the same way (docs/architecture.md §239).
-fn valid_private_fields_with_blobs(
+pub(crate) fn valid_private_fields_with_blobs(
     schema: &str,
     private_fields: &[PrivateField],
     blob_fields: &[crate::blob::BlobField],
@@ -1733,49 +1740,6 @@ pub fn reject_reserved_idempotency_key(idempotency_key: Option<&str>) -> crate::
         }
         _ => Ok(()),
     }
-}
-
-/// Black box (see the note above rule `RegisterEventType`): the four-
-/// bullet contract stated there, in full - a declared field is
-/// permanent, requiredness may only loosen, a newly added field must be
-/// optional, and a field's declared `type` never changes. Real, not
-/// deferred: unlike `valid_tag_mappings`/`valid_sensitive_fields`, this
-/// contract governs the top-level schema only by its own text ("a nested
-/// shape's own internal evolution... is not tracked, validated or
-/// enforced here at all" - see the note above `entity CommandType`), so
-/// there is no dotted-path elaboration left to defer.
-pub fn schema_is_backwards_compatible(existing_schema: &str, schema: &str) -> bool {
-    if existing_schema == schema {
-        return true;
-    }
-    let (Some(existing_properties), Some(new_properties)) = (
-        schema_properties(existing_schema),
-        schema_properties(schema),
-    ) else {
-        return false;
-    };
-    let existing_required = schema_required(existing_schema);
-    let new_required = schema_required(schema);
-
-    for (field, existing_def) in &existing_properties {
-        let Some(new_def) = new_properties.get(field) else {
-            return false; // bullet 1: a declared field is permanent
-        };
-        if existing_def.get("type") != new_def.get("type") {
-            return false; // bullet 4: a field's declared type never changes
-        }
-        let was_required = existing_required.iter().any(|f| f == field);
-        let now_required = new_required.iter().any(|f| f == field);
-        if !was_required && now_required {
-            return false; // bullet 2: optional -> required is tightening, forbidden
-        }
-    }
-    for field in new_properties.keys() {
-        if !existing_properties.contains_key(field) && new_required.iter().any(|f| f == field) {
-            return false; // bullet 3: a newly added field must be optional
-        }
-    }
-    true
 }
 
 /// The longest `FilterOperator::IsLike` pattern [`valid_filters`]

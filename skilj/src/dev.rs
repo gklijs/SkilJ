@@ -35,6 +35,52 @@ use skilj_core::event_store::{BoundedContext, BoundedContextStatus};
 use skilj_core::shared::{try_generate_token_id, try_generate_token_secret};
 use skilj_core::Error;
 
+/// Where the application's configuration runs: what its `configure`
+/// function (the template's, in `src/lib.rs`) is given by the server and by
+/// [`crate::doctor::run`] alike, so both configure the builder the same way
+/// (docs/architecture.md §259).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Setup {
+    /// The database the builder connects to; `None` for a doctor run that
+    /// checks no database.
+    pub database_url: Option<String>,
+    /// Local mode's data directory, when local mode runs or would: key
+    /// files go next to it.
+    pub local_data_dir: Option<std::path::PathBuf>,
+    /// Whether a missing key file may be created. `false` for doctor, which
+    /// writes nothing: open key files with
+    /// [`KeyFileProvider::open_without_creating`](crate::KeyFileProvider::open_without_creating)
+    /// then, and hold a missing blind index key in memory only.
+    pub create_key_files: bool,
+}
+
+impl Setup {
+    /// For the server: key files are created when missing.
+    pub fn server(
+        database_url: impl Into<String>,
+        local_data_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            database_url: Some(database_url.into()),
+            local_data_dir,
+            create_key_files: true,
+        }
+    }
+
+    /// For doctor: nothing is created.
+    pub fn doctor(
+        database_url: Option<String>,
+        local_data_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            database_url,
+            local_data_dir,
+            create_key_files: false,
+        }
+    }
+}
+
 /// An admin [`Role`] made by [`seed_admin`], with Admin access to each of
 /// its bounded contexts.
 pub struct DevAdmin {

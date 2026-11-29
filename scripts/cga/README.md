@@ -250,3 +250,10 @@ update's `query` and three `bind`s, whose identities carry the statement's
 text, which now raises `assignment_epoch` too; and four moved
 `tracing::instrument` identities. No `unwrap`, `expect`, unchecked indexing or
 unsafe code in it either.
+
+Splitting `event_store/mod.rs` and `db/schema.rs` to meet the architecture
+size rows re-records the baseline for code moved verbatim to
+`registration_checks.rs` and `db/unupgraded.rs`. Only the file of those
+identities, and the module path in some messages, changes: 6,964 potential
+panic occurrences before and after. Tool, configuration, dependencies and the
+skipped generic targets are unchanged.

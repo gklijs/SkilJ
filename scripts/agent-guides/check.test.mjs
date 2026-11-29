@@ -214,6 +214,110 @@ pub fn batch_failed_msg(message: impl Into<String>) -> Error {
   assert.deepEqual(found.unclassified, []);
 });
 
+test('Configuration and preflight refusals: literals produce, delegations pass, the declarations are skipped', t => {
+  const found = inventory(t, {
+    'skilj-core/src/error.rs': `
+pub enum Error {
+    Configuration {
+        code: &'static str,
+        message: String,
+    },
+}
+impl SkiljRejection for Error {
+    fn code(&self) -> &str {
+        match self {
+            Error::Configuration { code, .. } => code,
+        }
+    }
+}
+fn small() -> Error {
+    Error::Configuration { code: "pool_too_small", message: String::new() }
+}`,
+    'skilj-core/src/db/preflight.rs': `
+pub struct Refusal {
+    pub code: String,
+    pub detail: String,
+}
+fn refusals(err: &Error, inner: &Inner) -> Vec<Refusal> {
+    vec![
+        Refusal { code: "schema_gone".into(), detail: String::new() },
+        Refusal::new("level_too_new", String::new()),
+        Refusal::new(err.code(), err.to_string()),
+        Refusal::new(SkiljRejection::code(&inner), inner.to_string()),
+    ]
+}`,
+    'skilj/src/lib.rs': `
+fn refuse() -> Error {
+    skilj_core::Error::Configuration {
+        code: "federation_bad",
+        message: "x".into(),
+    }
+}` });
+  assert.deepEqual(codesOf(found), ['federation_bad', 'level_too_new', 'pool_too_small', 'schema_gone']);
+  assert.deepEqual(found.unclassified, []);
+});
+
+test('a Configuration or Refusal code of another shape is unclassified', t => {
+  const found = inventory(t, { 'skilj-core/src/db/preflight.rs': `
+fn refusals(name: String) -> Vec<Refusal> {
+    vec![
+        Refusal { code: name.clone(), detail: String::new() },
+        Refusal::new(format!("{name}_bad"), String::new()),
+    ]
+}
+fn configuration(name: &'static str) -> Error {
+    Error::Configuration { code: pick(name), message: String::new() }
+}` });
+  assert.deepEqual(codesOf(found), []);
+  assert.equal(found.unclassified.length, 3, found.unclassified.join('\n'));
+  assert.match(found.unclassified.join('\n'), /Refusal code `name\.clone\(\)`/);
+  assert.match(found.unclassified.join('\n'), /Refusal::new\(\.\.\) with code `format!/);
+  assert.match(found.unclassified.join('\n'), /Configuration code `pick\(name\)`/);
+});
+
+test("doctor: Finding constructors produce their literal; of, forwarded and the constructors' own code pass a code on", t => {
+  const found = inventory(t, { 'skilj/src/doctor.rs': `
+impl Finding {
+    fn new(severity: Severity, code: &str, message: impl Into<String>) -> Self {
+        Self { severity, code: code.to_string(), message: message.into() }
+    }
+    fn error(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, code, message)
+    }
+    fn warning(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, code, message)
+    }
+    fn of(severity: Severity, error: &Error) -> Self {
+        Self::new(severity, error.code(), error.to_string())
+    }
+    fn forwarded(severity: Severity, code: &str, message: impl Into<String>) -> Self {
+        Self::new(severity, code, message)
+    }
+}
+fn checks(err: &Error, findings: &mut Vec<Finding>) {
+    findings.push(Finding::error("doctor_error", "x"));
+    findings.push(Finding::warning("doctor_warning", "x"));
+    findings.push(Finding::info("doctor_info", "x"));
+    findings.push(Finding::new(Severity::Error, "doctor_new", "x"));
+    findings.push(Finding::new(Severity::Error, err.code(), err.to_string()));
+    findings.push(Finding::of(Severity::Error, err));
+}` });
+  assert.deepEqual(codesOf(found), ['doctor_error', 'doctor_info', 'doctor_new', 'doctor_warning']);
+  assert.deepEqual(found.unclassified, []);
+});
+
+test('doctor: a Finding code of another shape, or a bare code outside the constructors, is unclassified', t => {
+  const found = inventory(t, { 'skilj/src/doctor.rs': `
+fn checks(code: &str, name: &str, findings: &mut Vec<Finding>) {
+    findings.push(Finding::error(code, "x"));
+    findings.push(Finding::new(Severity::Error, name, "x"));
+}` });
+  assert.deepEqual(codesOf(found), []);
+  assert.equal(found.unclassified.length, 2, found.unclassified.join('\n'));
+  assert.match(found.unclassified.join('\n'), /Finding::error\(\.\.\) with code `code`/);
+  assert.match(found.unclassified.join('\n'), /Finding::new\(\.\.\) with code `name`/);
+});
+
 test("REST's fn parts: the tuple's second element", t => {
   const found = inventory(t, { 'skilj-rest/src/error.rs': `
 impl RestError {

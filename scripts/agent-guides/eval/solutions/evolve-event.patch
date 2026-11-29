@@ -1,6 +1,6 @@
-diff -ruN ../pristine/src/wallet.rs src/wallet.rs
---- a/src/wallet.rs	2026-11-11 16:58:41.834468987 +0100
-+++ b/src/wallet.rs	2026-11-11 17:00:52.036516050 +0100
+diff -ruN a/src/wallet.rs b/src/wallet.rs
+--- a/src/wallet.rs
++++ b/src/wallet.rs
 @@ -31,6 +31,8 @@
  pub struct DepositedPayload {
      pub wallet_id: String,
@@ -26,9 +26,9 @@ diff -ruN ../pristine/src/wallet.rs src/wallet.rs
                  }),
              }],
          }
-diff -ruN ../pristine/tests/wallet_fixture.rs tests/wallet_fixture.rs
---- a/tests/wallet_fixture.rs	2026-11-11 16:58:41.834564475 +0100
-+++ b/tests/wallet_fixture.rs	2026-11-11 17:00:25.656401129 +0100
+diff -ruN a/tests/wallet_fixture.rs b/tests/wallet_fixture.rs
+--- a/tests/wallet_fixture.rs
++++ b/tests/wallet_fixture.rs
 @@ -16,20 +16,43 @@
          .when(DepositPayload {
              wallet_id: "a".into(),

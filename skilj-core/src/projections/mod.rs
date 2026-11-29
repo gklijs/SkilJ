@@ -255,6 +255,60 @@ pub fn private_fields_consumed(
         .collect()
 }
 
+/// Every problem [`register_projection`] would refuse a declaration for
+/// after its grant and bounded-context checks, in its order, against the
+/// stored projection's state schema `existing_schema`: an invalid schema
+/// (which suppresses the compatibility check), an invalid capability name,
+/// each event type named twice in `consumed_event_types`, and each schema
+/// incompatibility (docs/architecture.md §259). Whether the consumed event
+/// types are registered is not checked.
+pub fn projection_declaration_problems(
+    schema: &str,
+    requires_capability: Option<&str>,
+    consumed_event_types: &[&str],
+    existing_schema: Option<&str>,
+) -> Vec<crate::event_store::DeclarationProblem> {
+    use crate::event_store::DeclarationProblem;
+    let mut problems = Vec::new();
+    let schema_ok = crate::event_store::valid_schema(schema);
+    if !schema_ok {
+        problems.push(DeclarationProblem::new(
+            crate::event_store::Error::InvalidSchema,
+            Vec::new(),
+        ));
+    }
+    if let Some(capability) =
+        requires_capability.filter(|c| !crate::access_control::valid_capability_name(c))
+    {
+        problems.push(DeclarationProblem::new(
+            crate::access_control::Error::InvalidCapabilityName,
+            vec![capability.to_string()],
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut reported = std::collections::HashSet::new();
+    for name in consumed_event_types {
+        if !seen.insert(*name) && reported.insert(*name) {
+            problems.push(DeclarationProblem::new(
+                Error::DuplicateConsumedEventType(name.to_string()),
+                vec![name.to_string()],
+            ));
+        }
+    }
+    if let (true, Some(existing_schema)) = (schema_ok, existing_schema) {
+        for incompatibility in crate::event_store::schema_incompatibilities(existing_schema, schema)
+        {
+            let mut problem = DeclarationProblem::new(
+                crate::event_store::Error::SchemaIncompatible,
+                incompatibility.field.clone().into_iter().collect(),
+            );
+            problem.detail = Some(incompatibility.to_string());
+            problems.push(problem);
+        }
+    }
+    problems
+}
+
 /// See `rule RegisterProjection`. `existing` is `Projection{bounded_context,
 /// name}` and `staged` is `ProjectionRebuild{projection: existing, status:
 /// pending}`, both as already looked up by the caller - the same get-or-

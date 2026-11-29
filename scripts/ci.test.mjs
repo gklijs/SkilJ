@@ -33,6 +33,9 @@ if [[ " $* " == *" --doc "* ]]; then exit "\${FAKE_DOC_STATUS:-0}"; fi
 exit "\${FAKE_TEST_STATUS:-0}"
 `, { mode: 0o755 });
   writeFileSync(join(bin, 'pg_isready'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(dir, 'template-doctor'), `#!/usr/bin/env bash
+printf '%s\\n' "template-doctor $1" >> "$CAPTURE"
+`, { mode: 0o755 });
   writeFileSync(join(bin, 'psql'), `#!/usr/bin/env bash
 printf '%s\\n' "psql $*" >> "$CAPTURE"
 if [[ "$*" == *'SHOW server_version_num'* ]]; then
@@ -44,7 +47,8 @@ if [[ "$*" == *'SELECT 1'* && "\${FAKE_POSTGRES_DOWN:-0}" == 1 ]]; then exit 1; 
 echo 1
 `, { mode: 0o755 });
   return { dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
-    CAPTURE: join(dir, 'args'), CI_TEST_LOG: join(dir, 'tests.log'), CI_POSTGRES_TIMEOUT: '1' } };
+    CAPTURE: join(dir, 'args'), CI_TEST_LOG: join(dir, 'tests.log'), CI_POSTGRES_TIMEOUT: '1',
+    TEMPLATE_DOCTOR: join(dir, 'template-doctor') } };
 }
 function run(script, args, env) {
   return spawnSync('bash', [join(HERE, script), ...args], { cwd: ROOT, env, encoding: 'utf8' });
@@ -270,7 +274,11 @@ if [[ "$1" == deposit ]]; then echo '{"accepted":true}'; else echo '{"rejectionK
     });
     assert.equal(result.status, status, result.stdout + result.stderr);
     assert.equal(Number(readFileSync(attempts, 'utf8')), expectedAttempts);
-    if (status === 0) assert.match(result.stdout, /quickstart ran: deposit accepted, overdraft rejected/);
+    if (status === 0) {
+      assert.match(result.stdout, /quickstart ran: deposit accepted, overdraft rejected; doctor ran/);
+      // The doctor without a database before the run, and on its data after.
+      assert.match(readFileSync(env.CAPTURE, 'utf8'), /build --bin doctor[\s\S]*template-doctor --static[\s\S]*template-doctor --local/);
+    }
     else assert.match(result.stderr, /the server exited before it was ready/);
   });
 }

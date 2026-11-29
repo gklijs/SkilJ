@@ -77,11 +77,26 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|p| p.parse().ok())
         .unwrap_or(8080);
 
-    let bounded_context = {{crate_name}}::wallet::BOUNDED_CONTEXT;
-    let admin =
-        skilj::dev::seed_admin(&database_url, "{{crate_name}} admin", &[bounded_context]).await?;
+    // What `configure` needs to know about where it runs: here key files
+    // may be created, next to local mode's data.
+    #[cfg(feature = "local")]
+    let local_data_dir = local_postgres
+        .as_ref()
+        .map(|postgres| postgres.data_dir().to_path_buf());
+    #[cfg(not(feature = "local"))]
+    let local_data_dir = None;
+    let setup = skilj::dev::Setup::server(database_url.clone(), local_data_dir);
 
-    let (skilj, report) = {{crate_name}}::register(Skilj::builder(database_url))
+    let bounded_context = {{crate_name}}::wallet::BOUNDED_CONTEXT;
+    let admin = skilj::dev::seed_admin(
+        &database_url,
+        "{{crate_name}} admin",
+        {{crate_name}}::BOUNDED_CONTEXTS,
+    )
+    .await?;
+
+    let builder = {{crate_name}}::register(Skilj::builder(database_url));
+    let (skilj, report) = {{crate_name}}::configure(&setup, builder)?
         .reconciliation_role(admin.external_subject())
         .build()
         .await?;

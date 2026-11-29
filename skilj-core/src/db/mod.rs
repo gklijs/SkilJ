@@ -410,6 +410,9 @@ pub(crate) use preflight::{
 mod schema;
 pub use schema::*;
 
+mod unupgraded;
+pub use unupgraded::*;
+
 mod concurrent_indexes;
 pub use concurrent_indexes::{
     build_concurrent_indexes, build_concurrent_indexes_until, check_required_approval_indexes,

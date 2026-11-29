@@ -12,7 +12,10 @@
 #   acceptance      acceptance/<task>.rs passes against it
 #   run             with --run: the server starts on an embedded Postgres
 #                   and answers the task's requests over REST as the task
-#                   says (temporal-activity: with Temporal in Docker)
+#                   says (temporal-activity: with Temporal in Docker);
+#                   with --solution also the project's doctor, exit 0
+#                   without a database before the server starts and with
+#                   --local on its data after it stopped
 #
 # A step that needs a build is skipped after that build failed. The
 # summary lists every step; the exit code is 1 when any failed. --result
@@ -458,10 +461,49 @@ retry_idempotent() {
     trigger wallet/Withdraw '{"wallet_id":"w1","amount":100}' "$accepted"
 }
 
+# --solution only (an agent's score doesn't depend on it): the project's
+# doctor (docs/architecture.md §259) before the server first starts - exit
+# 0, and nothing made at the data directory or the key files next to it -
+# and after it last stopped, `--local` on the data it left: exit 0, no
+# error or warning, the database checked, and the embedded preflight report
+# naming the wallet bounded context, so another directory fails.
+doctor_before() {
+    $solution || return 0
+    build_bin doctor
+    local out rc=0
+    out="$(env -u DATABASE_URL SKILJ_LOCAL_DATA_DIR="$work/postgres" "$work/bin/doctor" 2>&1)" || rc=$?
+    [[ $rc -eq 0 ]] || fail "doctor exited $rc before the server started: $out"
+    if compgen -G "$work/postgres*" >/dev/null; then
+        fail "doctor made $(echo "$work"/postgres*)"
+    fi
+}
+doctor_after() {
+    $solution || return 0
+    local out rc=0
+    out="$(env -u DATABASE_URL SKILJ_LOCAL_DATA_DIR="$work/postgres" SKILJ_LOCAL_CLEANUP=false \
+        "$work/bin/doctor" --local --format json 2>&1)" || rc=$?
+    [[ $rc -eq 0 ]] || fail "doctor --local exited $rc after the server stopped: $out"
+    python3 -c '
+import json, sys
+report = json.loads(sys.argv[1])
+problems = [f for f in report["findings"] if f["severity"] in ("error", "warning")]
+problems += [f for f in report["findings"] if f["code"] == "not_checked"
+             and ("local data" in f["message"] or "no database" in f["message"])]
+if problems:
+    sys.exit("doctor --local found: " + "; ".join(f["code"] + ": " + f["message"] for f in problems))
+if report["database"] != "checked":
+    sys.exit("doctor --local checked no database")
+contexts = [bc["name"] for bc in (report.get("preflight") or {}).get("bounded_contexts", [])]
+if "wallet" not in contexts:
+    sys.exit("the embedded preflight report has no wallet bounded context: " + ", ".join(contexts))
+' "$out" || fail "doctor --local after the run: $out"
+}
+
 run_server() {
     build_bin server
+    doctor_before
     case "$task" in
-        temporal-activity) run_temporal_activity; return ;;
+        temporal-activity) run_temporal_activity; doctor_after; return ;;
         retry-idempotent) build_bin deposit ;;
     esac
     start_server
@@ -529,6 +571,7 @@ run_server() {
             ;;
     esac
     stop_server
+    doctor_after
 }
 
 if ! $run; then

@@ -116,7 +116,9 @@ fn sensitive_fields() -> Vec<SensitiveField> {
 Writing one needs a key provider on the builder, or the write is refused
 with `encryption_master_key_not_configured`: `.key_provider(...)`, in the
 `skilj-bootstrap` guide's "Keys the builder needs". A project generated
-from skilj-template has none until you add it to `src/bin/server.rs`.
+from skilj-template has none until you add it to `configure` in
+`src/lib.rs`; `cargo run --bin doctor` warns about a type with sensitive
+fields and no key provider (`encryption_master_key_not_configured`).
 
 `field` is what gets encrypted (stored as ciphertext, decrypted only for
 an entitled reader). `subject_key`/`subject_field` say *whose* data this

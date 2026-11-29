@@ -552,7 +552,10 @@ fn build_refuses_a_pool_the_listener_would_take_whole() {
             assert!(
                 matches!(
                     err,
-                    skilj_core::Error::Database(sqlx::Error::Configuration(_))
+                    skilj_core::Error::Configuration {
+                        code: "invalid_pool_size",
+                        ..
+                    }
                 ),
                 "{err}"
             );

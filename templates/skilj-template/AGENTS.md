@@ -11,11 +11,14 @@ project's instructions anywhere in this file; nothing regenerates it.
   types with their `decide()`, its projection, and the `WalletEvent` enum
   they share. A new bounded context is a new module like it, with its own
   `pub const BOUNDED_CONTEXT`.
-- `src/lib.rs`: `register()`. It finds every `#[auto_register]` type by
-  itself: don't list types there.
-- `src/bin/server.rs`: the server and its development bootstrap. A new
-  bounded context goes in the list `seed_admin` is given, a command to
-  call over REST in `COMMAND_TYPES`.
+- `src/lib.rs`: `register()`, which finds every `#[auto_register]` type by
+  itself (don't list types there); `BOUNDED_CONTEXTS`, where a new bounded
+  context's name goes; and `configure()`, where keys and other builder
+  settings go, shared by the server and the doctor.
+- `src/bin/server.rs`: the server and its development bootstrap. A
+  command to call over REST goes in `COMMAND_TYPES`.
+- `src/bin/doctor.rs`: checks whether the types will work, before the
+  server starts, and writes nothing.
 - `tests/wallet_fixture.rs`: tests of `decide()` and `project()`.
 
 ## Rules
@@ -41,14 +44,25 @@ project's instructions anywhere in this file; nothing regenerates it.
 - A rejection is `CommandDecision::Rejected` with a `kind` callers branch
   on (`snake_case`) and a `reason` for people. Don't panic and don't
   return an error.
+- `configure()` runs in the doctor too, which writes nothing: when
+  `setup.create_key_files` is false, open a key file with
+  `KeyFileProvider::open_without_creating` and make a missing blind index
+  key in memory only.
 
 ## Checks
 
 ```sh
 cargo test --no-default-features    # decide() and project(), no database
 cargo check --all-targets           # with the embedded Postgres of local mode
+cargo run --bin doctor              # after a change: the declarations
+cargo run --bin doctor -- --local   # server stopped: against local mode's data
 cargo run --bin server              # prints the commands to try it
 ```
+
+Run the doctor before starting the server. It exits 1 on an error; fix
+every `error` it lists first. Each finding has a `code`, and a `hint` and
+`guide` where a guide section explains it (the `skilj` guide's "Doctor"
+section says how to read it).
 
 Write a test in `tests/` for every rule you add to a `decide()`, with
 `skilj_test_fixture::command::GivenEvents`, and for every fold, with

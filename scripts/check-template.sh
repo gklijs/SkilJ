@@ -13,6 +13,8 @@
 # deposit accepted, a larger withdrawal rejected - and a clean shutdown on
 # Ctrl-C. Its data directory is a temporary one, never the user's own.
 # --no-run skips the run, for a machine that can't start the embedded Postgres.
+# Both run the project's doctor (scripts/template-doctor.sh): without a
+# database always, and after the quickstart against its data.
 #
 # Usage: scripts/check-template.sh [--published] [--no-run]
 #        [--cache-dir DIR [--prepare-only | --prepared]]
@@ -42,6 +44,8 @@ if { $prepare_only || $prepared; } && [[ -z "$cache_dir" ]]; then
 fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# scripts/ci.test.mjs stands a stub in for it.
+template_doctor="${TEMPLATE_DOCTOR:-$root/scripts/template-doctor.sh}"
 work="$(mktemp -d)"
 cleanup() {
     rm -rf "$work"
@@ -105,6 +109,11 @@ cargo check --all-targets
 # What the Dockerfile builds: without the embedded-Postgres `local` feature.
 cargo check --all-targets --no-default-features
 
+# The doctor (docs/architecture.md §259) without a database: exit 0, and no
+# local data directory made.
+cargo build --bin doctor
+"$template_doctor" --static "$CARGO_TARGET_DIR/debug/doctor" "$work/doctor-static"
+
 if ! $run; then
     echo "check-template: OK (not run)"
     exit 0
@@ -112,5 +121,8 @@ fi
 
 cargo build --bin server
 "$root/scripts/template-quickstart.sh" "$work/quickstart" "$CARGO_TARGET_DIR/debug/server"
+# Then `doctor --local` on the quickstart's data, a breaking change, and a
+# live and a killed server's Postgres (scripts/template-doctor.sh).
+"$template_doctor" --local "$app" "$CARGO_TARGET_DIR" "$work/quickstart"
 
-echo "check-template: OK (quickstart ran: deposit accepted, overdraft rejected)"
+echo "check-template: OK (quickstart ran: deposit accepted, overdraft rejected; doctor ran)"

@@ -25,6 +25,25 @@ The supplied histories assume the correct wallet's events were selected.
 These tests do not verify tag selection, projection key routing, persistence,
 authorization, or concurrency. Test those against a running application.
 
+## Check it
+
+```sh
+cargo run --bin doctor
+```
+
+Checks whether the application's types will work - every problem at
+once, each with a code - without starting a server or writing anything.
+Without `DATABASE_URL` it checks the declarations only; with it, that
+database too. Against local mode's data, with the server stopped:
+
+```sh
+cargo run --bin doctor -- --local
+```
+
+Run it after a change and before starting the server: it exits 1 when
+something would keep the server from starting or a type from
+registering. `--format json` prints the report as JSON.
+
 ## Run it
 
 ```sh
@@ -54,6 +73,11 @@ curl localhost:8080/v1/commands/trigger -H "authorization: Bearer $WITHDRAW" \
 
 The second one is rejected: the wallet holds 100, and `Withdraw` decides
 against every `Deposited`/`Withdrawn` event of that wallet.
+
+If the server was killed and its embedded Postgres kept running, the next
+start fails and says so, with the command that stops it
+(`<postgres bin>/pg_ctl stop -D <data directory>`): local mode never
+stops a server it didn't start. Run that command, then start again.
 
 ## Docker
 

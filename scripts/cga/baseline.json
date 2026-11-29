@@ -7,7 +7,7 @@
     "package": "skilj-core",
     "patch_sha256": "b771644542d9176e189cb0006ff956c615a788a31ab3077579cf8e25d9cb1be8",
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
-    "lock_sha256": "704636721029a0d0b5de70d7624dd5b24d35bacb18190082b0c016936b5777bb"
+    "lock_sha256": "589e85fc64ccdd32e30870d6618ebad8541ff3db0f65ea733af582c910dfe508"
   },
   "skipped_generic_targets": {
     "<jsonschema::keywords::additional_items::AdditionalItemsBooleanValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
@@ -323,7 +323,7 @@
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 147
+      "count": 136
     },
     {
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
@@ -597,7 +597,7 @@
     },
     {
       "file": "<rust>/library/core/src/iter/adapters/peekable.rs",
-      "message": "call to method `<std::iter::Filter<I, P> as std::iter::Iterator>::next` which can panic",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "None => self.iter.next(),",
       "count": 1
     },
@@ -609,7 +609,7 @@
     },
     {
       "file": "<rust>/library/core/src/iter/traits/iterator.rs",
-      "message": "call to associated function `<std::collections::HashSet<T, S> as std::iter::FromIterator<T>>::from_iter` which can panic",
+      "message": "call to associated function `<std::collections::BTreeMap<K, V> as std::iter::FromIterator<(K, V)>>::from_iter` which can panic",
       "source": "FromIterator::from_iter(self)",
       "count": 1
     },
@@ -635,7 +635,7 @@
       "file": "<rust>/library/core/src/macros/mod.rs",
       "message": "call to method `std::fmt::Formatter::<'a>::write_fmt` which can panic",
       "source": "$dst.write_fmt($crate::format_args!($($arg)*))",
-      "count": 10
+      "count": 12
     },
     {
       "file": "<rust>/library/core/src/macros/mod.rs",
@@ -657,7 +657,7 @@
     },
     {
       "file": "<rust>/library/core/src/option.rs",
-      "message": "call to drop of `event_store::Error` which can panic",
+      "message": "call to drop of `encryption::Error` which can panic",
       "source": "}",
       "count": 1
     },
@@ -693,7 +693,7 @@
     },
     {
       "file": "<rust>/library/core/src/result.rs",
-      "message": "call to drop of `std::result::Result<std::option::Option<i64>, error::Error>` which can panic",
+      "message": "call to drop of `std::result::Result<serde_json::Value, serde_json::Error>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -939,6 +939,12 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to drop of `std::result::Result<jsonwebtoken::DecodingKey, jsonwebtoken::errors::Error>` which can panic",
       "source": "};",
       "count": 1
@@ -947,12 +953,6 @@
       "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "#[derive(Debug, Clone, PartialEq, Eq)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/access_control/mod.rs",
-      "message": "call to drop of `std::string::String` which can panic",
-      "source": "}",
       "count": 1
     },
     {
@@ -2277,6 +2277,18 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:379:1: 379:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:424:1: 424:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:438:1: 438:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
@@ -2319,7 +2331,7 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::string::String, jiff_sqlx::Timestamp), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::string::String, jiff_sqlx::Timestamp), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -3261,6 +3273,12 @@
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
+      "message": "call to drop of `std::collections::HashMap<(std::string::String, std::string::String), std::option::Option<encryption::DataKey>>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `std::option::Option<access_control::Role>` which can panic",
       "source": "}",
       "count": 1
@@ -3359,13 +3377,7 @@
       "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 9
-    },
-    {
-      "file": "skilj-core/src/db/approvals.rs",
-      "message": "call to drop of `std::vec::IntoIter<(std::string::String, std::string::String)>` which can panic",
-      "source": "}",
-      "count": 1
+      "count": 10
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
@@ -3383,7 +3395,7 @@
       "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `std::vec::Vec<(std::string::String, std::string::String)>` which can panic",
       "source": "}",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
@@ -3418,6 +3430,12 @@
     {
       "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/approvals.rs:1427:1: 1427:77}>` which can panic",
+      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/approvals.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/approvals.rs:706:1: 706:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -5631,6 +5649,12 @@
     },
     {
       "file": "skilj-core/src/db/command_records.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/command_records.rs:164:1: 164:77}>` which can panic",
+      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_records.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
@@ -5943,6 +5967,24 @@
     },
     {
       "file": "skilj-core/src/db/command_types.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT {columns} FROM {schema}.command_types WHERE name = $1\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_types.rs",
+      "message": "call to drop of `db::command_types::CommandTypeRow` which can panic",
+      "source": "Ok(row.map(|r| r.into_domain(bc.clone())))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_types.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_types.rs",
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
       "count": 1
@@ -5955,8 +5997,26 @@
     },
     {
       "file": "skilj-core/src/db/command_types.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::command_types::CommandTypeRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_types.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let row: Option<CommandTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.command_types WHERE name = $1\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_types.rs",
       "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.command_types ({COMMAND_TYPE_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) \\ ON CONFLICT (name) DO UPDATE SET \\ schema = EXCLUDED.schema, schema_version = EXCLUDED.schema_version, \\ tag_mappings = EXCLUDED.tag_mappings, owner_tag_key = EXCLUDED.owner_tag_key, \\ sensitive_fields = EXCLUDED.sensitive_fields, \\ rest_trigger_allowed = EXCLUDED.rest_trigger_allowed, \\ private_fields = EXCLUDED.private_fields, \\ blob_fields = EXCLUDED.blob_fields\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_types.rs",
+      "message": "call to method `<event_store::BoundedContext as std::clone::Clone>::clone` which can panic",
+      "source": "Ok(row.map(|r| r.into_domain(bc.clone())))",
       "count": 1
     },
     {
@@ -6017,6 +6077,12 @@
       "file": "skilj-core/src/db/command_types.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.command_types ({COMMAND_TYPE_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) \\ ON CONFLICT (name) DO UPDATE SET \\ schema = EXCLUDED.schema, schema_version = EXCLUDED.schema_version, \\ tag_mappings = EXCLUDED.tag_mappings, owner_tag_key = EXCLUDED.owner_tag_key, \\ sensitive_fields = EXCLUDED.sensitive_fields, \\ rest_trigger_allowed = EXCLUDED.rest_trigger_allowed, \\ private_fields = EXCLUDED.private_fields, \\ blob_fields = EXCLUDED.blob_fields\" ))) .bind(&ct.name) .bind(&ct.schema) .bind(ct.schema_version) .bind(Json(&ct.tag_mappings)) .bind(&ct.owner_tag_key) .bind(Json(&ct.sensitive_fields)) .bind(ct.rest_trigger_allowed) .bind(Json(&ct.private_fields)) .bind(Json(&ct.blob_fields))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_types.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let row: Option<CommandTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.command_types WHERE name = $1\" ))) .bind(name)",
       "count": 1
     },
     {
@@ -6453,12 +6519,6 @@
     },
     {
       "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `db::commands::CommandBatchLeaderTx` which can panic",
-      "source": ") -> crate::error::Result<Vec<BatchedCommandResult>> { let CommandBatchLeaderTx { mut tx, bounded_context_name, locked_highest, sync_projections, payload_limits, generation, } = leader_tx; let payload_limits = payload_limits.apply(projection_dispatcher.payload_limits()); COMMAND_BATCH_SIZE.record( batch.len() as u64, &[KeyValue::new( \"bounded_context\", bounded_context_name.clone(), )], ); // A plain log line alongside the histogram above - purely so a load // test can grep achieved batch sizes straight out of server logs // without standing up an OTLP receiver, per // docs/load-test-report-2026-09-18*.md's own \"skipped OTel/Grafana\" // reasoning. The histogram is the lasting instrument; this is the // zero-infra way to read it for one investigation. tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch.len(), \"command batch committed\" ); let batch_len = batch.len(); // docs/architecture.md §196: decided and written as a set first, in a // savepoint. Anything failing there - a statement, or a sync // projection refusing an event - rolls the savepoint back and the // batch is replayed one command at a time, each in its own savepoint, // which isolates the failure to its command as before. let mut savepoint = AsSetSavepoint::default(); let as_set = match write_command_batch_as_set( &mut tx, &mut savepoint, dispatcher, projection_dispatcher, key_service, &batch, locked_highest, &sync_projections, &generation, slow, &payload_limits, ) .await { Ok(written) => Some(written), Err(e) => { tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch_len, error = %e, \"command batch not written as a set - replaying it one command at a time\" ); if savepoint.open { sqlx::query(sqlx::AssertSqlSafe(format!( \"ROLLBACK TO SAVEPOINT {AS_SET_SAVEPOINT}\" ))) .execute(&mut *tx) .await?; } None } }; let (results, timing) = match as_set { Some(written) => written, None => { commit_command_batch_per_command( &mut tx, dispatcher, projection_dispatcher, key_service, &bounded_context_name, locked_highest, &sync_projections, &generation, batch, slow, &payload_limits, ) .await? } }; let commit_started = std::time::Instant::now(); tx.commit().await?; let commit_elapsed = commit_started.elapsed(); tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch_len, as_set = timing.as_set, decide_us = timing.decide.as_micros(), sequence_us = timing.sequence.as_micros(), persist_us = timing.persist.as_micros(), commit_us = commit_elapsed.as_micros(), \"command batch phase timing\" ); Ok(results) }",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `db::commands::SequencePool` which can panic",
       "source": "}",
       "count": 2
@@ -6550,13 +6610,13 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `shared::CommandDecision` which can panic",
-      "source": ") -> crate::error::Result<SubmitCommandOutcome> { let bounded_context_name = command_type.bounded_context.name.clone(); // issue #32: a pre-lock warm-up for the common, no-DCB-conflict // path - mirrors `create_and_insert_external_event`/ // `create_and_insert_direct_event`'s own \"resolve encryption keys // before opening the transaction\" shape, extended here to event-type // lookups too. See `warm_up_event_types_and_encryption_keys`'s own // doc comment for why this is always safe, never just an // optimisation this function's own correctness depends on. let (event_types_by_name, resolved, generation) = warm_up_event_types_and_encryption_keys( pool, &bounded_context_name, command_type, payload, &initial_decision, key_service, ) .await?; let mut tx = pool.begin().await?; // Keys warmed up above belong to the bounded context's lifetime they // were read in: refused before the lock if it was deleted, or created // again, since (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (locked_highest, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // Fetched once for the whole submission, not once per event ( // issue #32) - and only now, after the lock above is already held, // which is what keeps this read race-free against // `promote_projection_rebuild` (see // `insert_event_and_update_sync_projections_in_tx`'s own doc comment). let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; let outcome = submit_one_command_in_tx( &mut tx, dispatcher, projection_dispatcher, command_type, payload, client_id, correlation_id, causation_id, bounded_context_events, consistency_tags, matching_events, initial_decision, key_service, now, snapshot, snapshot_states, idempotency_key, locked_highest, &sync_projections, &[], event_types_by_name, resolved, generation.as_ref(), covered_through, context, &payload_limits, ) .await?; tx.commit().await?; broadcast_appended_events(pool, broadcaster, event_cache, &outcome).await; Ok(outcome) }",
+      "source": "final_decision = match &snapshot {",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `shared::CommandDecision` which can panic",
-      "source": "final_decision = match &snapshot {",
+      "source": "}",
       "count": 1
     },
     {
@@ -6971,7 +7031,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::vec::Vec<db::commands::BatchedCommand>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7092,18 +7152,6 @@
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
       "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/commands.rs:118:1: 124:3}>` which can panic",
-      "source": ")]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/commands.rs:2054:1: 2054:67}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(batch_size = batch.len()))]",
-      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -9149,18 +9197,12 @@
       "file": "skilj-core/src/db/concurrent_indexes.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 3
+      "count": 4
     },
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
       "message": "call to drop of `std::sync::MutexGuard<'_, std::collections::HashSet<(std::string::String, std::string::String)>>` which can panic",
       "source": ".insert((bounded_context.to_string(), name.to_string()));",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/concurrent_indexes.rs",
-      "message": "call to drop of `std::vec::IntoIter<std::string::String>` which can panic",
-      "source": "}",
       "count": 1
     },
     {
@@ -9192,6 +9234,12 @@
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
       "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/concurrent_indexes.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/concurrent_indexes.rs:244:1: 244:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
@@ -9813,14 +9861,14 @@
     },
     {
       "file": "skilj-core/src/db/contexts.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs:351:1: 351:55}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(name = %name))]",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs:32:1: 32:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/contexts.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs:379:1: 379:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs:351:1: 351:55}>` which can panic",
+      "source": "#[tracing::instrument(skip_all, fields(name = %name))]",
       "count": 1
     },
     {
@@ -12094,6 +12142,12 @@
     {
       "file": "skilj-core/src/db/event_types.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT {columns} FROM {schema}.event_types WHERE name = $1\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/event_types.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"UPDATE {schema}.event_types SET schedule_position = $1 WHERE name = $2\"",
       "count": 1
     },
@@ -12137,7 +12191,7 @@
       "file": "skilj-core/src/db/event_types.rs",
       "message": "call to drop of `db::event_types::EventTypeRow` which can panic",
       "source": "Ok(row.map(|r| r.into_domain(bc.clone())))",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
@@ -12209,7 +12263,7 @@
       "file": "skilj-core/src/db/event_types.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 2
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
@@ -12219,25 +12273,19 @@
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:106:1: 106:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/event_types.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:165:1: 165:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:265:1: 265:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:286:1: 286:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:288:1: 288:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:309:1: 309:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -12293,7 +12341,7 @@
       "file": "skilj-core/src/db/event_types.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::event_types::EventTypeRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
@@ -12317,6 +12365,12 @@
       "file": "skilj-core/src/db/event_types.rs",
       "message": "call to function `sqlx::query_as` which can panic",
       "source": "let row: Option<EventTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {EVENT_TYPE_COLUMNS} FROM {schema}.event_types WHERE name = $1\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/event_types.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let row: Option<EventTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.event_types WHERE name = $1\" )))",
       "count": 1
     },
     {
@@ -12377,7 +12431,7 @@
       "file": "skilj-core/src/db/event_types.rs",
       "message": "call to method `<event_store::BoundedContext as std::clone::Clone>::clone` which can panic",
       "source": "Ok(row.map(|r| r.into_domain(bc.clone())))",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
@@ -12569,6 +12623,12 @@
       "file": "skilj-core/src/db/event_types.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let row: Option<EventTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {EVENT_TYPE_COLUMNS} FROM {schema}.event_types WHERE name = $1\" ))) .bind(name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/event_types.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let row: Option<EventTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.event_types WHERE name = $1\" ))) .bind(name)",
       "count": 1
     },
     {
@@ -13216,6 +13276,12 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:189:1: 189:77}>` which can panic",
+      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:2034:1: 2034:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -15411,6 +15477,18 @@
     },
     {
       "file": "skilj-core/src/db/master_key.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/master_key.rs:139:1: 139:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/master_key.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/master_key.rs:26:1: 26:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/master_key.rs",
       "message": "call to drop of `{async block@sqlx::Pool<sqlx::Postgres>::acquire::{closure#0}}` which can panic",
       "source": "&mut *pool.acquire().await?,",
       "count": 2
@@ -16839,6 +16917,12 @@
     },
     {
       "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/mod.rs:394:1: 394:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `{async fn body of sqlx::migrate::Migrator::run<'_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": "preflight::migrator().run(pool).await?;",
       "count": 1
@@ -17626,7 +17710,19 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `<T as std::convert::Into<U>>::into` which can panic",
+      "source": "code: \"approval_index_foreign\".into(),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `<T as std::convert::Into<U>>::into` which can panic",
       "source": "code: \"bounded_context_schema_missing\".into(),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `<T as std::convert::Into<U>>::into` which can panic",
+      "source": "code: \"duplicate_open_proposals\".into(),",
       "count": 1
     },
     {
@@ -17645,12 +17741,6 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `<T as std::convert::Into<U>>::into` which can panic",
       "source": "code: \"schema_too_new\".into(),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/preflight.rs",
-      "message": "call to method `<T as std::convert::Into<U>>::into` which can panic",
-      "source": "code: code.into(),",
       "count": 1
     },
     {
@@ -18316,7 +18406,7 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "refusals.push(Refusal { code: code.into(), detail, });",
+      "source": "refusals.push(if approval_state == super::IndexState::Foreign { Refusal { code: \"approval_index_foreign\".into(), detail, } } else { Refusal { code: \"duplicate_open_proposals\".into(), detail, } });",
       "count": 1
     },
     {
@@ -20681,13 +20771,7 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `db::projection_records::ProjectionRow` which can panic",
       "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `event_store::BoundedContext` which can panic",
-      "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -20770,6 +20854,12 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_records.rs:1110:1: 1110:77}>` which can panic",
+      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_records.rs:759:1: 759:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -21735,12 +21825,6 @@
     },
     {
       "file": "skilj-core/src/db/roles.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:112:1: 112:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:148:1: 148:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
@@ -22293,6 +22377,12 @@
     },
     {
       "file": "skilj-core/src/db/routes.rs",
+      "message": "call to drop of `std::option::Option<db::routes::ParkedDelivery>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/routes.rs",
       "message": "call to drop of `std::option::Option<db::routes::ParkedDeliveryCursor>` which can panic",
       "source": "after = Some(ParkedDeliveryCursor::of(last));",
       "count": 1
@@ -22397,7 +22487,7 @@
       "file": "skilj-core/src/db/routes.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 15
+      "count": 14
     },
     {
       "file": "skilj-core/src/db/routes.rs",
@@ -22467,7 +22557,7 @@
     },
     {
       "file": "skilj-core/src/db/routes.rs",
-      "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &mut sqlx::PgConnection, sqlx::Postgres>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &sqlx::Pool<sqlx::Postgres>, sqlx::Postgres>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -23788,12 +23878,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "OR EXISTS (SELECT 1 FROM {schema}.command_types t, \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "REFERENCES {schema}.projection_rebuilds (projection_name, status)",
       "count": 2
     },
@@ -24153,12 +24237,6 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>` which can panic",
-      "source": ".fetch_one(&mut *tx)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<std::string::String>, i64), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".fetch_optional(&mut *tx)",
       "count": 1
@@ -24321,9 +24399,21 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
+      "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
+      "source": "if !blind_mapping_mismatches(tag_mappings, &blind_keys).is_empty() {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
       "count": 23
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:1255:1: 1255:77}>` which can panic",
+      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -24334,6 +24424,12 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:1495:1: 1495:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:1670:1: 1670:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
@@ -24369,25 +24465,37 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:2808:1: 2808:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:2794:1: 2794:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3028:1: 3028:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3014:1: 3014:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3324:1: 3324:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3060:1: 3060:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3659:1: 3659:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3126:1: 3126:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3310:1: 3310:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3645:1: 3645:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
@@ -24407,13 +24515,13 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &mut sqlx::PgConnection, sqlx::Postgres>()}` which can panic",
       "source": ".await?;",
-      "count": 8
+      "count": 5
     },
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &sqlx::Pool<sqlx::Postgres>, sqlx::Postgres>()}` which can panic",
       "source": ".await?;",
-      "count": 4
+      "count": 7
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -24425,25 +24533,19 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 72
+      "count": 68
     },
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
-      "count": 55
+      "count": 59
     },
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -24513,12 +24615,6 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String,), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::roles::RoleRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?",
       "count": 1
@@ -24549,8 +24645,14 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let (in_use,): (bool,) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.event_types t, \\ jsonb_array_elements(t.tag_mappings) m \\ WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false)) \\ OR EXISTS (SELECT 1 FROM {schema}.command_types t, \\ jsonb_array_elements(t.tag_mappings) m \\ WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false))\" )))",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
+      "message": "call to function `db::unupgraded::blind_mapping_mismatches` which can panic",
+      "source": "if !blind_mapping_mismatches(tag_mappings, &blind_keys).is_empty() {",
       "count": 1
     },
     {
@@ -24563,12 +24665,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to function `sqlx::query_as` which can panic",
       "source": "let (present,): (i64,) = sqlx::query_as( \"SELECT count(*) FROM information_schema.columns \\ WHERE table_schema = $1 AND column_name = 'registered_by_version' \\ AND table_name IN ('event_types', 'command_types', 'projections')\", )",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let blind_keys: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT tag_key FROM {schema}.blind_tags WHERE tag_key = ANY($1)\" )))",
       "count": 1
     },
     {
@@ -24665,6 +24761,12 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to function `sqlx::query_scalar` which can panic",
       "source": "let already_migrated: bool = sqlx::query_scalar( \"SELECT EXISTS ( SELECT 1 FROM information_schema.key_column_usage WHERE table_schema = $1 AND table_name = 'idempotency_keys' AND constraint_name = 'idempotency_keys_pkey' AND column_name = 'client_id' )\", )",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
+      "message": "call to function `sqlx::query_scalar` which can panic",
+      "source": "let blind_keys: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT tag_key FROM {schema}.blind_tags WHERE tag_key = ANY($1)\" )))",
       "count": 1
     },
     {
@@ -25445,7 +25547,7 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".fetch_one(&mut *tx)",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -25540,6 +25642,12 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "if tag_key_mapped_in_the_clear(&mut *tx, bounded_context, &declaration.tag_key).await? {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "insert_private_field_grant_row(&mut *tx, grant, command_id).await?;",
       "count": 1
     },
@@ -25547,18 +25655,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `<sqlx::pool::PoolConnection<DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "if source_content_protection_installed(&mut conn, bounded_context).await? {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::all` which can panic",
-      "source": "let consistent = tag_mappings .iter() .all(|m| m.blind == blind_keys.iter().any(|(k,)| *k == m.key));",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
-      "source": ".all(|m| m.blind == blind_keys.iter().any(|(k,)| *k == m.key));",
       "count": 1
     },
     {
@@ -25948,12 +26044,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (in_use,): (bool,) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.event_types t, \\ jsonb_array_elements(t.tag_mappings) m \\ WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false)) \\ OR EXISTS (SELECT 1 FROM {schema}.command_types t, \\ jsonb_array_elements(t.tag_mappings) m \\ WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false))\" ))) .bind(&declaration.tag_key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let (present,): (bool,) = sqlx::query_as(\"SELECT to_regclass($1) IS NOT NULL\") .bind(&index)",
       "count": 1
     },
@@ -25961,12 +26051,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let (present,): (i64,) = sqlx::query_as( \"SELECT count(*) FROM information_schema.columns \\ WHERE table_schema = $1 AND column_name = 'registered_by_version' \\ AND table_name IN ('event_types', 'command_types', 'projections')\", ) .bind(format!(\"bc_{bounded_context}\"))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let blind_keys: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT tag_key FROM {schema}.blind_tags WHERE tag_key = ANY($1)\" ))) .bind(&keys)",
       "count": 1
     },
     {
@@ -26051,6 +26135,12 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let already_migrated: bool = sqlx::query_scalar( \"SELECT EXISTS ( SELECT 1 FROM information_schema.key_column_usage WHERE table_schema = $1 AND table_name = 'idempotency_keys' AND constraint_name = 'idempotency_keys_pkey' AND column_name = 'client_id' )\", ) .bind(&raw_schema)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let blind_keys: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT tag_key FROM {schema}.blind_tags WHERE tag_key = ANY($1)\" ))) .bind(&keys)",
       "count": 1
     },
     {
@@ -26397,6 +26487,12 @@
     },
     {
       "file": "skilj-core/src/db/secret_records.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/secret_records.rs:472:1: 472:77}>` which can panic",
+      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/secret_records.rs",
       "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
       "source": "let mut tx = pool.begin().await?;",
       "count": 3
@@ -26451,7 +26547,7 @@
     },
     {
       "file": "skilj-core/src/db/secret_records.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::secret_records::SecretVersionRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::secret_records::SecretVersionRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -27644,6 +27740,240 @@
       "count": 2
     },
     {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT schema FROM {schema}.{} WHERE name = $1\",",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT schema, tag_mappings FROM {schema}.{} WHERE name = $1\",",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT tag_key FROM {schema}.blind_tags ORDER BY tag_key\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": ".bind(format!(\"bc_{bounded_context}\"))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": ".bind(format!(\"{}.{table}\", schema_ident(bounded_context)))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "OR EXISTS (SELECT 1 FROM {schema}.command_types t, \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "if !relation_exists(pool, &format!(\"{schema}.blind_tags\")).await? {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `sqlx::query::QueryScalar<'_, sqlx::Postgres, bool, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(format!(\"bc_{bounded_context}\"))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `sqlx::query::QueryScalar<'_, sqlx::Postgres, bool, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(table.table())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(format!(\"{}.{table}\", schema_ident(bounded_context)))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "if !relation_exists(pool, &format!(\"{schema}.blind_tags\")).await? {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "}",
+      "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
+      "source": "}",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, sqlx::types::Json<std::vec::Vec<shared::TagMapping>>), sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String,), sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, bool, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, bool, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let (in_use,): (bool,) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.event_types t, \\ jsonb_array_elements(t.tag_mappings) m \\ WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false)) \\ OR EXISTS (SELECT 1 FROM {schema}.command_types t, \\ jsonb_array_elements(t.tag_mappings) m \\ WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false))\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let row: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT schema FROM {schema}.{} WHERE name = $1\", table.table() )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT schema, tag_mappings FROM {schema}.{} WHERE name = $1\", table.table() )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to function `sqlx::query_scalar` which can panic",
+      "source": "Ok(sqlx::query_scalar(\"SELECT to_regclass($1) IS NOT NULL\")",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to function `sqlx::query_scalar` which can panic",
+      "source": "Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT tag_key FROM {schema}.blind_tags ORDER BY tag_key\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to function `sqlx::query_scalar` which can panic",
+      "source": "let has_tag_mappings: bool = sqlx::query_scalar( \"SELECT EXISTS (SELECT 1 FROM information_schema.columns \\ WHERE table_schema = $1 AND table_name = $2 AND column_name = 'tag_mappings')\", )",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to function `sqlx::query_scalar` which can panic",
+      "source": "let present: Vec<String> = sqlx::query_scalar( \"SELECT attname::text FROM pg_attribute \\ WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped\", )",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
+      "source": "Some((_, value)) if !present.iter().any(|p| p == column) => {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::find` which can panic",
+      "source": "match UPGRADE_ADDED_TYPE_COLUMNS .iter() .find(|(added, _)| *added == column)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `core::str::<impl str>::split` which can panic",
+      "source": "Ok(columns .split(',')",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let (in_use,): (bool,) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.event_types t, \\ jsonb_array_elements(t.tag_mappings) m \\ WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false)) \\ OR EXISTS (SELECT 1 FROM {schema}.command_types t, \\ jsonb_array_elements(t.tag_mappings) m \\ WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false))\" ))) .bind(tag_key)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let row: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT schema FROM {schema}.{} WHERE name = $1\", table.table() ))) .bind(name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT schema, tag_mappings FROM {schema}.{} WHERE name = $1\", table.table() ))) .bind(name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "Ok(sqlx::query_scalar(\"SELECT to_regclass($1) IS NOT NULL\") .bind(name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let has_tag_mappings: bool = sqlx::query_scalar( \"SELECT EXISTS (SELECT 1 FROM information_schema.columns \\ WHERE table_schema = $1 AND table_name = $2 AND column_name = 'tag_mappings')\", ) .bind(format!(\"bc_{bounded_context}\"))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let has_tag_mappings: bool = sqlx::query_scalar( \"SELECT EXISTS (SELECT 1 FROM information_schema.columns \\ WHERE table_schema = $1 AND table_name = $2 AND column_name = 'tag_mappings')\", ) .bind(format!(\"bc_{bounded_context}\")) .bind(table.table())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let present: Vec<String> = sqlx::query_scalar( \"SELECT attname::text FROM pg_attribute \\ WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped\", ) .bind(format!(\"{}.{table}\", schema_ident(bounded_context)))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "Ok(columns .split(',') .map(str::trim) .map(|column| { match UPGRADE_ADDED_TYPE_COLUMNS .iter() .find(|(added, _)| *added == column) { Some((_, value)) if !present.iter().any(|p| p == column) => { format!(\"{value} AS {column}\") } _ => column.to_string(), } }) .collect::<Vec<_>>()",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/unupgraded.rs",
+      "message": "call to method `std::slice::<impl [T]>::join` which can panic",
+      "source": "Ok(columns .split(',') .map(str::trim) .map(|column| { match UPGRADE_ADDED_TYPE_COLUMNS .iter() .find(|(added, _)| *added == column) { Some((_, value)) if !present.iter().any(|p| p == column) => { format!(\"{value} AS {column}\") } _ => column.to_string(), } }) .collect::<Vec<_>>() .join(\", \"))",
+      "count": 1
+    },
+    {
       "file": "skilj-core/src/encryption/mod.rs",
       "message": "call to associated function `ring::aead::UnboundKey::new` which can panic",
       "source": "let unbound = UnboundKey::new(&AES_256_GCM, key_bytes)",
@@ -28455,7 +28785,7 @@
     },
     {
       "file": "skilj-core/src/error.rs",
-      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_field1_finish` which can panic",
+      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_field2_finish` which can panic",
       "source": "#[derive(Debug, Error)]",
       "count": 1
     },
@@ -28809,14 +29139,14 @@
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
-      "message": "call to closure `db::approvals::write_proposal::{closure#0}::{closure#0}` which can panic",
-      "source": "let (key, data_key) = resolve_key(&sf.subject_key, &subject_value);",
+      "message": "call to closure `db::commands::finish_accepted_command_in_tx::{closure#0}::{closure#0}` which can panic",
+      "source": "let event_type = resolve_event_type(&spec.event_type)",
       "count": 1
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
-      "message": "call to closure `db::commands::finish_accepted_command_in_tx::{closure#0}::{closure#0}` which can panic",
-      "source": "let event_type = resolve_event_type(&spec.event_type)",
+      "message": "call to closure `db::events::create_and_insert_direct_event::{closure#0}::{closure#0}::{closure#0}` which can panic",
+      "source": "let (key, data_key) = resolve_key(&sf.subject_key, &subject_value);",
       "count": 1
     },
     {
@@ -29043,7 +29373,7 @@
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
-      "message": "call to drop of `{closure@skilj-core/src/db/event_types.rs:408:9: 408:11}` which can panic",
+      "message": "call to drop of `{closure@skilj-core/src/db/event_types.rs:429:9: 429:11}` which can panic",
       "source": "}",
       "count": 1
     },
@@ -29720,15 +30050,15 @@
       "count": 1
     },
     {
-      "file": "skilj-core/src/retraction/mod.rs",
-      "message": "call to method `<&mut serde_json::Deserializer<R> as serde::Deserializer<'de>>::deserialize_enum` which can panic",
-      "source": "#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]",
+      "file": "skilj-core/src/registration_checks.rs",
+      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_field2_finish` which can panic",
+      "source": "#[derive(Debug, Clone, PartialEq, Eq)]",
       "count": 1
     },
     {
-      "file": "skilj-core/src/retraction/mod.rs",
-      "message": "call to method `<&mut serde_json::Deserializer<R> as serde::Deserializer<'de>>::deserialize_struct` which can panic",
-      "source": "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]",
+      "file": "skilj-core/src/registration_checks.rs",
+      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_field4_finish` which can panic",
+      "source": "#[derive(Debug)]",
       "count": 1
     },
     {
@@ -29757,9 +30087,15 @@
     },
     {
       "file": "skilj-core/src/retraction/mod.rs",
+      "message": "call to method `serde_json::value::de::<impl serde::Deserializer<'de> for serde_json::Value>::deserialize_enum` which can panic",
+      "source": "#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/retraction/mod.rs",
       "message": "call to method `serde_json::value::de::<impl serde::Deserializer<'de> for serde_json::Value>::deserialize_struct` which can panic",
       "source": "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/retraction/mod.rs",

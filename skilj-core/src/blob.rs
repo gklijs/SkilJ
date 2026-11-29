@@ -428,58 +428,97 @@ pub fn validate_blob_fields(
     blob_fields: &[BlobField],
     sensitive_fields: &[crate::shared::SensitiveField],
 ) -> crate::error::Result<()> {
-    if blob_fields.is_empty() {
-        return Ok(());
+    match blob_field_problems(Some(schema), blob_fields, sensitive_fields)
+        .into_iter()
+        .next()
+    {
+        Some((error, _)) => Err(error),
+        None => Ok(()),
     }
-    let refuse = |why: String| -> crate::error::Result<()> {
-        Err(crate::event_store::Error::InvalidBlobField(why).into())
+}
+
+/// Every problem [`validate_blob_fields`] refuses, with the blob field it
+/// concerns, field by field in declaration order: the first is the one
+/// [`validate_blob_fields`] returns (docs/architecture.md §259). `schema`
+/// `None` skips the rules that read the schema - for a schema already
+/// refused as invalid.
+pub fn blob_field_problems(
+    schema: Option<&str>,
+    blob_fields: &[BlobField],
+    sensitive_fields: &[crate::shared::SensitiveField],
+) -> Vec<(crate::error::Error, Vec<String>)> {
+    let mut problems = Vec::new();
+    if blob_fields.is_empty() {
+        return problems;
+    }
+    let invalid = |why: String| -> crate::error::Error {
+        crate::event_store::Error::InvalidBlobField(why).into()
     };
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(schema) else {
-        return refuse("the schema is not valid JSON".to_string());
+    let root = match schema.map(serde_json::from_str::<serde_json::Value>) {
+        Some(Ok(root)) => Some(root),
+        Some(Err(_)) => {
+            problems.push((
+                invalid("the schema is not valid JSON".to_string()),
+                Vec::new(),
+            ));
+            return problems;
+        }
+        None => None,
     };
-    let has = |path: &str| schema_has_path(&root, &root, &path.split('.').collect::<Vec<_>>());
+    let has = |path: &str| {
+        root.as_ref()
+            .is_none_or(|root| schema_has_path(root, root, &path.split('.').collect::<Vec<_>>()))
+    };
     let mut seen = std::collections::HashSet::new();
     for blob in blob_fields {
+        let fields = vec![blob.field.clone()];
+        let mut push = |error: crate::error::Error| problems.push((error, fields.clone()));
         if blob.field.is_empty() {
-            return refuse("a blob field names no field".to_string());
+            push(invalid("a blob field names no field".to_string()));
+            continue;
         }
         if !seen.insert(blob.field.as_str()) {
-            return refuse(format!("blob field {:?} is declared twice", blob.field));
+            push(invalid(format!(
+                "blob field {:?} is declared twice",
+                blob.field
+            )));
         }
         if !has(&blob.field) {
-            return refuse(format!("the schema has no field {:?}", blob.field));
+            push(invalid(format!("the schema has no field {:?}", blob.field)));
         }
         match (&blob.subject_key, &blob.subject_field) {
             (None, None) => {}
             (Some(subject_key), Some(subject_field)) => {
                 if subject_key.is_empty() {
-                    return refuse(format!("blob field {:?} has an empty subject", blob.field));
-                }
-                if crate::secrets::is_reserved_subject_key(subject_key) {
-                    return Err(crate::secrets::Error::ReservedSubjectKey.into());
+                    push(invalid(format!(
+                        "blob field {:?} has an empty subject",
+                        blob.field
+                    )));
+                } else if crate::secrets::is_reserved_subject_key(subject_key) {
+                    push(crate::secrets::Error::ReservedSubjectKey.into());
                 }
                 if !has(subject_field) {
-                    return refuse(format!("the schema has no subject field {subject_field:?}"));
+                    push(invalid(format!(
+                        "the schema has no subject field {subject_field:?}"
+                    )));
                 }
             }
-            _ => {
-                return refuse(format!(
-                    "blob field {:?} sets only half of its subject",
-                    blob.field
-                ))
-            }
+            _ => push(invalid(format!(
+                "blob field {:?} sets only half of its subject",
+                blob.field
+            ))),
         }
         if let Some(sensitive) = sensitive_fields
             .iter()
             .find(|s| paths_overlap(&s.field, &blob.field))
         {
-            return refuse(format!(
+            push(invalid(format!(
                 "blob field {:?} overlaps sensitive field {:?}; declare the subject on the blob field",
                 blob.field, sensitive.field
-            ));
+            )));
         }
     }
-    Ok(())
+    problems
 }
 
 /// What re-registration refuses: giving a blob field that has a subject
