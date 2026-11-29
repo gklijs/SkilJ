@@ -10,63 +10,65 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
  
  // A `main` returning `Result` prints its error with `Debug`; this prints
  // the message instead, which for local mode says what to install or set.
-@@ -67,11 +67,43 @@
-         .and_then(|p| p.parse().ok())
-         .unwrap_or(8080);
- 
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -55,6 +55,63 @@
+     setup: &skilj::dev::Setup,
+     builder: skilj::SkiljBuilder,
+ ) -> Result<skilj::SkiljBuilder, Box<dyn std::error::Error>> {
+-    let _ = setup;
+-    Ok(builder)
 +    // An owner's email address is a sensitive field, encrypted under a
 +    // master key, and a blind tag, hashed under a blind index key: here
-+    // both in files next to the embedded Postgres's data, or where
-+    // KEY_FILE and BLIND_INDEX_KEY_FILE say. Losing the key file loses
-+    // every address; changing the blind index key makes every stored hash
-+    // stop matching. A deployment keeps both in a secret store instead.
-+    #[cfg(feature = "local")]
-+    let (local_key_file, local_blind_key_file) = match &local_postgres {
-+        Some(postgres) => (
-+            Some(skilj::local::key_file(postgres.data_dir())),
-+            Some(postgres.data_dir().join("skilj.blind-index.key")),
-+        ),
-+        None => (None, None),
-+    };
-+    #[cfg(not(feature = "local"))]
-+    let (local_key_file, local_blind_key_file): (
-+        Option<std::path::PathBuf>,
-+        Option<std::path::PathBuf>,
-+    ) = (None, None);
++    // both in files next to the embedded Postgres's data, or where KEY_FILE
++    // and BLIND_INDEX_KEY_FILE say. Losing the key file loses every
++    // address; changing the blind index key makes every stored hash stop
++    // matching. A deployment keeps both in a secret store instead.
 +    let key_file = match std::env::var("KEY_FILE") {
-+        Ok(path) => path.into(),
-+        Err(_) => local_key_file.unwrap_or_else(|| "skilj.keys.json".into()),
++        Ok(path) => std::path::PathBuf::from(path),
++        Err(_) => match &setup.local_data_dir {
++            Some(data_dir) => data_dir.with_extension("keys.json"),
++            None => std::path::PathBuf::from("skilj.keys.json"),
++        },
 +    };
-+    let keys = skilj::KeyFileProvider::open(&key_file)?;
++    // The doctor writes nothing: it reads the key file without creating it.
++    let keys = if setup.create_key_files {
++        skilj::KeyFileProvider::open(&key_file)?
++    } else {
++        skilj::KeyFileProvider::open_without_creating(&key_file)?
++    };
 +    let blind_key_file = match std::env::var("BLIND_INDEX_KEY_FILE") {
-+        Ok(path) => path.into(),
-+        Err(_) => local_blind_key_file.unwrap_or_else(|| "skilj.blind-index.key".into()),
++        Ok(path) => std::path::PathBuf::from(path),
++        Err(_) => match &setup.local_data_dir {
++            Some(data_dir) => data_dir.with_extension("blind-index.key"),
++            None => std::path::PathBuf::from("skilj.blind-index.key"),
++        },
 +    };
-+    let blind_index_key = load_or_create_blind_index_key(&blind_key_file)?;
-+
-     let bounded_context = template_check::wallet::BOUNDED_CONTEXT;
-     let admin =
-         skilj::dev::seed_admin(&database_url, "template_check admin", &[bounded_context]).await?;
- 
-     let (skilj, report) = template_check::register(Skilj::builder(database_url))
++    let blind_index_key = load_blind_index_key(&blind_key_file, setup.create_key_files)?;
++    Ok(builder
 +        .key_provider(keys)
-+        .blind_index_key(blind_index_key)
-         .reconciliation_role(admin.external_subject())
-         .build()
-         .await?;
-@@ -125,6 +157,26 @@
-     Ok(())
- }
- 
-+/// The blind index key: 32 random bytes, hex in `path`, made on first use.
-+fn load_or_create_blind_index_key(
++        .blind_index_key(blind_index_key))
++}
++
++/// The blind index key: 32 random bytes, hex in `path`, made on first use
++/// - written there only with `create`; the doctor holds a missing one in
++/// memory, so the stored hashes are refused as they would be for a new
++/// key.
++fn load_blind_index_key(
 +    path: &std::path::Path,
++    create: bool,
 +) -> Result<skilj::BlindIndexKey, Box<dyn std::error::Error>> {
-+    if !path.exists() {
++    let hex = if path.exists() {
++        std::fs::read_to_string(path)?
++    } else {
 +        // A token secret is 32 of the OS's random bytes, as hex.
-+        std::fs::write(path, skilj_core::shared::try_generate_token_secret()?)?;
-+    }
-+    let hex = std::fs::read_to_string(path)?;
++        let fresh = skilj_core::shared::try_generate_token_secret()?;
++        if create {
++            std::fs::write(path, &fresh)?;
++        }
++        fresh
++    };
 +    let hex = hex.trim();
 +    if hex.len() != 64 {
 +        return Err(format!("{}: expected 64 hex digits", path.display()).into());
@@ -76,11 +78,7 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
 +        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)?;
 +    }
 +    Ok(skilj::BlindIndexKey::from_bytes(bytes))
-+}
-+
- async fn shutdown_signal() {
-     let ctrl_c = async {
-         tokio::signal::ctrl_c().await.expect("failed to listen for Ctrl-C");
+ }
 diff -ruN a/src/wallet.rs b/src/wallet.rs
 --- a/src/wallet.rs
 +++ b/src/wallet.rs

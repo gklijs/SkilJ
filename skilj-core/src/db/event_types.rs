@@ -200,6 +200,27 @@ pub(super) async fn get_event_type_with_bc(
     Ok(row.map(|r| r.into_domain(bc.clone())))
 }
 
+/// [`get_event_type`] for a bounded context whose `event_types` predates
+/// columns that read selects: the stored registration as startup's schema
+/// upgrade will leave it, each column the upgrade adds at the value it
+/// gives it (docs/architecture.md §259) - what doctor checks a declaration
+/// against before the upgrade. Reads only.
+pub async fn get_event_type_before_upgrade(
+    pool: &Pool,
+    bc: &BoundedContext,
+    name: &str,
+) -> crate::error::Result<Option<EventType>> {
+    let columns = columns_as_upgraded(pool, &bc.name, "event_types", EVENT_TYPE_COLUMNS).await?;
+    let schema = schema_ident(&bc.name);
+    let row: Option<EventTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {columns} FROM {schema}.event_types WHERE name = $1"
+    )))
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| r.into_domain(bc.clone())))
+}
+
 /// `get_event_type_with_bc`'s batched sibling - `get_command_types_by_names_with_bc`'s
 /// own precedent, one `WHERE name = ANY($1)` round trip for a whole set
 /// of names. `names` empty returns an empty map without touching

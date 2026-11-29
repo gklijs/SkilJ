@@ -1,6 +1,6 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -19,6 +19,8 @@
+@@ -24,6 +24,8 @@
  serde_json = "1"
  schemars = { version = "1", features = ["jiff02"] }
  jiff = { version = "0.2.46", features = ["serde"] }
@@ -143,14 +143,14 @@ diff -ruN a/src/client.rs b/src/client.rs
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -10,6 +10,7 @@
- //! pattern; `register()` picks all of them up automatically, the same
- //! way it already picks up `wallet`.
+@@ -14,6 +14,7 @@
+ //! from `register()` and `configure()`, so `cargo run --bin doctor`
+ //! checks exactly what the server starts with.
  
 +pub mod client;
  pub mod wallet;
  
- /// Registers every `#[auto_register]`-tagged type in this crate onto
+ /// Every bounded context this application uses: the server creates each
 diff -ruN a/tests/client.rs b/tests/client.rs
 --- a/tests/client.rs
 +++ b/tests/client.rs

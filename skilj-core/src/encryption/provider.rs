@@ -541,6 +541,11 @@ pub struct KeyFileProvider {
     /// Serialises this process's read-modify-writes of the file.
     lock: Mutex<()>,
     name: String,
+    /// `Some` for [`KeyFileProvider::open_without_creating`]: never writes
+    /// a file. A keyring this process changed or made, by path, is held
+    /// here and read instead of the file; shared with the providers
+    /// [`key`](KeyProvider::key) answers.
+    memory: Option<Arc<Mutex<std::collections::HashMap<PathBuf, Keyring>>>>,
 }
 
 impl KeyFileProvider {
@@ -551,6 +556,27 @@ impl KeyFileProvider {
             path: path.as_ref().to_path_buf(),
             lock: Mutex::new(()),
             name: "file".into(),
+            memory: None,
+        };
+        provider.create_file()?;
+        provider.read()?;
+        Ok(provider)
+    }
+
+    /// The provider for the file at `path`, as [`open`](Self::open), but
+    /// one that never writes a file: an existing file is read, and for a
+    /// missing one a fresh key is held in this process only. Data keys
+    /// stored under the file a server would create are refused with it
+    /// exactly as with that new file (`encryption_key_material_changed`).
+    /// A rotation, retirement or key it makes stays in memory too. For a
+    /// check that must leave no trace, such as the application's `doctor`
+    /// (docs/architecture.md §259).
+    pub fn open_without_creating(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let provider = Self {
+            path: path.as_ref().to_path_buf(),
+            lock: Mutex::new(()),
+            name: "file".into(),
+            memory: Some(Arc::default()),
         };
         provider.create_file()?;
         provider.read()?;
@@ -558,9 +584,17 @@ impl KeyFileProvider {
     }
 
     /// Creates the file with a fresh key unless it exists; answers whether
-    /// it did.
+    /// it did. Without creating files, the key is held in memory instead.
     fn create_file(&self) -> Result<bool, Error> {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(memory) = &self.memory {
+            let mut memory = memory.lock().unwrap_or_else(|e| e.into_inner());
+            if memory.contains_key(&self.path) || self.path.exists() {
+                return Ok(false);
+            }
+            memory.insert(self.path.clone(), Keyring::new(random_bytes::<32>()?));
+            return Ok(true);
+        }
         if self.path.exists() {
             return Ok(false);
         }
@@ -584,6 +618,15 @@ impl KeyFileProvider {
     }
 
     fn read(&self) -> Result<Keyring, Error> {
+        if let Some(keyring) = self.memory.as_ref().and_then(|memory| {
+            memory
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&self.path)
+                .cloned()
+        }) {
+            return Ok(keyring);
+        }
         let text = std::fs::read_to_string(&self.path).map_err(|e| self.io_error(e))?;
         serde_json::from_str(&text).map_err(|e| Error::ProviderRefused {
             provider: self.name.clone(),
@@ -592,6 +635,13 @@ impl KeyFileProvider {
     }
 
     fn write(&self, keyring: &Keyring) -> Result<(), Error> {
+        if let Some(memory) = &self.memory {
+            memory
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(self.path.clone(), keyring.clone());
+            return Ok(());
+        }
         let text = serde_json::to_string_pretty(keyring).expect("a keyring always serialises");
         let temporary = self.path.with_extension("tmp");
         {
@@ -691,6 +741,7 @@ impl KeyProvider for KeyFileProvider {
             path: self.path.with_file_name(format!("{stem}-{key}.json")),
             lock: Mutex::new(()),
             name: format!("file:{key}"),
+            memory: self.memory.clone(),
         }))
     }
 
@@ -700,6 +751,13 @@ impl KeyProvider for KeyFileProvider {
 
     fn delete(&self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
+            if let Some(memory) = &self.memory {
+                memory
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.path);
+                return Ok(());
+            }
             match std::fs::remove_file(&self.path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(self.io_error(e)),
                 _ => Ok(()),
@@ -717,6 +775,47 @@ mod tests {
             .build()
             .unwrap()
             .block_on(future)
+    }
+
+    /// docs/architecture.md §259: a provider for a check never writes a
+    /// file - not for a missing key file, not to rotate, retire or make a
+    /// key - and still reads an existing one.
+    #[test]
+    fn a_key_file_opened_without_creating_never_writes() {
+        let dir = std::env::temp_dir().join(format!(
+            "skilj-no-create-{}",
+            crate::shared::generate_token_id()
+        ));
+        let path = dir.join("keys.json");
+        let provider = KeyFileProvider::open_without_creating(&path).unwrap();
+        assert!(!dir.exists(), "nothing created for a missing key file");
+        block_on(async {
+            let wrapped = provider.wrap(&[7; 32]).await.unwrap();
+            assert_eq!(provider.unwrap(&wrapped).await.unwrap(), [7; 32]);
+            assert_eq!(provider.rotate().await.unwrap(), 2);
+            provider.retire_below(2).await.unwrap();
+            let other = provider.key("tenant").unwrap();
+            assert!(other.create().await.unwrap());
+            other.wrap(&[1; 32]).await.unwrap();
+        });
+        assert!(!dir.exists(), "nothing written by rotating or making a key");
+
+        // An existing file is read as it is and left unchanged.
+        let written = KeyFileProvider::open(&path).unwrap();
+        let wrapped = block_on(written.wrap(&[9; 32])).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let reader = KeyFileProvider::open_without_creating(&path).unwrap();
+        block_on(async {
+            assert_eq!(reader.unwrap(&wrapped).await.unwrap(), [9; 32]);
+            reader.rotate().await.unwrap();
+            reader.delete().await.unwrap();
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // A fresh in-memory key refuses what the file's key wrapped.
+        let fresh = KeyFileProvider::open_without_creating(dir.join("other.json")).unwrap();
+        assert!(block_on(fresh.unwrap(&wrapped)).is_err());
+        assert!(!dir.join("other.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

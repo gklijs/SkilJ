@@ -126,7 +126,12 @@ annotated version. In short:
        .blind_index_key(BlindIndexKey::from_bytes(blind_key_bytes))
    ```
 
-   See "The key" below before the first deploy.
+   See "The key" below before the first deploy. In a project generated
+   from skilj-template both go in `configure` in `src/lib.rs`, which the
+   server and `cargo run --bin doctor` share: there a key file is opened
+   with `KeyFileProvider::open_without_creating`, and a missing blind
+   index key made in memory only, when `setup.create_key_files` is false
+   (the `skilj-bootstrap` skill).
 
 ## Correcting a value
 

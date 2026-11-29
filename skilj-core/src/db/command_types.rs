@@ -38,6 +38,26 @@ pub(super) const COMMAND_TYPE_COLUMNS: &str =
     "name, schema, schema_version, tag_mappings, owner_tag_key, \
     sensitive_fields, rest_trigger_allowed, private_fields, blob_fields";
 
+/// [`get_event_type_before_upgrade`] for a command type: the stored
+/// registration as startup's schema upgrade will leave it
+/// (docs/architecture.md §259). Reads only.
+pub async fn get_command_type_before_upgrade(
+    pool: &Pool,
+    bc: &BoundedContext,
+    name: &str,
+) -> crate::error::Result<Option<CommandType>> {
+    let columns =
+        columns_as_upgraded(pool, &bc.name, "command_types", COMMAND_TYPE_COLUMNS).await?;
+    let schema = schema_ident(&bc.name);
+    let row: Option<CommandTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {columns} FROM {schema}.command_types WHERE name = $1"
+    )))
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| r.into_domain(bc.clone())))
+}
+
 /// See `upsert_event_type` above - same shape and reasoning.
 #[tracing::instrument(skip_all)]
 pub async fn upsert_command_type(pool: &Pool, ct: &CommandType) -> crate::error::Result<()> {

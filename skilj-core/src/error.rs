@@ -164,6 +164,19 @@ pub enum Error {
         /// What the upgrade would change, in brief.
         pending: String,
     },
+
+    /// `SkiljBuilder::build` refused the builder's configuration before
+    /// connecting: a pool too small, a blind tag without its key, an
+    /// invalid consistency query and the like (docs/architecture.md §259).
+    /// Each has a code of its own; the message reads as the
+    /// `database_error` these were reported as before.
+    #[error("database error: error with configuration: {message}")]
+    Configuration {
+        /// The refusal's stable code, e.g. `invalid_pool_size`.
+        code: &'static str,
+        /// What is wrong, naming the type, bounded context or setting.
+        message: String,
+    },
 }
 
 impl Error {
@@ -248,6 +261,8 @@ pub static GUIDANCE: &[Guidance] = &[
     entry("blind_index_key_changed", "configure the blind_index_key the stored tags were hashed with; replace a key by rotating it with previous_blind_index_keys", "skilj-uniqueness#errors"),
     entry("blind_index_key_not_configured", "configure the new blind_index_key and previous_blind_index_keys on every instance; another instance retries meanwhile", "skilj-uniqueness#errors"),
     entry("blind_normalizer_changed", "revert the normalizer change: NORMALIZER_VERSION has to stay the stored one", "skilj-uniqueness#errors"),
+    entry("blind_subject_tag_is_blind", "make the subject_tag a plain tag key, one without a [[blind_tag]] of its own", "skilj-uniqueness#choosing-the-erasure"),
+    entry("blind_subject_tag_missing", "every type with the blind tag must also tag its subject_tag plainly", "skilj-uniqueness#choosing-the-erasure"),
     entry("blind_tag_key_in_use", "use a new tag key for the blind constraint: this one is already mapped in the clear", "skilj-uniqueness#errors"),
     entry("blind_tag_lookup_not_granted", "look a blind tag up by plaintext from a grant with can_read_sensitive", "skilj-uniqueness#errors"),
     entry("blind_tag_mismatch", "use TagMapping::blind::<B> everywhere the key is mapped", "skilj-uniqueness#errors"),
@@ -257,13 +272,17 @@ pub static GUIDANCE: &[Guidance] = &[
     entry("blob_reference_invalid", "put the reference the upload answered in the payload unchanged, in its own bounded context; the message says what is wrong", "skilj-large-payloads#when-something-is-refused"),
     entry("blob_too_large", "raise SkiljBuilder::max_blob_bytes, with an S3 store past what the Postgres store holds comfortably", "skilj-large-payloads#when-something-is-refused"),
     entry("blob_upload_not_allowed", "grant the Role the blob-upload capability (grantCapability)", "skilj-large-payloads#when-something-is-refused"),
+    entry("command_reads_nothing", "give the command tag_mappings() selecting the events decide() needs, or declare consistency_query() as vec![QueryItemMapping::nothing()] when it needs none", "skilj#doctor"),
+    entry("command_tag_unmatched", "map the command's tag key on the event types decide() needs too, or remove it from the command's tag_mappings()", "skilj#doctor"),
     entry("direct_creation_not_allowed", "the event type doesn't opt into direct creation, which is false by default: override direct_creation_allowed() to return true", "skilj#decision-tree"),
+    entry("duplicate_registration", "give each type its own NAME in its bounded context, or register only one of the two Rust types", "skilj#doctor"),
     entry("encryption_legacy_master_key_required", "configure .legacy_encryption_master_key(...) until the background task has moved the old data keys to the key provider", "skilj-bootstrap#keys-the-builder-needs-before-the-first-deploy"),
     entry("encryption_master_key_not_configured", "configure .key_provider(...) on the builder: a type declares sensitive fields", "skilj-bootstrap#keys-the-builder-needs-before-the-first-deploy"),
     entry("event_read_not_allowed", "declare fn event_read_allowed() -> bool { true } on the event type to read it with an EventReadToken", "skilj-temporal#getting-the-eventreadtoken"),
     entry("external_creation_not_allowed", "the event type doesn't opt into external creation, which is false by default: override external_creation_allowed() to return true", "skilj#decision-tree"),
     entry("invalid_blind_tag_mapping", "tag the owner key plainly, and drop the blind mapping on a scheduled type", "skilj-uniqueness#errors"),
     entry("invalid_blob_field", "fix the blob field's declaration: never also in sensitive_fields, and a subject can't change or be removed", "skilj-large-payloads#when-something-is-refused"),
+    entry("invalid_consistency_query", "name only registered event types and the command's own tag mappings in consistency_query(); the message says which rule", "skilj#doctor"),
     entry("invalid_owner_tag_key", "map the owner field as a tag first: owner_tag_key() must be one of tag_mappings()'s keys", "skilj#if-a-registration-or-a-submission-gets-rejected"),
     entry("invalid_private_field", "name a field the schema declares, with capability for Capability and addressee_field for Addressed", "skilj#if-a-registration-or-a-submission-gets-rejected"),
     entry("invalid_schema", "derive JsonSchema on the payload or state struct, using types schemars can represent", "skilj#if-a-registration-or-a-submission-gets-rejected"),
@@ -316,6 +335,7 @@ impl SkiljRejection for Error {
             Error::BlobStore(_) => "blob_store_error",
             Error::SchemaTooNew { .. } => "schema_too_new",
             Error::SchemaUpgradeRequired { .. } => "schema_upgrade_required",
+            Error::Configuration { code, .. } => code,
         }
     }
 
@@ -348,6 +368,7 @@ impl SkiljRejection for Error {
             Error::NotProcessed => self.to_string(),
             Error::BlobStore(_) => "an internal blob store error occurred".to_string(),
             Error::SchemaTooNew { .. } | Error::SchemaUpgradeRequired { .. } => self.to_string(),
+            Error::Configuration { message, .. } => message.clone(),
         }
     }
 
@@ -475,6 +496,24 @@ mod tests {
         // A batch follower's error is guided as the error it copies.
         let follower = Error::batch_failed(&guided);
         assert_eq!(advice(&follower), (hint, guide));
+    }
+
+    /// docs/architecture.md §259: a configuration refusal has a code of its
+    /// own and reads exactly as the `database_error` it was before.
+    #[test]
+    fn a_configuration_refusal_keeps_its_old_message() {
+        let message = "max_connections is 1, at least 2 needed";
+        let refusal = Error::Configuration {
+            code: "invalid_pool_size",
+            message: message.to_string(),
+        };
+        assert_eq!(
+            refusal.to_string(),
+            Error::configuration(message).to_string()
+        );
+        assert_eq!(refusal.code(), "invalid_pool_size");
+        assert_eq!(refusal.message(), message);
+        assert_eq!(Error::configuration(message).code(), "database_error");
     }
 
     #[test]

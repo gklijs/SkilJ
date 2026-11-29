@@ -49,6 +49,7 @@ pub mod payload_limits;
 pub mod plugin;
 pub mod preflight;
 pub mod projections;
+mod registration_checks;
 pub mod retraction;
 pub mod secrets;
 pub mod shared;

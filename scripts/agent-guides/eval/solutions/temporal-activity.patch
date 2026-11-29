@@ -1,6 +1,6 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -19,6 +19,9 @@
+@@ -24,6 +24,9 @@
  serde_json = "1"
  schemars = { version = "1", features = ["jiff02"] }
  jiff = { version = "0.2.46", features = ["serde"] }
@@ -22,7 +22,7 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
  
  // A `main` returning `Result` prints its error with `Debug`; this prints
  // the message instead, which for local mode says what to install or set.
-@@ -89,6 +89,23 @@
+@@ -111,6 +111,23 @@
          println!("  {bounded_context}/{command_type_name}: {token}");
          tokens.push(token);
      }
@@ -46,7 +46,7 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
      admin.close().await;
  
      let rest = skilj.rest_router();
-@@ -108,12 +125,37 @@
+@@ -130,12 +147,37 @@
          );
      }
  
@@ -84,7 +84,7 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
      let report = skilj.shutdown(std::time::Duration::from_secs(10)).await;
      if !report.aborted.is_empty() {
          println!("shutdown: aborted after the timeout: {:?}", report.aborted);
-@@ -125,6 +167,17 @@
+@@ -147,6 +189,17 @@
      Ok(())
  }
  
@@ -105,14 +105,14 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -10,6 +10,7 @@
- //! pattern; `register()` picks all of them up automatically, the same
- //! way it already picks up `wallet`.
+@@ -14,6 +14,7 @@
+ //! from `register()` and `configure()`, so `cargo run --bin doctor`
+ //! checks exactly what the server starts with.
  
 +pub mod onboarding;
  pub mod wallet;
  
- /// Registers every `#[auto_register]`-tagged type in this crate onto
+ /// Every bounded context this application uses: the server creates each
 diff -ruN a/src/onboarding.rs b/src/onboarding.rs
 --- a/src/onboarding.rs
 +++ b/src/onboarding.rs

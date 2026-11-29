@@ -223,6 +223,77 @@ fn schema_is_incompatible_when_a_newly_added_field_is_required() {
     ));
 }
 
+/// `schema_incompatibilities` as `(field, reason)` pairs.
+fn incompatibilities(
+    existing: &str,
+    schema: &str,
+) -> Vec<(Option<String>, event_store::SchemaIncompatibilityReason)> {
+    event_store::schema_incompatibilities(existing, schema)
+        .into_iter()
+        .map(|i| (i.field, i.reason))
+        .collect()
+}
+
+#[test]
+fn schema_incompatibilities_is_empty_for_every_compatible_change() {
+    for schema in [
+        schema_v1(),
+        schema_v2_added_optional_field(),
+        schema_v2_loosened_amount(),
+    ] {
+        assert_eq!(incompatibilities(&schema_v1(), &schema), []);
+    }
+}
+
+#[test]
+fn schema_incompatibilities_names_each_rule_with_its_field() {
+    use event_store::SchemaIncompatibilityReason::*;
+    let field = |name: &str| Some(name.to_string());
+    for (schema, expected) in [
+        (schema_v2_dropped_currency(), (field("currency"), Removed)),
+        (schema_v2_retyped_amount(), (field("amount"), TypeChanged)),
+        (
+            schema_v2_tightened_currency(),
+            (field("currency"), BecameRequired),
+        ),
+        (
+            schema_v2_added_required_field(),
+            (field("note"), NewRequiredField),
+        ),
+        ("{}".to_string(), (None, UnreadableSchema)),
+    ] {
+        assert_eq!(incompatibilities(&schema_v1(), &schema), [expected]);
+    }
+}
+
+#[test]
+fn schema_incompatibilities_reports_every_rule_a_schema_breaks_at_once() {
+    use event_store::SchemaIncompatibilityReason::*;
+    // `amount` retyped, `currency` gone, `note` added as required.
+    let broken = r#"{"type":"object","properties":{"amount":{"type":"string"},"note":{"type":"string"}},"required":["amount","note"]}"#;
+    assert_eq!(
+        incompatibilities(&schema_v1(), broken),
+        [
+            (Some("amount".to_string()), TypeChanged),
+            (Some("currency".to_string()), Removed),
+            (Some("note".to_string()), NewRequiredField),
+        ]
+    );
+    // `currency` retyped and made required: two problems with one field.
+    let both = r#"{"type":"object","properties":{"amount":{"type":"integer"},"currency":{"type":"integer"}},"required":["amount","currency"]}"#;
+    assert_eq!(
+        incompatibilities(&schema_v1(), both),
+        [
+            (Some("currency".to_string()), TypeChanged),
+            (Some("currency".to_string()), BecameRequired),
+        ]
+    );
+    assert_eq!(
+        event_store::schema_incompatibilities(&schema_v1(), broken)[1].to_string(),
+        "field currency: removed"
+    );
+}
+
 #[test]
 fn valid_tag_mappings_accepts_a_field_the_schema_declares() {
     assert!(event_store::valid_tag_mappings(

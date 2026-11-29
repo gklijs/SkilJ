@@ -20,8 +20,11 @@ decisions give (docs/architecture.md §258).
   `decide_from_snapshot()` of a command type that doesn't override them.
   They have no hint or guide. A `decide()`'s own kinds are the
   application's and aren't listed.
-- **Where** says what gives the code: `codegen`, `graphql`, `rest` or
-  `startup`. `<entity>_not_found` is a pattern: its instances follow it.
+- **Where** says what gives the code: `codegen`, `graphql`, `rest`,
+  `startup` (`SkiljBuilder::build()`'s error, or a line it logs) or
+  `doctor` (a finding of `SkiljBuilder::doctor` and the application's
+  `doctor` command, docs/architecture.md §259). `<entity>_not_found` is a
+  pattern: its instances follow it.
 - **A code is never deleted from this table, nor reused.** When nothing
   produces it any more, its row moves to "Retired codes".
 
@@ -52,8 +55,8 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `unknown_normalizer` | codegen | `set normalize to "email", "compact_uppercase" or the path of a fn(&str) -> String of your own, such as "crate::path::to_fn"` | `skilj-uniqueness#in-a-skiljtoml` |
 | `blind_tag_subject_missing` | codegen | `give the erasure = "with_subject" blind tag a subject: the subject_key whose forgetSubject removes the hashes` | `skilj-uniqueness#in-a-skiljtoml` |
 | `duplicate_blind_tag_key` | codegen | `declare one [[blind_tag]] per tag key` | `skilj-uniqueness#the-pattern` |
-| `blind_subject_tag_is_blind` | codegen | `make the subject_tag a plain tag key, one without a [[blind_tag]] of its own` | `skilj-uniqueness#choosing-the-erasure` |
-| `blind_subject_tag_missing` | codegen | `every type with the blind tag must also tag its subject_tag plainly` | `skilj-uniqueness#choosing-the-erasure` |
+| `blind_subject_tag_is_blind` | codegen, startup, doctor | `make the subject_tag a plain tag key, one without a [[blind_tag]] of its own` | `skilj-uniqueness#choosing-the-erasure` |
+| `blind_subject_tag_missing` | codegen, startup, doctor | `every type with the blind tag must also tag its subject_tag plainly` | `skilj-uniqueness#choosing-the-erasure` |
 | `blob_field_not_blob` | codegen | `a blobs entry must name a field of this type declared with type = "blob"` | `skilj-large-payloads#declaring` |
 | `sensitive_blob_field` | codegen | `never declare a blob field sensitive; give it a subject in blobs instead` | `skilj-large-payloads#declaring` |
 | `tag_field_not_declared` | codegen | `map the tag to a field the type declares in fields (check the spelling), or declare the field` | `skilj#if-a-registration-or-a-submission-gets-rejected` |
@@ -80,8 +83,8 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `blind_normalizer_changed` | graphql, rest | `revert the normalizer change: NORMALIZER_VERSION has to stay the stored one` | `skilj-uniqueness#errors` |
 | `blind_tag_key_in_use` | graphql, rest | `use a new tag key for the blind constraint: this one is already mapped in the clear` | `skilj-uniqueness#errors` |
 | `blind_tag_lookup_not_granted` | graphql, rest | `look a blind tag up by plaintext from a grant with can_read_sensitive` | `skilj-uniqueness#errors` |
-| `blind_tag_mismatch` | graphql, rest | `use TagMapping::blind::<B> everywhere the key is mapped` | `skilj-uniqueness#errors` |
-| `blind_tag_not_declared` | graphql, rest | `declare the BlindTag and blind_index_key on every instance serving the bounded context` | `skilj-uniqueness#errors` |
+| `blind_tag_mismatch` | graphql, rest, startup, doctor | `use TagMapping::blind::<B> everywhere the key is mapped` | `skilj-uniqueness#errors` |
+| `blind_tag_not_declared` | graphql, rest, startup, doctor | `declare the BlindTag and blind_index_key on every instance serving the bounded context` | `skilj-uniqueness#errors` |
 | `blind_tags_rotated` | graphql, rest | `retry: a key rotation committed while the command was decided` | `skilj-uniqueness#errors` |
 | `blob_not_found` | rest | `check that a record references the blob and that its field is visible to you` | `skilj-large-payloads#when-something-is-refused` |
 | `blob_reference_invalid` | graphql, rest | `put the reference the upload answered in the payload unchanged, in its own bounded context; the message says what is wrong` | `skilj-large-payloads#when-something-is-refused` |
@@ -108,7 +111,7 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `consumed_event_type_not_in_bounded_context` | graphql, rest |  |  |
 | `correlation_id_too_long` | graphql, rest |  |  |
 | `cursor_ack_mode_mismatch` | graphql, rest |  |  |
-| `database_error` | graphql, rest |  |  |
+| `database_error` | graphql, rest, doctor |  |  |
 | `dedupe_and_idempotency_key` | graphql, rest |  |  |
 | `direct_creation_not_allowed` | graphql, rest | `the event type doesn't opt into direct creation, which is false by default: override direct_creation_allowed() to return true` | `skilj#decision-tree` |
 | `duplicate_active_mapping` | graphql, rest |  |  |
@@ -224,15 +227,54 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `wait_for_sequence_not_committed` | graphql |  |  |
 | `wrong_token_variant` | rest |  |  |
 
-## Startup log codes
+## Startup and doctor codes
 
 | Code | Where | Hint | Guide |
 | --- | --- | --- | --- |
-| `skipped_no_access` | startup | `check that the bounded context exists, that the reconciliation role has an active, unscoped Admin grant on it (for a blind-index key rotation, one on the tenant's template works too), and, for a projection, that every event type it consumes is registered` | `skilj-bootstrap#the-one-thing-every-mistake-here-comes-back-to` |
+| `skipped_no_access` | startup, doctor | `check that the bounded context exists, that the reconciliation role has an active, unscoped Admin grant on it (for a blind-index key rotation, one on the tenant's template works too), and, for a projection, that every event type it consumes is registered` | `skilj-bootstrap#the-one-thing-every-mistake-here-comes-back-to` |
+| `invalid_pool_size` | startup, doctor |  |  |
+| `blind_index_key_missing` | startup, doctor |  |  |
+| `invalid_master_key_configuration` | startup, doctor |  |  |
+| `blind_snapshot_conflict` | startup, doctor |  |  |
+| `invalid_consistency_query` | startup, doctor | `name only registered event types and the command's own tag mappings in consistency_query(); the message says which rule` | `skilj#doctor` |
+| `retraction_conflict` | startup, doctor |  |  |
+| `invalid_federation_options` | startup, doctor |  |  |
+| `migration_failed` | doctor |  |  |
+| `migration_checksum_mismatch` | doctor |  |  |
+| `bounded_context_schema_missing` | doctor |  |  |
+| `approval_index_foreign` | doctor |  |  |
+| `duplicate_open_proposals` | doctor |  |  |
+| `duplicate_registration` | doctor | `give each type its own NAME in its bounded context, or register only one of the two Rust types` | `skilj#doctor` |
+| `command_reads_nothing` | doctor | `give the command tag_mappings() selecting the events decide() needs, or declare consistency_query() as vec![QueryItemMapping::nothing()] when it needs none` | `skilj#doctor` |
+| `command_tag_unmatched` | doctor | `map the command's tag key on the event types decide() needs too, or remove it from the command's tag_mappings()` | `skilj#doctor` |
+| `schema_upgrade_pending` | doctor |  |  |
+| `registration_kept_newer` | doctor |  |  |
+| `not_checked` | doctor |  |  |
+| `configuration_failed` | doctor |  |  |
+| `local_postgres_in_use` | doctor |  |  |
+| `local_postgres_failed` | doctor |  |  |
 
 When reconciliation fails, `build()` logs an error with the failure's own
-code from the table above (most often `schema_incompatible`, a refused
-registration), and its hint and guide where it has them.
+code from the tables above (most often `schema_incompatible`, a refused
+registration), and its hint and guide where it has them. A configuration
+`build()` refuses before connecting (`invalid_pool_size` to
+`invalid_federation_options` above, and `blind_tag_not_declared`,
+`blind_tag_mismatch`, `blind_subject_tag_missing` and
+`blind_subject_tag_is_blind`) has its own code; before, these were
+`database_error`.
+
+doctor reports every one of these, the codes of the tables above that a
+registration meets, and the refusals of the preflight report it embeds:
+`schema_too_new`, `migration_failed` (a global migration recorded as
+failed), `migration_checksum_mismatch` (one that differs from this
+release's), `bounded_context_schema_missing`, `approval_index_foreign` and
+`duplicate_open_proposals`. Its own: `duplicate_registration` (two Rust
+types under one name), the warnings `command_reads_nothing` and
+`command_tag_unmatched`, `schema_upgrade_pending` and
+`registration_kept_newer` (information), `not_checked` (what it couldn't
+check, and why), `configuration_failed` (the application's `configure`
+failed), and `local_postgres_in_use` and `local_postgres_failed` for
+`--local`.
 
 ## Rejection kinds skilj itself gives
 

@@ -33,6 +33,8 @@ tokio.workspace = true
 axum.workspace = true
 jiff.workspace = true
 schemars.workspace = true
+# docs/architecture.md §259: `doctor::Report`'s JSON form.
+serde.workspace = true
 serde_json.workspace = true
 # `SkiljBuilder::auto_register()`'s own collection mechanism - see
 # `skilj_macros::auto_register`'s doc comment. Re-exported (`pub use
@@ -40,6 +42,10 @@ serde_json.workspace = true
 # expansion resolves `::skilj::inventory::submit!` off its existing
 # `skilj` dependency alone, without adding this crate directly.
 inventory = "0.3"
+# docs/architecture.md §259: doctor reads the database URL as SQLx does
+# (`url::Url`, already in the tree through sqlx), to keep its password out
+# of every message.
+url = "2.5"
 tracing.workspace = true
 opentelemetry.workspace = true
 # issue #15: bounded concurrent fan-out over per-bounded-context
@@ -68,7 +74,6 @@ reqwest.workspace = true
 # real `catch_up_schedule_deadline`/`catch_up_cancel_deadline` reactors
 # this test deliberately bypasses to get deterministic control.
 sqlx.workspace = true
-serde.workspace = true
 tracing-subscriber.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tower = { version = "0.5", features = ["util"] }

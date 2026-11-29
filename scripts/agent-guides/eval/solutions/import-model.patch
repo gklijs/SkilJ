@@ -1,6 +1,6 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -20,6 +20,10 @@
+@@ -25,6 +25,10 @@
  schemars = { version = "1", features = ["jiff02"] }
  jiff = { version = "0.2.46", features = ["serde"] }
  
@@ -52,19 +52,17 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
  
  // A `main` returning `Result` prints its error with `Debug`; this prints
  // the message instead, which for local mode says what to install or set.
-@@ -67,9 +74,9 @@
-         .and_then(|p| p.parse().ok())
-         .unwrap_or(8080);
+@@ -87,7 +94,8 @@
+     let local_data_dir = None;
+     let setup = skilj::dev::Setup::server(database_url.clone(), local_data_dir);
  
 -    let bounded_context = template_check::wallet::BOUNDED_CONTEXT;
-+    let bounded_contexts: Vec<&str> = COMMAND_TYPES.iter().map(|(context, _)| *context).collect();
-     let admin =
--        skilj::dev::seed_admin(&database_url, "template_check admin", &[bounded_context]).await?;
-+        skilj::dev::seed_admin(&database_url, "template_check admin", &bounded_contexts).await?;
- 
-     let (skilj, report) = template_check::register(Skilj::builder(database_url))
-         .reconciliation_role(admin.external_subject())
-@@ -82,12 +89,14 @@
++    // Every bounded context is in BOUNDED_CONTEXTS: one left out has no
++    // grant, and its types are skipped (report.skipped_no_access).
+     let admin = skilj::dev::seed_admin(
+         &database_url,
+         "template_check admin",
+@@ -104,12 +112,14 @@
  
      println!("\ncommand tokens (send as `authorization: Bearer <id>.<secret>`):");
      let mut tokens = Vec::new();
@@ -88,14 +86,22 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -10,6 +10,7 @@
- //! pattern; `register()` picks all of them up automatically, the same
- //! way it already picks up `wallet`.
+@@ -14,13 +14,14 @@
+ //! from `register()` and `configure()`, so `cargo run --bin doctor`
+ //! checks exactly what the server starts with.
  
 +pub mod savings;
  pub mod wallet;
  
+ /// Every bounded context this application uses: the server creates each
+ /// and grants its reconciliation role Admin on it (`skilj::dev::seed_admin`),
+ /// and `cargo run --bin doctor` reports a registration in any other as
+ /// skipped. A new bounded context's name goes here.
+-pub const BOUNDED_CONTEXTS: &[&str] = &[wallet::BOUNDED_CONTEXT];
++pub const BOUNDED_CONTEXTS: &[&str] = &[wallet::BOUNDED_CONTEXT, savings::BOUNDED_CONTEXT];
+ 
  /// Registers every `#[auto_register]`-tagged type in this crate onto
+ /// `builder`.
 diff -ruN a/src/savings.rs b/src/savings.rs
 --- a/src/savings.rs
 +++ b/src/savings.rs

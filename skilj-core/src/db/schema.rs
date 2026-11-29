@@ -2484,18 +2484,7 @@ pub async fn register_blind_tag(
             .await?;
         }
         None => {
-            let (in_use,): (bool,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT EXISTS (SELECT 1 FROM {schema}.event_types t, \
-                    jsonb_array_elements(t.tag_mappings) m \
-                    WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false)) \
-                 OR EXISTS (SELECT 1 FROM {schema}.command_types t, \
-                    jsonb_array_elements(t.tag_mappings) m \
-                    WHERE m->>'key' = $1 AND NOT coalesce((m->>'blind')::boolean, false))"
-            )))
-            .bind(&declaration.tag_key)
-            .fetch_one(&mut *tx)
-            .await?;
-            if in_use {
+            if tag_key_mapped_in_the_clear(&mut *tx, bounded_context, &declaration.tag_key).await? {
                 return Err(crate::event_store::Error::BlindTagKeyInUse(
                     declaration.tag_key.clone(),
                 )
@@ -2783,16 +2772,13 @@ pub(super) async fn check_blind_tag_mappings(
     ensure_blind_tags_table(pool, bounded_context).await?;
     let schema = schema_ident(bounded_context);
     let keys: Vec<&str> = tag_mappings.iter().map(|m| m.key.as_str()).collect();
-    let blind_keys: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let blind_keys: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT tag_key FROM {schema}.blind_tags WHERE tag_key = ANY($1)"
     )))
     .bind(&keys)
     .fetch_all(pool)
     .await?;
-    let consistent = tag_mappings
-        .iter()
-        .all(|m| m.blind == blind_keys.iter().any(|(k,)| *k == m.key));
-    if !consistent {
+    if !blind_mapping_mismatches(tag_mappings, &blind_keys).is_empty() {
         return Err(crate::event_store::Error::BlindTagMismatch.into());
     }
     Ok(())

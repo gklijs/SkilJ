@@ -49,6 +49,8 @@ blob_orphan_grace
 bootstrap_secret
 can_read_sensitive
 correlation_tag_key
+create_key_files
+local_data_dir
 max_blob_bytes
 payload_limits
 previous_blind_index_keys

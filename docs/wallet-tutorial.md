@@ -47,7 +47,23 @@ history passed to the domain functions.
 `#[auto_register(BOUNDED_CONTEXT)]` marks the types for registration.
 `src/lib.rs` exposes the module and calls `builder.auto_register()`;
 the server calls that library's `register()` function. Follow the same
-pattern when adding a type or another context module.
+pattern when adding a type or another context module; another context's
+name also goes in `BOUNDED_CONTEXTS` there, the contexts the server creates
+and grants. `configure()`, next to it, is where keys and other builder
+settings go: the server and the doctor below both call it.
+
+## Check it before starting
+
+```sh
+cargo run --bin doctor
+```
+
+The doctor checks whether the types will work without starting a server or
+writing anything, and lists every problem with a code and, where a guide
+explains it, a hint. Without `DATABASE_URL` it checks the declarations; with
+the server stopped, `cargo run --bin doctor -- --local` compares them with
+what local mode's database holds, so a field renamed in a stored event is
+reported as `schema_incompatible` before the server refuses to start.
 
 ## Decide without I/O
 

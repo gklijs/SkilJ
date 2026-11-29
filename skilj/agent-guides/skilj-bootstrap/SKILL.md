@@ -86,6 +86,39 @@ This is where the `skilj` skill picks up - which trait to implement for
 a new `EventType`/`CommandType`/`Projection`, `#[auto_register]`, and
 what a rejected registration's error actually means.
 
+## In a project generated from skilj-template
+
+The template splits that builder call so its `doctor` binary checks
+exactly what the server starts with (`docs/architecture.md` §259):
+
+- `src/lib.rs` holds `BOUNDED_CONTEXTS`, every bounded context the
+  application uses. The server gives it to `seed_admin`, which creates
+  them and grants its role Admin, and `cargo run --bin doctor` reports a
+  registration in any other bounded context as `skipped_no_access`. A new
+  bounded context's name goes there.
+- `src/lib.rs`'s `configure(setup, builder)` adds everything besides the
+  types: `.key_provider(...)`, `.blind_index_key(...)`,
+  `.identity_provider(...)`. Both `src/bin/server.rs` and
+  `src/bin/doctor.rs` call it, with a `skilj::dev::Setup` saying where they
+  run: `setup.local_data_dir` is local mode's data directory, where key
+  files go, and `setup.create_key_files` is `false` for doctor, which
+  writes nothing.
+- So a key read from a file never creates the file when
+  `create_key_files` is false: `KeyFileProvider::open_without_creating`
+  instead of `KeyFileProvider::open` (it holds a fresh key in memory, and
+  stored data keys are then refused as they would be for a new file), and
+  a missing blind index key file is made in memory only, never written.
+
+Run `cargo run --bin doctor` after a change, and
+`cargo run --bin doctor -- --local` with the server stopped before
+starting it (the `skilj` skill's "Doctor" section says how to read it).
+
+A local-mode server that was killed can leave its Postgres running. The
+next start then fails without stopping it - local mode never stops a
+server it didn't start - and its error gives the command that stops it,
+`<postgres bin>/pg_ctl stop -D <data directory>`. Run that, then start
+again.
+
 ## Keys the builder needs before the first deploy
 
 - `.key_provider(...)` when any type has `sensitive_fields()` - where the
@@ -99,6 +132,8 @@ what a rejected registration's error actually means.
   - Local / quick start: `KeyFileProvider::open(path)` - a key file skilj
     creates on first use; with local mode, `skilj::local::key_file(&data_dir)`
     puts it next to the data. Losing the file loses every sensitive field.
+    Where nothing may be written (`doctor`),
+    `KeyFileProvider::open_without_creating(path)`.
   - Rotation: `.master_key_rotation(MasterKeyRotation::new().every(..).retire_after(..))`
     for a schedule, and the superadmin mutation
     `rotateMasterKey(boundedContext: "..", retireImmediately: true)` for a

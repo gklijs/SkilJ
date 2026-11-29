@@ -24,6 +24,9 @@ cargo generate --git https://github.com/gklijs/SkilJ.git templates/skilj-templat
 cd my-wallet && cargo run --bin server
 ```
 
+`cargo run --bin doctor` checks the application's types before the server
+starts, every problem at once, each with a code (docs/architecture.md §259).
+
 Or let a coding agent do it: install the `skilj` plugin and ask it to "start a skilj project".
 It generates the project, links skilj's guides as skills and runs the quickstart.
 

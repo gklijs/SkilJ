@@ -101,4 +101,6 @@ succeeded.
 Creating the bounded context itself and granting that first access is
 the `skilj-bootstrap` guide (`../../skilj-bootstrap/SKILL.md`). A project
 generated from skilj-template does both in `src/bin/server.rs`, with the
-local shortcut that guide describes.
+local shortcut that guide describes, for the bounded contexts listed in
+`BOUNDED_CONTEXTS` in `src/lib.rs`: a new bounded context's name goes
+there.
