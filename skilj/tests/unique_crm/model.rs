@@ -510,13 +510,13 @@ impl Model {
                     }
                     _ => return Expected::Rejected("not_a_release"),
                 };
-                // Any claim of the released address since, the customer's own
-                // too. The decision sees another customer's events only
-                // through the payload's address.
+                // Any claim or release of the address since, the customer's
+                // own too. A release can stand without its claim, once a raw
+                // retraction named that claim. The decision sees another
+                // customer's events only through the payload's address.
                 let released = self.log[release];
                 if self.standing().any(|(index, event)| {
                     index > release
-                        && event.kind == Kind::Claimed
                         && event.value == released.value
                         && (event.customer == customer || event.value == payload_value)
                 }) {

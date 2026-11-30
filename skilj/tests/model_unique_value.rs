@@ -1327,6 +1327,40 @@ fn a_release_retracted_after_its_customer_reclaimed_the_address() {
     replay(Variant::Plain, ops);
 }
 
+/// Found by the model: a raw retraction of a released claim leaves its
+/// release standing. An earlier release retracted after that gave the address
+/// back in its customer's own read only, so another customer could claim it.
+#[test]
+fn a_release_retracted_before_another_release_of_the_address() {
+    let ops = vec![
+        register(0, at(0, 0)),
+        release(0, at(0, 0)),
+        register(2, at(0, 0)),
+        release(2, at(0, 0)),
+        // The second claim, released since.
+        retract_any(Target::NotARelease(1)),
+        // The first release.
+        retract_release(0),
+        register(1, at(0, 0)),
+        register(0, at(1, 0)),
+    ];
+    assert_eq!(
+        answers(Variant::Blind, &ops),
+        [
+            "accepted",
+            "accepted",
+            "accepted",
+            "accepted",
+            "accepted",
+            "value_taken_since",
+            "accepted",
+            "accepted",
+        ]
+    );
+    replay(Variant::Blind, ops.clone());
+    replay(Variant::Plain, ops);
+}
+
 // ---- Fixed concurrent histories --------------------------------------------
 
 fn replay_together(variant: Variant, script: Script) -> Report {
