@@ -4,9 +4,9 @@
 ## cargo-mutants changes the code one way at a time (a comparison flipped,
 ## a function body replaced) and reruns the tests; a mutant the tests
 ## survive is a behavior nothing checks. It is scoped to the access trail
-## and the `*_with_trail` writers in db/mod.rs, run only against the
-## `access_trail` test binary: those are the paths where a silent change
-## means a wrong audit record. The `model` job mutates the idempotency key
+## and the `*_with_trail` writers in db/access.rs and db/schema.rs, run
+## only against the `access_trail` test binary: those are the paths where a
+## silent change means a wrong audit record. The `model` job mutates the idempotency key
 ## lookup and the retraction checks (`resolve_stances`, the
 ## `requiring_target_tags` pair) against the model-based tests of the
 ## unique-email domain, which must tell a changed answer from the right one.
@@ -30,7 +30,9 @@ jobs:
     continue-on-error: true
     timeout-minutes: 360
     container:
-      image: rust:1-bookworm
+      # Not bookworm, as the other jobs: the cargo-mutants binary needs
+      # glibc 2.39.
+      image: rust:1-trixie
     services:
       skilj-postgres:
         image: postgres:17-alpine
@@ -60,15 +62,19 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # --regex filters every selected file, so the two scopes are two runs.
       - name: Access trail module
+        # A surviving mutant exits non-zero; the next scope still runs.
+        continue-on-error: true
         run: >-
           cargo mutants --package skilj-core
           --file skilj-core/src/access_trail/mod.rs
           --output mutants-trail
           -- --test access_trail
       - name: The *_with_trail writers
+        continue-on-error: true
         run: >-
           cargo mutants --package skilj-core
-          --file skilj-core/src/db/mod.rs --re 'with_trail'
+          --file skilj-core/src/db/access.rs
+          --file skilj-core/src/db/schema.rs --re 'with_trail'
           --output mutants-writers
           -- --test access_trail
       - name: Summary
@@ -79,7 +85,7 @@ jobs:
             for d in mutants-trail mutants-writers; do
               echo "#### $d"
               echo '```'
-              cat "$d/mutants.out/missed.txt" 2>/dev/null || echo 'none recorded'
+              cat "$d/mutants.out/missed.txt" 2>/dev/null || echo 'did not run'
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
@@ -97,7 +103,9 @@ jobs:
     # The budget agreed in issue #189; a run cut short reports what it got to.
     timeout-minutes: 120
     container:
-      image: rust:1-bookworm
+      # Not bookworm, as the other jobs: the cargo-mutants binary needs
+      # glibc 2.39.
+      image: rust:1-trixie
     services:
       skilj-postgres:
         image: postgres:17-alpine
@@ -125,12 +133,27 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The code is in skilj-core, the tests that judge it in skilj; the
-      # filter keeps to the generated and fixed histories.
+      # filter keeps to the generated and fixed histories. cargo-mutants'
+      # own baseline tests the mutated package whatever --test-package says,
+      # and skilj-core has no such test, so this step is the baseline and the
+      # scopes skip theirs. A failure here stops them: with a test that fails
+      # unmutated, every mutant would count as caught. A test with no
+      # database returns early, and every mutant would survive.
+      - name: Baseline
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p skilj --test model_unique_value histor -- --nocapture 2>&1 | tee baseline.log
+          if grep -q '^skipping:' baseline.log; then
+            echo 'a test skipped: no database' >&2
+            exit 1
+          fi
       - name: Idempotency key lookup
         # A surviving mutant exits non-zero; the next scope still runs.
         continue-on-error: true
         run: >-
           cargo mutants --package skilj-core --test-package skilj
+          --baseline=skip --timeout 600
           --file skilj-core/src/db/idempotency.rs
           --output mutants-idempotency
           -- --test model_unique_value histor
@@ -139,6 +162,7 @@ jobs:
         continue-on-error: true
         run: >-
           cargo mutants --package skilj-core --test-package skilj
+          --baseline=skip --timeout 600
           --file skilj-core/src/db/commands.rs --re 'resolve_stances|is_retracted'
           --output mutants-retraction
           -- --test model_unique_value histor
@@ -147,6 +171,7 @@ jobs:
         continue-on-error: true
         run: >-
           cargo mutants --package skilj-core --test-package skilj
+          --baseline=skip --timeout 600
           --file skilj-core/src/retraction/mod.rs --re 'target_tags'
           --output mutants-target-tags
           -- --test model_unique_value histor
@@ -158,7 +183,7 @@ jobs:
             for d in mutants-idempotency mutants-retraction mutants-target-tags; do
               echo "#### $d"
               echo '```'
-              cat "$d/mutants.out/missed.txt" 2>/dev/null || echo 'none recorded'
+              cat "$d/mutants.out/missed.txt" 2>/dev/null || echo 'did not run'
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
