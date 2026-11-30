@@ -22,16 +22,19 @@
 //!   own retraction checks are what answer it;
 //! - [`RetractRelease`] is the operator saying a release was a mistake. It
 //!   gives the address back, and so it is refused with `value_taken_since`
-//!   once anyone has a standing claim of the address after the release, even
-//!   one released again. Another customer's: the customer's own read doesn't
-//!   see that claim, so the old claim would stand there while someone else
-//!   held the address. The customer's own: both claims would stand, and a
-//!   correction retracting the newer would leave the older holding the
-//!   address next to the new one (found by the model, issue #189). It rejects `not_a_release` for a position that isn't this
-//!   customer's release, and `already_holds_a_value` when the customer holds
-//!   another address now; the store rejects `retraction_target_mismatch` for
-//!   a release of another address than the payload's, which the decision
-//!   reads the history of.
+//!   once anyone has a standing claim or release of the address after the
+//!   release. Another customer's claim: the customer's own read doesn't see
+//!   it, so the old claim would stand there while someone else held the
+//!   address. The customer's own: both claims would stand, and a correction
+//!   retracting the newer would leave the older holding the address next to
+//!   the new one. A release whose claim a raw retraction named: it would
+//!   still free the address for others, while the old claim stood in the
+//!   customer's own read (the last two found by the model, issue #189). It
+//!   rejects `not_a_release` for a position that isn't this customer's
+//!   release, and `already_holds_a_value` when the customer holds another
+//!   address now; the store rejects `retraction_target_mismatch` for a
+//!   release of another address than the payload's, which the decision reads
+//!   the history of.
 
 // Each test binary that includes this module uses a different part of it.
 #![allow(
@@ -396,14 +399,14 @@ impl<V: EmailTagging, const DEFECT: u8> CommandType for RetractRelease<V, DEFECT
                 kind: "not_a_release".into(),
             };
         };
-        // A claim of this address after the release, the customer's own too.
+        // A claim or release of this address after the release, the customer's
+        // own too. A release can stand without its claim, once a raw
+        // retraction named that claim, and would still free the address.
         // Another customer's events are read only through the payload's
         // address, which the store checks is the release's.
         if DEFECT != IGNORES_CLAIMS_SINCE
             && standing.iter().any(|event| {
-                event.position > payload.position
-                    && matches!(event.event, CustomerEvent::Claimed)
-                    && email_value(event.tags) == Some(address)
+                event.position > payload.position && email_value(event.tags) == Some(address)
             })
         {
             return CommandDecision::Rejected {

@@ -219,6 +219,12 @@ README.md, "Status and stability").
   Every crate takes its lints from the workspace's `[workspace.lints]`, which adds two clippy
   checks: a library crate's public enum is `#[non_exhaustive]`, and every `#[allow(...)]`
   gives its reason.
+- A command that retracts a release must refuse once a claim or a release of
+  the value stands after it (docs/architecture.md §235, which said a claim
+  only). After a retraction of an already released claim, retracting an
+  earlier release otherwise lets a second identity claim the value. An
+  application that wrote such a command to the old rule needs the same
+  change.
 
 ## [0.4.0] - 2026-11-13
 

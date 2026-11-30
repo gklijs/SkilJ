@@ -187,8 +187,10 @@ far as a test exercises them, and some aren't checked at all
   release retraction ignoring later claims, a retry losing its key) are each
   caught within the pull request's budget. The weekly mutants workflow
   mutates the idempotency lookup and the retraction checks against it. The
-  model found one hole, fixed: a release retracted after its own customer
-  claimed the address again.
+  model found two holes in the domain, fixed: a release retracted after its
+  own customer claimed the address again, and one retracted while a later
+  release of the address stood without its claim, after which another
+  customer could claim the address too.
 - **Selected concurrent histories** (issue #189): the same binary submits
   groups of two or three operations contending for one address or one key
   at once, after a generated history, and checks that some serial order of
