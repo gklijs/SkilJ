@@ -257,3 +257,19 @@ size rows re-records the baseline for code moved verbatim to
 identities, and the module path in some messages, changes: 6,964 potential
 panic occurrences before and after. Tool, configuration, dependencies and the
 skipped generic targets are unchanged.
+
+The 2026-11-30 audit fixes (#239) review and re-record the baseline: 84 new
+identities, 62 gone, 6,964 to 7,001 potential panic occurrences. The new paths
+are the `SELECT 1` probe and batch failure in `ensure_leader_tx_usable`, the
+forgotten-subject query now shared in `db/encryption_keys.rs`, the check and
+update that resolve a forgotten deadline in `db/deadlines.rs`, and the
+allocation, hash set and map, `join_all` and cleanup paths of the concurrent
+unwraps in `db/decision_history.rs`, with `tracing` level checks for the added
+log lines. `SequencePool` moving to `db/commands/sequence_pool.rs` changes the
+file of its identities; others move with closure and `tracing::instrument` line
+numbers or the shared query's new home. These remain potential panics, not a
+claim that they cannot occur. The change adds no `unwrap`, `expect`, unchecked
+indexing or unsafe code outside tests. Tool, configuration, dependency snapshot
+and the skipped generic targets are unchanged. Postgres tests cover the batch
+and deadline behavior; they do not establish panic freedom.
+

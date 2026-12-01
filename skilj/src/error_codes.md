@@ -108,6 +108,7 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `command_proposal_not_pending` | graphql, rest |  |  |
 | `command_proposal_subject_forgotten` | graphql, rest |  |  |
 | `command_type_not_in_bounded_context` | graphql, rest |  |  |
+| `commit_outcome_unknown` | graphql, rest |  |  |
 | `consumed_event_type_not_in_bounded_context` | graphql, rest |  |  |
 | `correlation_id_too_long` | graphql, rest |  |  |
 | `cursor_ack_mode_mismatch` | graphql, rest |  |  |
