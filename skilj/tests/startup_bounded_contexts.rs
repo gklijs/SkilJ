@@ -335,6 +335,7 @@ fn reconciliation_runs_on_a_patched_bounded_context() {
         let _serial = SERIAL.lock().await;
         let name = seed_bounded_context(&pool).await;
         let role = skilj_core::access_control::Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: format!("reconciler_{}", generate_token_id()),
             name: "Reconciliation Role".to_string(),
@@ -1250,6 +1251,7 @@ fn a_newer_releases_level_decides_whether_an_older_one_starts() {
 /// A Role with an Admin grant on `bounded_context`, for reconciliation.
 async fn reconciler_for(pool: &Pool, bounded_context: &str) -> skilj_core::access_control::Role {
     let role = skilj_core::access_control::Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: format!("reconciler_{}", generate_token_id()),
         name: "Reconciliation Role".to_string(),
@@ -2492,6 +2494,7 @@ fn required_proposal_index_refuses_duplicates_and_recovers() {
         assert!(!index_of(&pool, &name, open).await.unwrap().1);
         assert!(index_of(&pool, &name, old).await.unwrap().1);
         let role = skilj_core::access_control::Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: generate_token_id(),
             name: "Admin".into(),

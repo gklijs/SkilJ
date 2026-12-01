@@ -131,6 +131,7 @@ fn loads_registered_types_projections_and_events_for_a_bounded_context() {
         let pool = skilj_core::db::connect(&database_url).await.unwrap();
 
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name("admin"),
             name: "Admin".to_string(),

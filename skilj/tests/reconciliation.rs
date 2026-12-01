@@ -208,6 +208,7 @@ fn test_now() -> jiff::Timestamp {
 async fn seed_admin_context(pool: &Pool) -> (String, String) {
     let external_subject = unique_name("subject");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: external_subject.clone(),
         name: "Reconciliation Role".to_string(),
@@ -316,6 +317,7 @@ fn reconciliation_skips_bounded_contexts_with_no_admin_access() {
         // bounded context registered below at all.
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "No Access Role".to_string(),
@@ -436,6 +438,7 @@ fn reconciliation_folds_pre_existing_history_into_a_first_time_sync_projection()
 
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),

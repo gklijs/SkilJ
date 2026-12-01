@@ -330,6 +330,7 @@ fn a_lost_listener_connection_ends_live_event_subscriptions() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),

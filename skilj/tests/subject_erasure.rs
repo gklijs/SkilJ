@@ -298,6 +298,7 @@ fn subject_erasure_end_to_end() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -611,6 +612,7 @@ fn subject_erasure_end_to_end() {
         // rejected before ever reaching the lookup.
         let stranger_subject = unique_name("stranger");
         let stranger_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: stranger_subject.clone(),
             name: "Stranger".to_string(),
@@ -674,6 +676,7 @@ fn forgetting_a_subject_forgets_its_pending_proposals() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),

@@ -47,7 +47,15 @@ pub fn field(n: &Naming) -> Field {
                     try_generate_token_id().map_err(crate::error::to_graphql_error)?,
                     jiff::Timestamp::now(),
                 ) {
-                    Ok(role) => role,
+                    // The identity provider's default kind of data subject,
+                    // as `createRole` gives a role created without one.
+                    Ok(role) => skilj_core::access_control::Role {
+                        identity_subject_key: state
+                            .identity
+                            .as_ref()
+                            .and_then(|identity| identity.config.identity_subject_key.clone()),
+                        ..role
+                    },
                     Err(e) => {
                         // A superadmin exists (made through another
                         // instance's secret): this one has ended too.

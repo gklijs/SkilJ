@@ -432,6 +432,7 @@ async fn deploy(database_url: &str, jwks_url: &str) -> Deployment {
 
     let subject = unique_name("admin");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: subject.clone(),
         name: "Admin".to_string(),

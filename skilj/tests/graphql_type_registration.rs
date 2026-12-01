@@ -193,6 +193,7 @@ async fn setup() -> (Skilj, Pool, String, String) {
 
     let admin_subject = unique_name("admin");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: admin_subject.clone(),
         name: "Admin".to_string(),
@@ -622,6 +623,7 @@ fn full_type_registration_lifecycle_end_to_end() {
         // may not revoke a token whether it exists - an existing and a
         // missing id get the same refusal, with and without a credential.
         let outsider = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name("outsider"),
             name: "Outsider".to_string(),

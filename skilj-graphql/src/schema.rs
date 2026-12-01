@@ -302,6 +302,9 @@ fn root_types(
             resolvers::master_key_rotation::assign_master_key_field(n),
         ))
         .field(admin(resolvers::access_management::create_role_field(n)))
+        .field(admin(
+            resolvers::access_management::set_role_identity_subject_key_field(n),
+        ))
         .field(admin(resolvers::access_management::revoke_role_field(n)))
         .field(admin(
             resolvers::access_management::grant_role_access_mapping_field(n),

@@ -137,6 +137,7 @@ struct Setup {
 async fn setup(database_url: String, pool: &Pool) -> Setup {
     let subject = format!("subject_{}", generate_token_id());
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: subject.clone(),
         name: "Reconciliation Role".to_string(),

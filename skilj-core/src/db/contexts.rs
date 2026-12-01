@@ -337,6 +337,8 @@ pub(super) fn hydrated_bounded_context(
                 revoked_at: row
                     .try_get::<NullableTimestamp, _>(format!("{alias}_revoked_at").as_str())?
                     .into(),
+                identity_subject_key: row
+                    .try_get(format!("{alias}_identity_subject_key").as_str())?,
             }
             .into_domain(),
         ))

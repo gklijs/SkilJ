@@ -253,6 +253,7 @@ async fn test_db() -> Option<(String, Pool)> {
 async fn bounded_context(pool: &Pool) -> (String, String) {
     let subject = format!("subject_{}", generate_token_id());
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: subject.clone(),
         name: "Reconciliation Role".to_string(),
@@ -1230,6 +1231,7 @@ fn a_tenant_records_its_own_key_fingerprint_and_is_checked_at_startup() {
             return;
         };
         let superadmin = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: format!("superadmin_{}", generate_token_id()),
             name: "Superadmin".to_string(),
@@ -1314,6 +1316,7 @@ fn a_tenant_records_its_own_key_fingerprint_and_is_checked_at_startup() {
 /// not, and its signed JWT.
 async fn reader(pool: &Pool, bc: &str, can_read_sensitive: bool) -> String {
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: format!("reader_{}", generate_token_id()),
         name: "Reader".to_string(),

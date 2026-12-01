@@ -439,6 +439,7 @@ type LedgerRole {
 	status: LedgerRoleStatus!
 	createdAt: String!
 	revokedAt: String
+	identitySubjectKey: String
 }
 
 type LedgerRoleAccessMapping @inaccessible {
@@ -532,7 +533,8 @@ type Mutation {
 	ledgerCreateSuperadmin(bootstrapSecret: String!, name: String!, externalSubject: String!): LedgerCreatedSuperadmin! @inaccessible
 	ledgerRotateMasterKey(boundedContext: String, retireImmediately: Boolean): LedgerMasterKey! @inaccessible
 	ledgerAssignMasterKey(boundedContext: String!, key: String, create: Boolean): LedgerMasterKey! @inaccessible
-	ledgerCreateRole(name: String!, superadmin: Boolean!, externalSubject: String!): LedgerRole! @inaccessible
+	ledgerCreateRole(name: String!, superadmin: Boolean!, externalSubject: String!, identitySubjectKey: String): LedgerRole! @inaccessible
+	ledgerSetRoleIdentitySubjectKey(roleId: ID!, identitySubjectKey: String): LedgerRole! @inaccessible
 	ledgerRevokeRole(roleId: ID!): LedgerRole! @inaccessible
 	ledgerGrantRoleAccessMapping(roleId: ID!, boundedContext: String!, level: LedgerAccessLevel!, canReadSensitive: Boolean!, scope: String): LedgerRoleAccessMapping! @inaccessible
 	ledgerRevokeRoleAccessMapping(roleId: ID!, boundedContext: String!): LedgerRoleAccessMapping! @inaccessible

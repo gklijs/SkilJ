@@ -420,6 +420,7 @@ fn admin_mapping(bc: &BoundedContext) -> skilj_core::access_control::RoleAccessM
     let now = jiff::Timestamp::now();
     skilj_core::access_control::RoleAccessMapping {
         role: skilj_core::access_control::Role {
+            identity_subject_key: None,
             id: "doctor".to_string(),
             external_subject: "doctor".to_string(),
             name: "doctor".to_string(),

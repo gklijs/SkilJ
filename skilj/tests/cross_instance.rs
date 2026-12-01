@@ -376,6 +376,7 @@ fn cross_instance_push_reaches_a_second_instance_sharing_one_database() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -394,6 +395,7 @@ fn cross_instance_push_reaches_a_second_instance_sharing_one_database() {
         // identical fixture for the same mutation.
         let superadmin_subject = unique_name("superadmin");
         let superadmin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: superadmin_subject.clone(),
             name: "Superadmin".to_string(),
@@ -443,6 +445,7 @@ fn cross_instance_push_reaches_a_second_instance_sharing_one_database() {
         // instance A while this role's subscription lives on instance B.
         let reader_subject = unique_name("reader");
         let reader_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: reader_subject.clone(),
             name: "Reader".to_string(),
@@ -686,6 +689,7 @@ fn same_instance_delivery_is_exactly_once_not_duplicated() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -845,6 +849,7 @@ fn a_promoted_rebuild_refreshes_the_graphql_schema_on_every_instance() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),

@@ -439,6 +439,7 @@ type BankRole {
 	status: BankRoleStatus!
 	createdAt: String!
 	revokedAt: String
+	identitySubjectKey: String
 }
 
 type BankRoleAccessMapping @inaccessible {
@@ -532,7 +533,8 @@ type Mutation {
 	bankCreateSuperadmin(bootstrapSecret: String!, name: String!, externalSubject: String!): BankCreatedSuperadmin! @inaccessible
 	bankRotateMasterKey(boundedContext: String, retireImmediately: Boolean): BankMasterKey! @inaccessible
 	bankAssignMasterKey(boundedContext: String!, key: String, create: Boolean): BankMasterKey! @inaccessible
-	bankCreateRole(name: String!, superadmin: Boolean!, externalSubject: String!): BankRole! @inaccessible
+	bankCreateRole(name: String!, superadmin: Boolean!, externalSubject: String!, identitySubjectKey: String): BankRole! @inaccessible
+	bankSetRoleIdentitySubjectKey(roleId: ID!, identitySubjectKey: String): BankRole! @inaccessible
 	bankRevokeRole(roleId: ID!): BankRole! @inaccessible
 	bankGrantRoleAccessMapping(roleId: ID!, boundedContext: String!, level: BankAccessLevel!, canReadSensitive: Boolean!, scope: String): BankRoleAccessMapping! @inaccessible
 	bankRevokeRoleAccessMapping(roleId: ID!, boundedContext: String!): BankRoleAccessMapping! @inaccessible

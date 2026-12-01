@@ -1145,8 +1145,8 @@ pub async fn blob_access_for_mapping(
     let Some(record) = get_blob(pool, bounded_context, id).await? else {
         return Ok(false);
     };
-    if let Some((_, subject_value)) = &record.subject {
-        if !crate::event_store::sensitive_field_is_granted(mapping, subject_value) {
+    if let Some((subject_key, subject_value)) = &record.subject {
+        if !crate::event_store::sensitive_field_is_granted(mapping, subject_key, subject_value) {
             return Ok(false);
         }
     }

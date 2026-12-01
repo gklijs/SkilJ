@@ -1633,6 +1633,12 @@ entity Role {
     status: active | revoked
     created_at: Timestamp
     revoked_at: Timestamp? when status = revoked
+    identity_subject_key: String?          -- the kind of data subject (a sensitive field's
+                                            -- subject_key) this Role's identity is. When set, the
+                                            -- identity grant on a sensitive field also requires the
+                                            -- field's subject_key to equal it, so an identity never
+                                            -- reads another kind of subject sharing its value.
+                                            -- Absent keeps the value-only match.
 
     -- A Role reaches multiple bounded contexts by holding multiple
     -- RoleAccessMappings, one per context - there is no single grant that
@@ -4402,10 +4408,11 @@ rule DeliverProjectionUpdates {
 -- against that field's own EncryptionKey.subject_value:
 --   - access_mapping.can_read_sensitive = true - the same
 --     bounded-context-wide grant read_projection applies too, or
---   - access_mapping.role.external_subject = the field's subject_value -
---     the caller's own verified IdP identity matches the subject the
---     field is about, so a caller reading their own data needs no
---     separate grant. This only fires when a bounded context tags a
+--   - access_mapping.role.external_subject = the field's subject_value,
+--     and, when access_mapping.role.identity_subject_key is set, it equals
+--     the field's subject_key - the caller's own verified IdP identity
+--     matches the subject the field is about, so a caller reading their
+--     own data needs no separate grant. This only fires when a bounded context tags a
 --     sensitive field's subject using the same identifier space as
 --     external_subject in the first place; where that alignment doesn't
 --     hold, this path simply never matches and can_read_sensitive remains

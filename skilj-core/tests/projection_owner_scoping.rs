@@ -357,6 +357,7 @@ fn mapping_with(
 ) -> RoleAccessMapping {
     RoleAccessMapping {
         role: Role {
+            identity_subject_key: None,
             id: unique_name("role"),
             external_subject: unique_name("subject"),
             name: "Reader".to_string(),

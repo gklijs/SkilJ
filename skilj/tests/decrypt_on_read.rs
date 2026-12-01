@@ -248,8 +248,16 @@ const FORGET_SUBJECT_MUTATION: &str = "\
         } \
     }";
 
+const SET_IDENTITY_SUBJECT_KEY_MUTATION: &str = "\
+    mutation($roleId: ID!, $key: String) { \
+        setRoleIdentitySubjectKey(roleId: $roleId, identitySubjectKey: $key) { \
+            identitySubjectKey \
+        } \
+    }";
+
 async fn insert_role(pool: &skilj_core::db::Pool, external_subject: &str) -> Role {
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: external_subject.to_string(),
         name: "Reader".to_string(),
@@ -455,6 +463,52 @@ fn decrypt_on_read_end_to_end() {
         )
         .unwrap();
         assert_eq!(payload["email"], "person@example.com");
+
+        // Audit 2026-11-30: once the role says its identity is another kind
+        // of data subject, the same value no longer reads the `user`
+        // subject's field; said back to `user`, it does again. Set through
+        // `setRoleIdentitySubjectKey`, as a superadmin.
+        let superadmin_subject = unique_name("superadmin");
+        let superadmin_role = Role {
+            superadmin: true,
+            ..insert_role(&pool, &superadmin_subject).await
+        };
+        skilj_core::db::update_role(&pool, &superadmin_role)
+            .await
+            .unwrap();
+        let superadmin_jwt = sign_jwt(&superadmin_subject);
+        for (identity_subject_key, reads) in [("employee", false), ("user", true)] {
+            let response = graphql_request(
+                &graphql_router,
+                &superadmin_jwt,
+                SET_IDENTITY_SUBJECT_KEY_MUTATION,
+                json!({ "roleId": self_role.id, "key": identity_subject_key }),
+            )
+            .await;
+            assert_eq!(
+                response["data"]["setRoleIdentitySubjectKey"]["identitySubjectKey"],
+                identity_subject_key,
+                "{response:?}"
+            );
+            let response = graphql_request(
+                &graphql_router,
+                &self_jwt,
+                QUERY_EVENTS,
+                json!({ "bc": bc_name }),
+            )
+            .await;
+            let payload: serde_json::Value = serde_json::from_str(
+                response["data"]["queryEvents"][0]["payload"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                payload["email"] == "person@example.com",
+                reads,
+                "identity subject key {identity_subject_key}: {payload}"
+            );
+        }
 
         // forgetSubject destroys the key for real - even the previously
         // can_read_sensitive-granted caller now sees ciphertext again,

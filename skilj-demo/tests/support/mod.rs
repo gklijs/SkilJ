@@ -133,6 +133,7 @@ pub async fn seed_admin(pool: &Pool) -> Vec<RoleAccessMapping> {
 
     let external_subject = unique_name("subject");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject,
         name: "Test Admin".into(),

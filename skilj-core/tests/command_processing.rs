@@ -140,6 +140,7 @@ fn timestamp(secs: i64) -> jiff::Timestamp {
 
 fn role(status: RoleStatus) -> Role {
     Role {
+        identity_subject_key: None,
         id: "role-1".into(),
         external_subject: "user@example.com".into(),
         name: "User".into(),

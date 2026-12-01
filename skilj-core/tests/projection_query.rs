@@ -43,6 +43,7 @@ fn bounded_context(status: BoundedContextStatus) -> BoundedContext {
 fn access_mapping(status: RoleStatus, level: AccessLevel) -> RoleAccessMapping {
     RoleAccessMapping {
         role: Role {
+            identity_subject_key: None,
             id: "role-1".into(),
             external_subject: "someone@example.com".into(),
             name: "Someone".into(),

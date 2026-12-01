@@ -255,6 +255,7 @@ pub fn create_superadmin(
     }
 
     Ok(Role {
+        identity_subject_key: None,
         id,
         external_subject,
         name,

@@ -482,6 +482,7 @@ fn a_non_superadmin_cannot_tell_existing_bounded_contexts_from_missing_ones() {
 
         let now = jiff::Timestamp::now();
         let prober = skilj_core::access_control::Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name("prober"),
             name: "Prober".to_string(),

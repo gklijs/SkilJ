@@ -49,6 +49,7 @@ fn bounded_context() -> BoundedContext {
 
 fn role(id: &str, name: &str, external_subject: &str) -> Role {
     Role {
+        identity_subject_key: None,
         id: id.into(),
         external_subject: external_subject.into(),
         name: name.into(),

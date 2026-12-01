@@ -113,6 +113,7 @@ async fn setup() -> (Skilj, String, Pool, String) {
 
     let external_subject = unique_name("subject");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: external_subject.clone(),
         name: "Reconciliation Role".to_string(),

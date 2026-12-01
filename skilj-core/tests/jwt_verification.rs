@@ -620,6 +620,7 @@ fn maintenance_uses_the_authenticated_admin_and_preserves_owner_scope() {
             let context = &context;
             async move {
                 let role = Role {
+                    identity_subject_key: None,
                     id: generate_token_id(),
                     external_subject: subject.into(),
                     name: name.into(),

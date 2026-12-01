@@ -137,6 +137,7 @@ fn a_rejected_direct_event_creation_leaves_no_sequence_gap() {
 
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),

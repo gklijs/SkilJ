@@ -110,6 +110,7 @@ fn command(id: &str, ct: &CommandType, company: Option<&str>) -> Command {
 fn access_mapping(scope: Option<&str>) -> RoleAccessMapping {
     RoleAccessMapping {
         role: Role {
+            identity_subject_key: None,
             id: "role-1".into(),
             external_subject: "someone@example.com".into(),
             name: "Someone".into(),

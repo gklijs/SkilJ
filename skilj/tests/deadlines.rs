@@ -430,6 +430,7 @@ fn a_deadline_fires_when_due_and_never_fires_once_cancelled_by_tag() {
 
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),
@@ -758,6 +759,7 @@ fn fire_due_deadlines_never_lets_a_claimed_row_also_get_cancelled() {
 
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),
@@ -921,6 +923,7 @@ fn a_deadline_whose_target_is_archived_resolves_without_submitting() {
         };
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),
@@ -1045,6 +1048,7 @@ fn a_failing_deadline_is_retried_then_parked_without_blocking_others() {
         };
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),
@@ -1298,6 +1302,7 @@ fn a_deadline_an_instance_cannot_fire_waits_for_one_that_can() {
         };
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),
@@ -1520,6 +1525,7 @@ fn a_deadline_targeting_an_approval_required_command_proposes_it() {
         };
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),

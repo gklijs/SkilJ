@@ -506,6 +506,7 @@ struct Fixture {
 async fn setup(pool: skilj_core::db::Pool, bc_name: String) -> Fixture {
     let admin_subject = unique_name("admin");
     let admin_role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: admin_subject.clone(),
         name: "Admin".to_string(),
@@ -547,6 +548,7 @@ async fn setup(pool: skilj_core::db::Pool, bc_name: String) -> Fixture {
     .unwrap();
 
     let reader_role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: unique_name("reader"),
         name: "Reader".to_string(),
@@ -913,6 +915,7 @@ fn capability_gated_projection_rejects_subscription_before_any_push() {
 
         // A second reader, on the required "support" team.
         let staff_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name("staff"),
             name: "support".to_string(),

@@ -655,8 +655,12 @@ pub async fn resolve_data_keys_for_reading(
     let granted_subjects: Vec<(String, String)> =
         crate::event_store::try_sensitive_field_subjects(sensitive_fields, payload)?
             .into_iter()
-            .filter(|(_, subject_value)| {
-                crate::event_store::sensitive_field_is_granted(access_mapping, subject_value)
+            .filter(|(subject_key, subject_value)| {
+                crate::event_store::sensitive_field_is_granted(
+                    access_mapping,
+                    subject_key,
+                    subject_value,
+                )
             })
             .collect();
     if granted_subjects.is_empty() {
