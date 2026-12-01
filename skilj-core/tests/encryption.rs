@@ -329,6 +329,7 @@ fn event_type_with_sensitive_field() -> EventType {
 fn access_mapping(can_read_sensitive: bool, external_subject: &str) -> RoleAccessMapping {
     RoleAccessMapping {
         role: Role {
+            identity_subject_key: None,
             id: "role-1".into(),
             external_subject: external_subject.into(),
             name: "Reader".into(),
@@ -425,19 +426,51 @@ fn command_with_real_ciphertext(data_key: &encryption::DataKey) -> Command {
 #[test]
 fn sensitive_field_is_granted_via_can_read_sensitive() {
     let mapping = access_mapping(true, "unrelated-subject");
-    assert!(event_store::sensitive_field_is_granted(&mapping, "42"));
+    assert!(event_store::sensitive_field_is_granted(
+        &mapping, "user", "42"
+    ));
 }
 
 #[test]
 fn sensitive_field_is_granted_via_matching_external_subject() {
     let mapping = access_mapping(false, "42");
-    assert!(event_store::sensitive_field_is_granted(&mapping, "42"));
+    assert!(event_store::sensitive_field_is_granted(
+        &mapping, "user", "42"
+    ));
 }
 
 #[test]
 fn sensitive_field_is_not_granted_with_neither() {
     let mapping = access_mapping(false, "someone-else");
-    assert!(!event_store::sensitive_field_is_granted(&mapping, "42"));
+    assert!(!event_store::sensitive_field_is_granted(
+        &mapping, "user", "42"
+    ));
+}
+
+/// Audit 2026-11-30: a role that says what kind of data subject its
+/// identity is reads only that kind's fields, even where another kind of
+/// subject shares its value.
+#[test]
+fn sensitive_field_is_granted_only_for_the_roles_identity_subject_key() {
+    let mut mapping = access_mapping(false, "42");
+    mapping.role.identity_subject_key = Some("user".into());
+    assert!(event_store::sensitive_field_is_granted(
+        &mapping, "user", "42"
+    ));
+    assert!(!event_store::sensitive_field_is_granted(
+        &mapping, "order", "42"
+    ));
+    // Without one, the value alone decides, as before.
+    mapping.role.identity_subject_key = None;
+    assert!(event_store::sensitive_field_is_granted(
+        &mapping, "order", "42"
+    ));
+    // `can_read_sensitive` reads every kind.
+    let mut reader = access_mapping(true, "unrelated-subject");
+    reader.role.identity_subject_key = Some("user".into());
+    assert!(event_store::sensitive_field_is_granted(
+        &reader, "order", "42"
+    ));
 }
 
 // --- render_event/render_command: the previously-panicking branch, and

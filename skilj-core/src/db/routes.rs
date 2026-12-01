@@ -1052,7 +1052,11 @@ pub fn render_parked_delivery(
         let subject = crate::event_store::payload_field_value(&original, &sf.subject_field)
             .and_then(crate::event_store::json_scalar_to_string);
         let granted = subject.is_some_and(|subject| {
-            crate::event_store::sensitive_field_is_granted(access_mapping, &subject)
+            crate::event_store::sensitive_field_is_granted(
+                access_mapping,
+                &sf.subject_key,
+                &subject,
+            )
         });
         if !granted {
             if let Some(leaf) = crate::event_store::payload_field_value_mut(payload, &sf.field) {

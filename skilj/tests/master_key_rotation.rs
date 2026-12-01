@@ -1109,6 +1109,7 @@ fn a_superadmin_rotates_over_graphql_and_reads_where_it_stands() {
         };
         let jwks = serve_jwks().await;
         let superadmin = skilj_core::access_control::Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: format!("root_{}", generate_token_id()),
             name: "Root".to_string(),
@@ -1119,6 +1120,7 @@ fn a_superadmin_rotates_over_graphql_and_reads_where_it_stands() {
         };
         db::insert_role(&pool, &superadmin).await.unwrap();
         let other = skilj_core::access_control::Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: format!("other_{}", generate_token_id()),
             name: "Other".to_string(),

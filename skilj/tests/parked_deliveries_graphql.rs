@@ -221,6 +221,7 @@ async fn setup_with(
 
     let admin_subject = unique_name("admin");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: admin_subject.clone(),
         name: "Admin".to_string(),
@@ -623,6 +624,7 @@ async fn mint_external_event_token(pool: &Pool, bc_name: &str) -> (String, Strin
         .unwrap()
         .unwrap();
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: unique_name("minter"),
         name: "Minter".to_string(),
@@ -1155,6 +1157,7 @@ fn retrying_a_parked_trigger_whose_original_attempt_committed_is_deduplicated() 
         let pool = db::connect(&database_url).await.unwrap();
         let admin_subject = unique_name("admin");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -1471,6 +1474,7 @@ fn a_parked_deadline_is_listed_and_redriven_under_its_own_key() {
         let pool = db::connect(&database_url).await.unwrap();
         let admin_subject = unique_name("admin");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -1622,6 +1626,7 @@ fn more_concurrent_retries_than_pool_connections_all_complete() {
         let pool = db::connect(&database_url).await.unwrap();
         let admin_subject = unique_name("admin");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -1812,6 +1817,7 @@ fn parked_requests_are_masked_and_scoped_per_caller() {
             let scope = scope.map(str::to_string);
             async move {
                 let role = Role {
+                    identity_subject_key: None,
                     id: generate_token_id(),
                     external_subject: subject.clone(),
                     name: "Admin".to_string(),

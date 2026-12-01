@@ -358,6 +358,7 @@ fn event_subscription_end_to_end() {
         // below (whose own mapping gets revoked mid-stream).
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -434,6 +435,7 @@ fn event_subscription_end_to_end() {
         // require_read_mapping), scoped to `bc_name` alone.
         let reader_subject = unique_name("reader");
         let reader_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: reader_subject.clone(),
             name: "Reader".to_string(),
@@ -648,6 +650,7 @@ fn revoking_via_graphql_closes_a_quiet_subscription_without_waiting_for_an_event
         // fixtures use.
         let superadmin_subject = unique_name("superadmin");
         let superadmin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: superadmin_subject.clone(),
             name: "Superadmin".to_string(),
@@ -662,6 +665,7 @@ fn revoking_via_graphql_closes_a_quiet_subscription_without_waiting_for_an_event
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -705,6 +709,7 @@ fn revoking_via_graphql_closes_a_quiet_subscription_without_waiting_for_an_event
 
         let reader_subject = unique_name("reader");
         let reader_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: reader_subject.clone(),
             name: "Reader".to_string(),
@@ -859,6 +864,7 @@ fn events_by_type_subscription_narrows_by_a_real_filter() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -902,6 +908,7 @@ fn events_by_type_subscription_narrows_by_a_real_filter() {
 
         let reader_subject = unique_name("reader");
         let reader_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: reader_subject.clone(),
             name: "Reader".to_string(),
@@ -1058,6 +1065,7 @@ fn events_by_type_subscription_narrows_by_a_real_in_filter() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -1101,6 +1109,7 @@ fn events_by_type_subscription_narrows_by_a_real_in_filter() {
 
         let reader_subject = unique_name("reader");
         let reader_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: reader_subject.clone(),
             name: "Reader".to_string(),
@@ -1295,6 +1304,7 @@ fn a_connection_holds_at_most_max_subscriptions_at_once() {
         let pool = skilj_core::db::connect(&database_url).await.unwrap();
         let reader_subject = unique_name("reader");
         let reader_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: reader_subject.clone(),
             name: "Reader".to_string(),
@@ -1431,6 +1441,7 @@ async fn serve_reader_graphql(
     let pool = skilj_core::db::connect(&database_url).await.unwrap();
     let reader_subject = unique_name("reader");
     let reader_role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: reader_subject.clone(),
         name: "Reader".to_string(),
@@ -1659,6 +1670,7 @@ fn resuming_from_a_sequence_replays_the_missed_span_then_goes_live() {
         let pool = skilj_core::db::connect(&database_url).await.unwrap();
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -1918,6 +1930,7 @@ fn a_live_subscription_delivers_in_sequence_order_across_an_unpublished_event() 
         let pool = skilj_core::db::connect(&database_url).await.unwrap();
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),

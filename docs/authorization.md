@@ -313,7 +313,7 @@ flowchart TD
 
     KIND -- "Sensitive<br/>encrypted per subject" --> S1{"Grant has<br/>can_read_sensitive?"}:::decision
     S1 -- yes --> SOK(["Decrypted"]):::allow
-    S1 -- no --> S2{"The field's subject is<br/>the caller's own external_subject?"}:::decision
+    S1 -- no --> S2{"The field's subject value is the caller's<br/>external_subject, and its subject key the role's<br/>identity_subject_key (when set)?"}:::decision
     S2 -- yes --> SOK
     S2 -- no --> SNO(["null"]):::hide
     SKEY["forgetSubject deletes the subject's key:<br/>nobody can decrypt it any more"]:::deny -.-> SNO
@@ -337,6 +337,12 @@ flowchart TD
 
 Notes:
 
+- A role's `identity_subject_key` says what kind of data subject its identity is (e.g.
+  `customer`). With it set, the identity reads only that kind's sensitive fields, never another
+  kind of subject that happens to share its value. `createRole` takes it as
+  `identitySubjectKey`, defaulting to `IdpConfig::with_identity_subject_key`;
+  `setRoleIdentitySubjectKey` sets it on an existing role. A role without one keeps the
+  value-only match.
 - REST reads fail closed on private fields (§31).
 - A blob's bytes follow the same rules (§239). `GET /v1/blobs/{boundedContext}/{id}` serves a
   caller who can read a record referencing the blob with that field visible, decided by rendering

@@ -173,6 +173,7 @@ fn a_superadmin_cannot_really_add_a_bounded_context_named_admin() {
         );
 
         let caller = skilj_core::access_control::Role {
+            identity_subject_key: None,
             id: skilj_core::shared::generate_token_id(),
             external_subject: "superadmin-subject".to_string(),
             name: "Superadmin".to_string(),

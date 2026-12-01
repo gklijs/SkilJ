@@ -75,6 +75,7 @@ fn now() -> jiff::Timestamp {
 
 async fn seed_role(pool: &Pool) -> Role {
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: format!("subject_{}", generate_token_id()),
         name: "Trail Role".into(),
@@ -719,6 +720,7 @@ fn a_private_field_grant_for_a_missing_command_is_an_error_not_a_panic() {
 #[test]
 fn private_field_events_carry_the_record_they_name_and_nothing_personal() {
     let grantor = Role {
+        identity_subject_key: None,
         id: "grantor".into(),
         external_subject: "someone@example.com".into(),
         name: "Some Person".into(),

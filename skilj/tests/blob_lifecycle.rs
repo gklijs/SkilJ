@@ -505,6 +505,7 @@ async fn setup_with(idp: Option<IdpConfig>) -> Setup {
     let pool = db::connect(&url).await.unwrap();
     let external_subject = unique_name("subject");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: external_subject.clone(),
         name: "Reconciliation Role".to_string(),

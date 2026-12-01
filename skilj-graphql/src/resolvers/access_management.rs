@@ -14,7 +14,9 @@ use async_graphql::dynamic::{Field, FieldFuture, FieldValue, InputValue, TypeRef
 use skilj_core::access_control::AccessLevel;
 use skilj_core::shared::try_generate_token_id;
 
-/// `createRole(name: String!, superadmin: Boolean!, externalSubject: String!): Role!`
+/// `createRole(name: String!, superadmin: Boolean!, externalSubject: String!,
+/// identitySubjectKey: String): Role!` - an omitted `identitySubjectKey`
+/// takes the identity provider's default (`IdpConfig::identity_subject_key`).
 pub fn create_role_field(n: &Naming) -> Field {
     Field::new(
         n.root("createRole"),
@@ -26,6 +28,13 @@ pub fn create_role_field(n: &Naming) -> Field {
                 let name = ctx.args.try_get("name")?.string()?.to_string();
                 let superadmin = ctx.args.try_get("superadmin")?.boolean()?;
                 let external_subject = ctx.args.try_get("externalSubject")?.string()?.to_string();
+                let identity_subject_key = match ctx.args.get("identitySubjectKey") {
+                    Some(value) if !value.is_null() => Some(value.string()?.to_string()),
+                    _ => state
+                        .identity
+                        .as_ref()
+                        .and_then(|identity| identity.config.identity_subject_key.clone()),
+                };
 
                 let existing_roles = skilj_core::db::list_roles(&state.pool)
                     .await
@@ -35,6 +44,7 @@ pub fn create_role_field(n: &Naming) -> Field {
                     name,
                     superadmin,
                     external_subject,
+                    identity_subject_key,
                     &existing_roles,
                     try_generate_token_id().map_err(crate::error::to_graphql_error)?,
                     jiff::Timestamp::now(),
@@ -56,6 +66,50 @@ pub fn create_role_field(n: &Naming) -> Field {
     .argument(InputValue::new(
         "externalSubject",
         TypeRef::named_nn(TypeRef::STRING),
+    ))
+    .argument(InputValue::new(
+        "identitySubjectKey",
+        TypeRef::named(TypeRef::STRING),
+    ))
+}
+
+/// `setRoleIdentitySubjectKey(roleId: ID!, identitySubjectKey: String): Role!`
+///
+/// Sets (or, with `null`, clears) the kind of data subject a role's
+/// identity is (`Role::identity_subject_key`, audit 2026-11-30). For roles
+/// created before the field existed, which keep the value-only match until
+/// it is set. Superadmin only.
+pub fn set_role_identity_subject_key_field(n: &Naming) -> Field {
+    Field::new(
+        n.root("setRoleIdentitySubjectKey"),
+        TypeRef::named_nn(n.ty("Role")),
+        |ctx| {
+            FieldFuture::new(async move {
+                let caller = require_superadmin(&ctx)?;
+                skilj_core::access_control::require_active_superadmin(&caller)
+                    .map_err(to_graphql_error)?;
+                let state = ctx.data::<GraphqlState>()?;
+                let role_id = ctx.args.try_get("roleId")?.string()?.to_string();
+                let identity_subject_key = match ctx.args.get("identitySubjectKey") {
+                    Some(value) if !value.is_null() => Some(value.string()?.to_string()),
+                    _ => None,
+                };
+                let mut role = skilj_core::db::get_role(&state.pool, &role_id)
+                    .await
+                    .map_err(to_graphql_error)?
+                    .ok_or_else(|| not_found("Role", &role_id))?;
+                role.identity_subject_key = identity_subject_key;
+                skilj_core::db::update_role(&state.pool, &role)
+                    .await
+                    .map_err(to_graphql_error)?;
+                Ok(Some(FieldValue::owned_any(role)))
+            })
+        },
+    )
+    .argument(InputValue::new("roleId", TypeRef::named_nn(TypeRef::ID)))
+    .argument(InputValue::new(
+        "identitySubjectKey",
+        TypeRef::named(TypeRef::STRING),
     ))
 }
 

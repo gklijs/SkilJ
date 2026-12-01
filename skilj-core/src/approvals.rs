@@ -312,6 +312,7 @@ mod tests {
 
     fn role(id: &str, subject: &str) -> Role {
         Role {
+            identity_subject_key: None,
             id: id.to_string(),
             external_subject: subject.to_string(),
             name: "Admin".to_string(),

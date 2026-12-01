@@ -197,6 +197,7 @@ async fn seed_command_type(pool: &Pool, bc: &BoundedContext) -> CommandType {
 
 async fn seed_role(pool: &Pool, superadmin: bool) -> Role {
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: unique_name("subject"),
         name: "Test Role".to_string(),
@@ -253,6 +254,7 @@ fn round_trips_a_superadmin_created_bounded_context() {
             return;
         };
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name("subject"),
             name: "Superadmin".to_string(),

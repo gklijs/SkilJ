@@ -663,7 +663,7 @@
     },
     {
       "file": "<rust>/library/core/src/option.rs",
-      "message": "call to drop of `{closure@skilj-core/src/db/contexts.rs:346:14: 346:24}` which can panic",
+      "message": "call to drop of `{closure@skilj-core/src/db/contexts.rs:348:14: 348:24}` which can panic",
       "source": "}",
       "count": 1
     },
@@ -939,6 +939,12 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to drop of `std::result::Result<jsonwebtoken::DecodingKey, jsonwebtoken::errors::Error>` which can panic",
       "source": "};",
       "count": 1
@@ -947,12 +953,6 @@
       "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "#[derive(Debug, Clone, PartialEq, Eq)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/access_control/mod.rs",
-      "message": "call to drop of `std::string::String` which can panic",
-      "source": "}",
       "count": 1
     },
     {
@@ -975,7 +975,7 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/access_control/mod.rs:1050:5: 1050:82}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/access_control/mod.rs:1114:5: 1114:82}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(jwks_endpoint = %self.jwks_endpoint))]",
       "count": 1
     },
@@ -1149,7 +1149,7 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
-      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_field5_finish` which can panic",
+      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_fields_finish` which can panic",
       "source": "#[derive(Debug, Clone)]",
       "count": 1
     },
@@ -9867,7 +9867,7 @@
     },
     {
       "file": "skilj-core/src/db/contexts.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs:351:1: 351:55}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs:353:1: 353:55}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(name = %name))]",
       "count": 1
     },
@@ -10019,6 +10019,12 @@
       "file": "skilj-core/src/db/contexts.rs",
       "message": "call to method `sqlx::Row::try_get` which can panic",
       "source": "external_subject: row.try_get(format!(\"{alias}_external_subject\").as_str())?,",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/contexts.rs",
+      "message": "call to method `sqlx::Row::try_get` which can panic",
+      "source": "identity_subject_key: row .try_get(format!(\"{alias}_identity_subject_key\").as_str())?,",
       "count": 1
     },
     {
@@ -11871,7 +11877,7 @@
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/encryption_keys.rs:757:1: 757:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/encryption_keys.rs:761:1: 761:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -21874,7 +21880,7 @@
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)\"",
+      "source": "\"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\"",
       "count": 2
     },
     {
@@ -21945,13 +21951,19 @@
     },
     {
       "file": "skilj-core/src/db/roles.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:112:1: 112:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:116:1: 116:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:148:1: 148:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:152:1: 152:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:98:1: 98:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
@@ -22024,7 +22036,7 @@
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6 WHERE id = $7\", )",
+      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", )",
       "count": 1
     },
     {
@@ -22036,7 +22048,7 @@
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)\" )))",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\" )))",
       "count": 2
     },
     {
@@ -22060,85 +22072,97 @@
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6 WHERE id = $7\", ) .bind(&role.external_subject)",
+      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name)",
+      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin)",
+      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status))",
+      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx())",
+      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx())",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx()))",
+      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx()))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx())) .bind(&role.id)",
+      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx())) .bind(&role.id)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)\" ))) .bind(&role.id)",
+      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx())) .bind(&role.id) .bind(&role.identity_subject_key)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\" ))) .bind(&role.id)",
       "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)\" ))) .bind(&role.id) .bind(&role.external_subject)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\" ))) .bind(&role.id) .bind(&role.external_subject)",
       "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name)",
       "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin)",
       "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status))",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status))",
       "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx())",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx())",
       "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx()))",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx()))",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)\" ))) .bind(&role.id) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx())) .bind(&role.identity_subject_key)",
       "count": 2
     },
     {
@@ -24528,12 +24552,6 @@
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
       "count": 23
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:1255:1: 1255:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
     },
     {
       "file": "skilj-core/src/db/schema.rs",

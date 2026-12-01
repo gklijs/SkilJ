@@ -790,6 +790,7 @@ fn protected_external_events_discard_raw_content_but_keep_metadata() {
         };
         let mapping = RoleAccessMapping {
             role: Role {
+                identity_subject_key: None,
                 id: "other".into(),
                 external_subject: "other".into(),
                 name: "Admin".into(),

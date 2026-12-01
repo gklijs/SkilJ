@@ -243,6 +243,7 @@ fn an_event_in_one_bounded_context_eventually_submits_a_command_in_another() {
 
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),
@@ -557,6 +558,7 @@ fn a_latest_route_never_dispatches_history_that_predates_its_own_registration() 
 
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),
@@ -962,6 +964,7 @@ fn at_sequence_and_at_time_routes_replay_from_their_own_chosen_cutoffs() {
 
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),
@@ -1291,6 +1294,7 @@ fn more_routes_than_pool_connections_all_fire() {
 
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),
@@ -1483,6 +1487,7 @@ fn shutdown_finishes_ticks_aborts_at_the_timeout_and_drop_stops_nothing() {
         };
         let external_subject = unique_name("subject");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: external_subject.clone(),
             name: "Reconciliation Role".to_string(),

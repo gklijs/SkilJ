@@ -2595,19 +2595,7 @@ fn derive_mapped_tags<'a>(
     Ok(tags)
 }
 
-/// The two-grant test itself (see the note above rule
-/// `DeliverToSubscriptions`, restated identically above `QueryEvents`/
-/// `FetchCommands`/`QueryProjection`): a sensitive field decrypts under
-/// either `access_mapping.can_read_sensitive`, or the caller's own
-/// verified identity matching the specific subject that field is about.
-/// Factored out as its own function so `render_event`/`render_command`
-/// (whether to actually substitute a decrypted value) and their own
-/// caller's pre-resolution step (which subjects are even worth fetching
-/// a key for) share the identical check, never two independently-drifting
-/// copies of the same boolean.
-pub fn sensitive_field_is_granted(access_mapping: &RoleAccessMapping, subject_value: &str) -> bool {
-    access_mapping.can_read_sensitive || access_mapping.role.external_subject == subject_value
-}
+pub use crate::access_control::sensitive_field_is_granted;
 
 /// The private-field mechanism's own accessor trait: `is_default_private_reader`
 /// and the render-time redaction pass below read the same three things
@@ -2927,7 +2915,9 @@ pub fn render_would_be_event(
         for sf in sensitive_fields {
             let granted = payload_field_value(&parsed, &sf.subject_field)
                 .and_then(json_scalar_to_string)
-                .is_some_and(|subject| sensitive_field_is_granted(access_mapping, &subject));
+                .is_some_and(|subject| {
+                    sensitive_field_is_granted(access_mapping, &sf.subject_key, &subject)
+                });
             if granted {
                 continue;
             }
@@ -3041,7 +3031,7 @@ fn decrypt_sensitive_fields(
         else {
             continue;
         };
-        if !sensitive_field_is_granted(access_mapping, &subject_value) {
+        if !sensitive_field_is_granted(access_mapping, &sf.subject_key, &subject_value) {
             continue;
         }
         let Some(data_key) = resolve_data_key(&sf.subject_key, &subject_value) else {

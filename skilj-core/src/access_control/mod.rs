@@ -73,6 +73,57 @@ pub struct Role {
     pub created_at: jiff::Timestamp,
     /// When it was revoked; `None` while active.
     pub revoked_at: Option<jiff::Timestamp>,
+    /// The kind of data subject (a sensitive field's `subject_key`, e.g.
+    /// `customer`) this role's identity is. Without `can_read_sensitive`,
+    /// a role reads a sensitive field only when its `external_subject` is
+    /// that field's subject value *and* the field's subject key is this
+    /// one, so an identity can't read another kind of subject that happens
+    /// to share its value (audit 2026-11-30). `None`, the value of roles
+    /// created before it existed, keeps the old value-only match; set it
+    /// with `setRoleIdentitySubjectKey`.
+    pub identity_subject_key: Option<String>,
+}
+
+impl Role {
+    /// Whether this role's identity is the data subject `(subject_key,
+    /// subject_value)`: its external subject is the value and, when it
+    /// names a kind of subject, the key is that kind.
+    pub fn is_identity_of(&self, subject_key: &str, subject_value: &str) -> bool {
+        self.external_subject == subject_value
+            && self
+                .identity_subject_key
+                .as_deref()
+                .is_none_or(|key| key == subject_key)
+    }
+}
+
+/// The two-grant test itself (see the note above rule
+/// `DeliverToSubscriptions`, restated identically above `QueryEvents`/
+/// `FetchCommands`/`QueryProjection`): a sensitive field decrypts under
+/// either `access_mapping.can_read_sensitive`, or the caller's own
+/// verified identity matching the specific subject that field is about.
+/// Factored out as its own function so `render_event`/`render_command`
+/// (whether to actually substitute a decrypted value) and their own
+/// caller's pre-resolution step (which subjects are even worth fetching
+/// a key for) share the identical check, never two independently-drifting
+/// copies of the same boolean.
+///
+/// The identity match compares the whole subject: the value *and*, when
+/// the role says what kind of data subject its identity is
+/// ([`Role::identity_subject_key`](Role::identity_subject_key)),
+/// the subject key. Without that a user whose identity equals some other
+/// kind of subject's value read that subject's fields too (audit
+/// 2026-11-30). A role with no identity subject key keeps the value-only
+/// match.
+pub fn sensitive_field_is_granted(
+    access_mapping: &RoleAccessMapping,
+    subject_key: &str,
+    subject_value: &str,
+) -> bool {
+    access_mapping.can_read_sensitive
+        || access_mapping
+            .role
+            .is_identity_of(subject_key, subject_value)
 }
 
 /// See `enum AccessLevel`.
@@ -844,6 +895,10 @@ pub struct IdpConfig {
     /// trusts the subject claim of a verified JWT... configurable" per
     /// the identity resolution note's closing paragraph).
     pub subject_claim: String,
+    /// The [`Role::identity_subject_key`] a role created without one gets:
+    /// the kind of data subject this IdP's users are (e.g. `customer`).
+    /// `None` by default.
+    pub identity_subject_key: Option<String>,
 }
 
 impl IdpConfig {
@@ -863,6 +918,7 @@ impl IdpConfig {
             signing_algorithm,
             audiences: vec![audience.into()],
             subject_claim: "sub".to_string(),
+            identity_subject_key: None,
         }
     }
 
@@ -877,6 +933,14 @@ impl IdpConfig {
     /// Trusts `claim` as the subject instead of `sub`.
     pub fn with_subject_claim(mut self, claim: impl Into<String>) -> Self {
         self.subject_claim = claim.into();
+        self
+    }
+
+    /// Roles created without an identity subject key get `subject_key`:
+    /// this IdP's users are data subjects of that kind, and read their own
+    /// sensitive fields only under it (see [`Role::identity_subject_key`]).
+    pub fn with_identity_subject_key(mut self, subject_key: impl Into<String>) -> Self {
+        self.identity_subject_key = Some(subject_key.into());
         self
     }
 }
@@ -1210,11 +1274,16 @@ pub fn resolve_role_by_external_subject<'a>(
 /// `UniqueActiveExternalSubject` check - a full-snapshot parameter, the
 /// same shape `consistency_boundary_and_matching_events` takes `Event`s
 /// in, since there's no single key to look this existential check up by.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per Role field the caller chooses, plus the caller and the snapshot the uniqueness check needs"
+)]
 pub fn create_role(
     caller: &Role,
     name: String,
     superadmin: bool,
     external_subject: String,
+    identity_subject_key: Option<String>,
     existing_roles: &[Role],
     id: String,
     now: jiff::Timestamp,
@@ -1228,6 +1297,7 @@ pub fn create_role(
     }
 
     Ok(Role {
+        identity_subject_key,
         id,
         external_subject,
         name,

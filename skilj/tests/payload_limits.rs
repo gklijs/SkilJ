@@ -146,6 +146,7 @@ async fn setup() -> Setup {
 
     let external_subject = unique_name("subject");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: external_subject.clone(),
         name: "Reconciliation Role".to_string(),
@@ -393,6 +394,7 @@ fn a_bounded_contexts_override_replaces_the_builders_limit_until_cleared() {
 #[test]
 fn only_an_active_superadmin_may_set_an_override_and_never_a_negative_one() {
     let role = |superadmin: bool| Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: unique_name("subject"),
         name: "Someone".to_string(),

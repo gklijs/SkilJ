@@ -57,6 +57,7 @@ fn event_type() -> EventType {
 fn access_mapping() -> RoleAccessMapping {
     RoleAccessMapping {
         role: Role {
+            identity_subject_key: None,
             id: "role-1".into(),
             external_subject: "someone@example.com".into(),
             name: "Someone".into(),

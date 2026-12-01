@@ -888,6 +888,7 @@ async fn setup_in_database(
 
     let admin_subject = unique_name("admin");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: admin_subject.clone(),
         name: "Admin".to_string(),
@@ -1035,6 +1036,7 @@ fn inspect_event_says_whether_it_is_retracted_or_in_doubt() {
         let database_url = test_database_url().await.unwrap();
         let pool = skilj_core::db::connect(&database_url).await.unwrap();
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name("admin"),
             name: "Admin".to_string(),
@@ -1223,6 +1225,7 @@ fn full_business_surfaces_lifecycle_end_to_end() {
         // "treasury_officer" - still needs its own admin grant.
         let officer_subject = unique_name("officer");
         let officer_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: officer_subject.clone(),
             name: "treasury_officer".to_string(),
@@ -2071,6 +2074,7 @@ fn matching_events_is_only_returned_to_an_admin_level_caller() {
         // identical rejection's matchingEvents is withheld.
         let write_subject = unique_name("write-only");
         let write_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: write_subject.clone(),
             name: "WriteOnly".to_string(),
@@ -2208,6 +2212,7 @@ fn inspect_snapshot_is_admin_gated_null_when_cold_and_a_real_error_when_unregist
         // before ever reaching the snapshot table.
         let write_subject = unique_name("write-only");
         let write_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: write_subject.clone(),
             name: "WriteOnly".to_string(),
@@ -2304,6 +2309,7 @@ fn inspect_snapshot_scopes_by_owner_tag_and_fails_closed_on_an_unproven_one() {
         async fn scoped_admin_jwt(pool: &Pool, bc: &BoundedContext, scope: Option<&str>) -> String {
             let subject = unique_name("scoped-admin");
             let role = Role {
+                identity_subject_key: None,
                 id: generate_token_id(),
                 external_subject: subject.clone(),
                 name: "ScopedAdmin".to_string(),
@@ -2416,6 +2422,7 @@ fn private_field_grant_lifecycle_end_to_end() {
         // colleague this test shares (and stops sharing) the note with.
         let colleague_subject = unique_name("colleague");
         let colleague_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: colleague_subject.clone(),
             name: "Colleague".to_string(),
@@ -3101,6 +3108,7 @@ fn matching_events_are_scoped_redacted_and_capped() {
             let scope = scope.map(str::to_string);
             async move {
                 let role = Role {
+                    identity_subject_key: None,
                     id: generate_token_id(),
                     external_subject: subject.clone(),
                     name: "Colleague".to_string(),
@@ -3212,6 +3220,7 @@ fn an_inspected_events_originating_command_is_rendered_for_the_caller() {
 
         let colleague_subject = unique_name("colleague");
         let colleague = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: colleague_subject.clone(),
             name: "Colleague".to_string(),
@@ -3363,6 +3372,7 @@ fn a_readers_grants_are_its_own_active_ones_with_their_records_resolved() {
             .id;
 
         let role = |name: &str| Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name(name),
             name: name.to_string(),
@@ -3454,6 +3464,7 @@ fn a_contexts_grants_are_read_for_that_context_alone() {
             .unwrap();
         for (i, context) in [&bc, &bc, &other, &bc].into_iter().enumerate() {
             let role = Role {
+                identity_subject_key: None,
                 id: generate_token_id(),
                 external_subject: unique_name("grantee"),
                 name: format!("grantee-{i}"),
@@ -3513,6 +3524,7 @@ fn a_contexts_grants_are_read_for_that_context_alone() {
 
         // The directory is a superadmin's.
         let superadmin = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name("superadmin"),
             name: "Superadmin".to_string(),
@@ -3764,6 +3776,7 @@ fn dry_run_command_requires_admin_level_and_the_command_types_checks() {
 
         let write_subject = unique_name("write-only");
         let write_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: write_subject.clone(),
             name: "WriteOnly".to_string(),
@@ -4093,6 +4106,7 @@ fn proposals_stay_decidable_after_their_policy_is_removed() {
 /// builds the two-Roles-one-human case.
 async fn second_admin_with_subject(pool: &Pool, bc_name: &str, subject: String) -> String {
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: subject.clone(),
         name: "Approver".to_string(),
@@ -4278,6 +4292,7 @@ async fn scoped_admin_jwt(pool: &Pool, bc_name: &str, scope: &str) -> String {
         .unwrap();
     let subject = unique_name(&format!("{scope}-approver"));
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: subject.clone(),
         name: "Approver".to_string(),

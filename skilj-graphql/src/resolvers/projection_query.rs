@@ -239,8 +239,11 @@ async fn projection_instance(
         .subject_key(bounded_context_name, name);
     let data_keys = match subject_key {
         Some(subject_key)
-            if skilj_core::event_store::sensitive_field_is_granted(access_mapping, key)
-                && !skilj_core::secrets::is_reserved_subject_key(subject_key) =>
+            if skilj_core::event_store::sensitive_field_is_granted(
+                access_mapping,
+                subject_key,
+                key,
+            ) && !skilj_core::secrets::is_reserved_subject_key(subject_key) =>
         {
             skilj_core::db::projection_subject_data_key(
                 &state.pool,

@@ -119,6 +119,7 @@ fn event(et: &EventType, sequence: i64, company: Option<&str>) -> Event {
 fn access_mapping(level: AccessLevel, scope: Option<&str>) -> RoleAccessMapping {
     RoleAccessMapping {
         role: Role {
+            identity_subject_key: None,
             id: "role-1".into(),
             external_subject: "someone@example.com".into(),
             name: "Someone".into(),

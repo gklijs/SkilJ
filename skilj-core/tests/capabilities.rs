@@ -19,6 +19,7 @@ fn timestamp() -> jiff::Timestamp {
 
 fn role(id: &str, superadmin: bool) -> Role {
     Role {
+        identity_subject_key: None,
         id: id.into(),
         external_subject: format!("{id}@x"),
         name: id.into(),

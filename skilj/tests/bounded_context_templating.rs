@@ -211,6 +211,7 @@ async fn graphql_request(
 async fn insert_role(pool: &Pool, superadmin: bool, name: &str) -> (Role, String) {
     let external_subject = unique_name("subject");
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: external_subject.clone(),
         name: name.to_string(),

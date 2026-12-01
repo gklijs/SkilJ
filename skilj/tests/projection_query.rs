@@ -483,6 +483,7 @@ fn projection_query_end_to_end() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -653,6 +654,7 @@ fn projection_query_end_to_end() {
         // require_admin_mapping).
         let reader_subject = unique_name("reader");
         let reader_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: reader_subject.clone(),
             name: "Reader".to_string(),
@@ -701,6 +703,7 @@ fn projection_query_end_to_end() {
         // (docs/architecture.md §138).
         let stranger_subject = unique_name("stranger");
         let stranger_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: stranger_subject.clone(),
             name: "Stranger".to_string(),
@@ -781,6 +784,7 @@ fn projection_schema_end_to_end() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -875,6 +879,7 @@ fn projection_schema_end_to_end() {
         // ProjectionQuery faces ReadAccess, not AdminAccess.
         let reader_subject = unique_name("reader");
         let reader_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: reader_subject.clone(),
             name: "Reader".to_string(),
@@ -922,6 +927,7 @@ fn projection_schema_end_to_end() {
         // No grant at all - still rejected.
         let stranger_subject = unique_name("stranger");
         let stranger_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: stranger_subject.clone(),
             name: "Stranger".to_string(),
@@ -983,6 +989,7 @@ fn capability_gated_projection_gates_both_projection_and_projection_schema_end_t
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -1074,6 +1081,7 @@ fn capability_gated_projection_gates_both_projection_and_projection_schema_end_t
         // succeed.
         let support_subject = unique_name("support");
         let support_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: support_subject.clone(),
             name: "support".to_string(),
@@ -1137,6 +1145,7 @@ fn capability_gated_projection_gates_both_projection_and_projection_schema_end_t
         // regress.
         let reader_subject = unique_name("reader");
         let reader_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: reader_subject.clone(),
             name: "Reader".to_string(),
@@ -1248,6 +1257,7 @@ fn keyed_projection_end_to_end() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -1458,6 +1468,7 @@ fn keyed_projection_decrypt_on_read_end_to_end() {
 
         let admin_subject = unique_name("admin");
         let admin_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -1501,6 +1512,7 @@ fn keyed_projection_decrypt_on_read_end_to_end() {
         // can_read_sensitive = true - grant (a).
         let sensitive_subject = unique_name("sensitive-reader");
         let sensitive_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: sensitive_subject.clone(),
             name: "SensitiveReader".to_string(),
@@ -1533,6 +1545,7 @@ fn keyed_projection_decrypt_on_read_end_to_end() {
         // external_subject matching the customer id used below - grant
         // (b), with no can_read_sensitive at all.
         let self_role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: "cust-1".to_string(),
             name: "Self".to_string(),
@@ -1790,6 +1803,7 @@ fn keyed_projection_decrypt_on_read_end_to_end() {
         );
         // `queryEvents` is Admin-level.
         let auditor = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name("auditor"),
             name: "Auditor".to_string(),
@@ -1938,6 +1952,7 @@ fn colliding_projection_type_names_serve_one_and_refuse_the_other() {
         let pool = skilj_core::db::connect(&database_url).await.unwrap();
         let admin_subject = unique_name("admin");
         let role = Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: admin_subject.clone(),
             name: "Admin".to_string(),
@@ -2076,6 +2091,7 @@ fn each_caller_sees_only_its_own_bounded_contexts_in_the_schema() {
         let pool = skilj_core::db::connect(&database_url).await.unwrap();
 
         let role = |prefix: &str, superadmin: bool| Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name(prefix),
             name: prefix.to_string(),
@@ -2234,6 +2250,7 @@ fn capability_mutations_and_reads_end_to_end() {
         let pool = skilj_core::db::connect(&database_url).await.unwrap();
 
         let new_role = |prefix: &str, name: &str, superadmin: bool| Role {
+            identity_subject_key: None,
             id: generate_token_id(),
             external_subject: unique_name(prefix),
             name: name.to_string(),

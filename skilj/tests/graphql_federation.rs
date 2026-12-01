@@ -265,6 +265,7 @@ async fn deployment() -> Option<&'static Deployment> {
 
 async fn insert_role(pool: &Pool, subject: &str) -> Role {
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: subject.to_string(),
         name: subject.to_string(),

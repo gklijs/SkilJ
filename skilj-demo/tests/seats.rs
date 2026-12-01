@@ -165,6 +165,7 @@ async fn seats() -> Option<Seats> {
         .await
         .unwrap();
     let role = Role {
+        identity_subject_key: None,
         id: generate_token_id(),
         external_subject: format!("subject_{}", generate_token_id()),
         name: "Reconciliation Role".to_string(),

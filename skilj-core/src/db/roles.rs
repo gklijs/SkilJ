@@ -15,11 +15,13 @@ pub(super) struct RoleRow {
     pub(super) created_at: Timestamp,
     #[sqlx(try_from = "NullableTimestamp")]
     pub(super) revoked_at: Option<Timestamp>,
+    pub(super) identity_subject_key: Option<String>,
 }
 
 impl RoleRow {
     pub(super) fn into_domain(self) -> Role {
         Role {
+            identity_subject_key: self.identity_subject_key,
             id: self.id,
             external_subject: self.external_subject,
             name: self.name,
@@ -32,12 +34,12 @@ impl RoleRow {
 }
 
 pub(super) const ROLE_COLUMNS: &str =
-    "id, external_subject, name, superadmin, status, created_at, revoked_at";
+    "id, external_subject, name, superadmin, status, created_at, revoked_at, identity_subject_key";
 
 #[tracing::instrument(skip_all)]
 pub async fn insert_role(pool: &Pool, role: &Role) -> crate::error::Result<()> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)"
+        "INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"
     )))
     .bind(&role.id)
     .bind(&role.external_subject)
@@ -46,6 +48,7 @@ pub async fn insert_role(pool: &Pool, role: &Role) -> crate::error::Result<()> {
     .bind(role_status_to_str(role.status))
     .bind(role.created_at.to_sqlx())
     .bind(role.revoked_at.map(|t| t.to_sqlx()))
+    .bind(&role.identity_subject_key)
     .execute(pool)
     .await?;
     Ok(())
@@ -76,7 +79,7 @@ pub async fn insert_superadmin_if_none_active(
         return Ok(false);
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7)"
+        "INSERT INTO roles ({ROLE_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"
     )))
     .bind(&role.id)
     .bind(&role.external_subject)
@@ -85,6 +88,7 @@ pub async fn insert_superadmin_if_none_active(
     .bind(role_status_to_str(role.status))
     .bind(role.created_at.to_sqlx())
     .bind(role.revoked_at.map(|t| t.to_sqlx()))
+    .bind(&role.identity_subject_key)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -152,7 +156,7 @@ pub async fn update_role<'e>(
 ) -> crate::error::Result<()> {
     sqlx::query(
         "UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \
-         created_at = $5, revoked_at = $6 WHERE id = $7",
+         created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7",
     )
     .bind(&role.external_subject)
     .bind(&role.name)
@@ -161,6 +165,7 @@ pub async fn update_role<'e>(
     .bind(role.created_at.to_sqlx())
     .bind(role.revoked_at.map(|t| t.to_sqlx()))
     .bind(&role.id)
+    .bind(&role.identity_subject_key)
     .execute(executor)
     .await?;
     Ok(())

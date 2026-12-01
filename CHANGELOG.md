@@ -12,6 +12,20 @@ README.md, "Status and stability").
 
 ### Upgrading from 0.4
 
+- Roles have an optional `identity_subject_key`: the kind of data subject
+  (a sensitive field's subject key) the role's identity is. With it set, a
+  role without `can_read_sensitive` reads a sensitive field only when the
+  field's subject value is its `external_subject` *and* its subject key is
+  this one; before, the value alone decided, so an identity equal to some
+  other kind of subject's value read that subject's fields too (audit
+  2026-11-30). Existing roles keep the value-only match until it is set:
+  give each with `setRoleIdentitySubjectKey(roleId, identitySubjectKey)`,
+  and new ones with `createRole`'s `identitySubjectKey` or
+  `IdpConfig::with_identity_subject_key`, the default for roles created
+  without one. Migration `0012` adds the nullable column. In Rust,
+  `Role` has the new field, `access_control::create_role` takes it, and
+  `event_store::sensitive_field_is_granted` takes the field's subject key.
+
 - skilj moved from chrono to jiff, because chrono is unmaintained
   (RUSTSEC-2026-0543), which fails `cargo deny check` for every crate that
   depends on it directly (docs/architecture.md §254). Every timestamp in

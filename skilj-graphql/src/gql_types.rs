@@ -240,6 +240,7 @@ pub fn role_object(n: &Naming) -> Object {
         scalar "status": TypeRef::named_nn(n.ty("RoleStatus")) => |r| Value::from(role_status_name(r.status)),
         scalar "createdAt": TypeRef::named_nn(TypeRef::STRING) => |r| Value::from(rfc3339(r.created_at)),
         scalar "revokedAt": TypeRef::named(TypeRef::STRING) => |r| optional_timestamp(r.revoked_at),
+        scalar "identitySubjectKey": TypeRef::named(TypeRef::STRING) => |r| r.identity_subject_key.clone().map(Value::from).unwrap_or(Value::Null),
     })
 }
 

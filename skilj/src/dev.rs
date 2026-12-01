@@ -126,6 +126,7 @@ pub async fn seed_admin(
 
     let id = try_generate_token_id()?;
     let role = Role {
+        identity_subject_key: None,
         external_subject: format!("dev-admin-{id}"),
         id,
         name: name.to_string(),

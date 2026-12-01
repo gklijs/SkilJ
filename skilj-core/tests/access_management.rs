@@ -36,6 +36,7 @@ fn timestamp(secs: i64) -> jiff::Timestamp {
 
 fn superadmin(status: RoleStatus) -> Role {
     Role {
+        identity_subject_key: None,
         id: "role-1".into(),
         external_subject: "admin@example.com".into(),
         name: "Admin".into(),
@@ -57,6 +58,7 @@ fn non_superadmin() -> Role {
 
 fn target_role(status: RoleStatus) -> Role {
     Role {
+        identity_subject_key: None,
         id: "role-3".into(),
         external_subject: "user@example.com".into(),
         name: "User".into(),
@@ -195,6 +197,7 @@ fn create_role_succeeds_with_the_given_fields() {
         "New Role".into(),
         false,
         "new@example.com".into(),
+        Some("customer".into()),
         &[],
         "role-9".into(),
         timestamp(20),
@@ -209,6 +212,7 @@ fn create_role_succeeds_with_the_given_fields() {
     assert_eq!(role.status, RoleStatus::Active);
     assert_eq!(role.created_at, timestamp(20));
     assert_eq!(role.revoked_at, None);
+    assert_eq!(role.identity_subject_key.as_deref(), Some("customer"));
 }
 
 /// rule-failure.CreateRole.1 - `requires: caller.status = active`.
@@ -219,6 +223,7 @@ fn create_role_rejects_an_inactive_caller() {
         "N".into(),
         false,
         "n@example.com".into(),
+        None,
         &[],
         "id".into(),
         timestamp(0),
@@ -235,6 +240,7 @@ fn create_role_rejects_a_non_superadmin_caller() {
         "N".into(),
         false,
         "n@example.com".into(),
+        None,
         &[],
         "id".into(),
         timestamp(0),
@@ -253,6 +259,7 @@ fn create_role_rejects_an_already_claimed_external_subject() {
         "N".into(),
         false,
         "user@example.com".into(),
+        None,
         std::slice::from_ref(&existing),
         "id".into(),
         timestamp(0),
@@ -275,6 +282,7 @@ fn create_role_allows_reclaiming_a_revoked_roles_external_subject() {
         "N".into(),
         false,
         "user@example.com".into(),
+        None,
         std::slice::from_ref(&existing),
         "id".into(),
         timestamp(0),
