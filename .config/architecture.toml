@@ -104,11 +104,14 @@ entry = [
   { path = "skilj-graphql/src/lib.rs", lines = 342 },
   { path = "skilj-graphql/src/resolvers/mod.rs", lines = 308 },
   { path = "skilj-codegen/src/main.rs", lines = 324 },
+  # An entry file since `sequence_pool` was split from it; below the size it
+  # had before that split.
+  { path = "skilj-core/src/db/commands.rs", lines = 2679 },
 ]
 file = [
   { path = "skilj/src/lib.rs", lines = 4586 },
   { path = "skilj-core/src/event_store/mod.rs", lines = 3411 },
-  { path = "skilj-core/src/db/commands.rs", lines = 2719 },
+  { path = "skilj-core/src/db/commands.rs", lines = 2679 },
   { path = "skilj-core/src/db/events.rs", lines = 2195 },
   { path = "skilj-core/src/db/schema.rs", lines = 2018 },
 ]

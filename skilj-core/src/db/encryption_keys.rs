@@ -447,6 +447,19 @@ pub(super) fn version_column(version: u32) -> crate::error::Result<i32> {
     })
 }
 
+/// How `row`'s data key is stored, for [`KeyService::unwrap`].
+pub(super) fn stored_wrap(row: &EncryptionKeyRow) -> encryption::StoredWrap<'_> {
+    encryption::StoredWrap {
+        provider: row.key_provider.as_deref(),
+        version: row.master_key_version.and_then(|v| u32::try_from(v).ok()),
+        ciphertext: row
+            .wrapped_key
+            .as_deref()
+            .expect("an active encryption_keys row always still has its wrapped key"),
+        nonce: row.wrap_nonce.as_deref(),
+    }
+}
+
 /// The data key an active row holds, through the key service
 /// (docs/architecture.md §230): the key that wrapped it, or the legacy
 /// master key for a row from before providers. A key this process hasn't
@@ -464,16 +477,7 @@ pub(super) async fn unwrap_row(
     row: &EncryptionKeyRow,
     holding_write_lock: bool,
 ) -> crate::error::Result<DataKey> {
-    let wrapped = row
-        .wrapped_key
-        .as_deref()
-        .expect("an active encryption_keys row always still has its wrapped key");
-    let stored = encryption::StoredWrap {
-        provider: row.key_provider.as_deref(),
-        version: row.master_key_version.and_then(|v| u32::try_from(v).ok()),
-        ciphertext: wrapped,
-        nonce: row.wrap_nonce.as_deref(),
-    };
+    let stored = stored_wrap(row);
     let unwrap = |stored| async move {
         if holding_write_lock {
             key_service.unwrap_holding_write_lock(stored).await
@@ -519,7 +523,7 @@ pub(super) async fn unwrap_row(
              WHERE id = $1 AND wrapped_key = $2"
         )))
         .bind(row.id)
-        .bind(wrapped)
+        .bind(stored.ciphertext)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

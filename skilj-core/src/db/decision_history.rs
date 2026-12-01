@@ -90,43 +90,28 @@ pub(super) async fn decision_history<'a>(
         std::collections::HashMap::with_capacity(rows.len());
     if !rows.is_empty() {
         let service = key_service.ok_or(encryption::Error::MasterKeyNotConfigured)?;
-        let together: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, row))| row.unreadable_since.is_none())
-            .map(|(index, _)| index)
-            .collect();
-        let answers = futures_util::future::join_all(together.iter().map(|&index| {
-            let stored = stored_wrap(&rows[index].1);
-            async move {
-                if locked {
-                    service.unwrap_holding_write_lock(stored).await
-                } else {
-                    service.unwrap(stored).await
-                }
+        // One answer per row, in history order; `None` for a marked row.
+        let answers = futures_util::future::join_all(rows.iter().map(|(_, row)| async move {
+            if row.unreadable_since.is_some() {
+                return None;
             }
+            let stored = stored_wrap(row);
+            Some(if locked {
+                service.unwrap_holding_write_lock(stored).await
+            } else {
+                service.unwrap(stored).await
+            })
         }))
         .await;
-        let mut one_by_one: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, row))| row.unreadable_since.is_some())
-            .map(|(index, _)| index)
-            .collect();
-        for (index, answer) in together.into_iter().zip(answers) {
-            match answer {
-                Ok(data_key) => {
-                    resolved.insert(rows[index].0.clone(), data_key);
+        for ((subject, row), answer) in rows.iter().zip(answers) {
+            let data_key = match answer {
+                Some(Ok(data_key)) => data_key,
+                None | Some(Err(encryption::Error::ProviderChanged { .. })) => {
+                    unwrap_row(db, &subject.0, service, row, locked).await?
                 }
-                Err(encryption::Error::ProviderChanged { .. }) => one_by_one.push(index),
-                Err(error) => return Err(error.into()),
-            }
-        }
-        one_by_one.sort_unstable();
-        for index in one_by_one {
-            let (subject, row) = &rows[index];
-            let key = unwrap_row(db, &subject.0, service, row, locked).await?;
-            resolved.insert(subject.clone(), key);
+                Some(Err(error)) => return Err(error.into()),
+            };
+            resolved.insert(subject.clone(), data_key);
         }
     }
 
@@ -164,19 +149,6 @@ pub(super) async fn decision_history<'a>(
         event.payload = serde_json::to_string(&payload).expect("JSON value serializes");
     }
     Ok(Cow::Owned(decrypted))
-}
-
-/// How `row`'s data key is stored, for [`KeyService::unwrap`].
-fn stored_wrap(row: &EncryptionKeyRow) -> encryption::StoredWrap<'_> {
-    encryption::StoredWrap {
-        provider: row.key_provider.as_deref(),
-        version: row.master_key_version.and_then(|v| u32::try_from(v).ok()),
-        ciphertext: row
-            .wrapped_key
-            .as_deref()
-            .expect("an active encryption_keys row always still has its wrapped key"),
-        nonce: row.wrap_nonce.as_deref(),
-    }
 }
 
 #[cfg(test)]
