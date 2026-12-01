@@ -526,6 +526,10 @@ pub(super) struct DueDeadlineRow {
     pub(super) recurrence_valid_until: Option<Timestamp>,
     pub(super) recurrence_parent_id: Option<String>,
     pub(super) recurrence_sequence: Option<i64>,
+    /// When the deadline (and so its plaintext target payload) was stored:
+    /// a subject forgotten since makes that payload unsubmittable.
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub(super) created_at: Timestamp,
 }
 
 /// issue #95 - one due row's own recurrence state, reconstituted
@@ -578,7 +582,7 @@ pub fn due_deadlines_sql(schema: &str) -> String {
          target_bounded_context, \
          target_command_type, payload, attempt_count, first_failed_at, recurrence_schedule, \
          recurrence_policy, recurrence_start_at, recurrence_end_at, recurrence_valid_until, \
-         recurrence_parent_id, recurrence_sequence \
+         recurrence_parent_id, recurrence_sequence, created_at \
          FROM {schema}.deadlines \
          WHERE (status = 'pending' OR (status = 'firing' AND firing_at <= $1)) AND fire_at <= $2 \
          AND (next_attempt_at IS NULL OR next_attempt_at <= $2) \
@@ -767,6 +771,14 @@ pub async fn fire_due_deadlines(
             // instance's own fire/reclaim attempt on the same row -
             // either way, correct to skip: this instance must not submit
             // the target command.
+            continue;
+        }
+        // Audit 2026-11-30: `forgetSubject` leaves a `firing` row alone, and
+        // a row claimed after its sweep but stored before the key was
+        // destroyed still holds the forgotten values. Submitting it would
+        // provision a fresh key and write them back.
+        if resolve_if_subject_forgotten(pool, &schema, &row, Some(&target_command_type), now).await
+        {
             continue;
         }
         // Prefixed with `RESERVED_DEADLINE_IDEMPOTENCY_KEY_PREFIX` - see
@@ -977,6 +989,9 @@ pub(super) async fn defer_deadline_to_another_instance(
     error: &crate::error::Error,
     now: Timestamp,
 ) -> crate::error::Result<()> {
+    if resolve_if_subject_forgotten(pool, schema, row, None, now).await {
+        return Ok(());
+    }
     let next_attempt_at = now
         + jiff::SignedDuration::try_from(ANOTHER_INSTANCE_RETRY_DELAY)
             .expect("a ten-second delay fits a jiff::SignedDuration");
@@ -1005,6 +1020,11 @@ pub(super) async fn record_deadline_failure(
     retry_policy: &skilj_retry::RetryPolicy,
     now: Timestamp,
 ) -> crate::error::Result<()> {
+    // A subject forgotten while this attempt was in flight: neither
+    // pending again nor parked, both of which would keep the plaintext.
+    if resolve_if_subject_forgotten(pool, schema, row, None, now).await {
+        return Ok(());
+    }
     let attempt_count = row.attempt_count + 1;
     let first_failed_at = row.first_failed_at.unwrap_or(now);
     let elapsed =
@@ -1069,6 +1089,79 @@ pub(super) async fn record_deadline_failure(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Resolves a claimed (`firing`) deadline as `forgotten`, clearing its
+/// payload, when a subject its target payload names had its key destroyed
+/// since the deadline was stored (see [`subject_forgotten_since`]).
+/// `true` when it did. A failing check is logged and answers `false`, so
+/// the deadline is handled as before rather than stuck.
+pub(super) async fn resolve_if_subject_forgotten(
+    pool: &Pool,
+    schema: &str,
+    row: &DueDeadlineRow,
+    target_command_type: Option<&CommandType>,
+    now: Timestamp,
+) -> bool {
+    let checked: crate::error::Result<bool> = async {
+        let fetched;
+        let command_type = match target_command_type {
+            Some(command_type) => command_type,
+            None => {
+                match get_command_type(pool, &row.target_bounded_context, &row.target_command_type)
+                    .await?
+                {
+                    Some(command_type) => {
+                        fetched = command_type;
+                        &fetched
+                    }
+                    None => return Ok(false),
+                }
+            }
+        };
+        if command_type.sensitive_fields.is_empty() {
+            return Ok(false);
+        }
+        subject_forgotten_since(pool, command_type, &row.payload, row.created_at).await
+    }
+    .await;
+    match checked {
+        Ok(false) => false,
+        Ok(true) => {
+            tracing::info!(
+                deadline_id = %row.id,
+                "deadline: a subject its payload names was forgotten - resolving it as forgotten"
+            );
+            match sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {schema}.deadlines \
+                 SET status = 'forgotten', payload = '{{}}', resolved_at = $1, firing_at = NULL \
+                 WHERE id = $2 AND status = 'firing'"
+            )))
+            .bind(now.to_sqlx())
+            .bind(&row.id)
+            .execute(pool)
+            .await
+            {
+                Ok(_) => true,
+                Err(error) => {
+                    tracing::warn!(
+                        deadline_id = %row.id,
+                        error = %error,
+                        "deadline: could not resolve a forgotten subject's deadline"
+                    );
+                    false
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                deadline_id = %row.id,
+                error = %error,
+                "deadline: could not check whether a subject its payload names was forgotten"
+            );
+            false
+        }
+    }
 }
 
 pub(super) async fn mark_deadline_fired(

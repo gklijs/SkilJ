@@ -408,7 +408,7 @@ async fn validation_prototype(f: &Fixture, conn: &mut sqlx::PgConnection) {
     let row: EncryptionKeyRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ENCRYPTION_KEY_COLUMNS} FROM {}.encryption_keys WHERE subject_key = 'user' AND subject_value = 'alice' AND status = 'active' FOR NO KEY UPDATE", schema_ident(&f.bc.name)
     ))).fetch_one(&mut *conn).await.unwrap();
-    unwrap_row(&mut Db::Conn(conn), &f.bc.name, &f.service, &row)
+    unwrap_row(&mut Db::Conn(conn), &f.bc.name, &f.service, &row, true)
         .await
         .unwrap();
 }

@@ -622,3 +622,46 @@ async fn a_batch_asks_each_key_once_and_answers_in_order_without_filling_the_cac
     let results = plain.unwrap_batch(&batch[1..2]).await;
     assert!(matches!(results[0], Err(Error::LegacyMasterKeyRequired)));
 }
+
+/// Audit 2026-11-30: readers holding every shared slot don't keep a write
+/// lock holder's provider request from starting.
+#[tokio::test]
+async fn a_write_lock_holder_unwraps_while_readers_hold_every_shared_slot() {
+    let provider = Provider::new(true);
+    let service = KeyService::new(provider.clone());
+    let mut wraps = Vec::new();
+    for _ in 0..MAX_UNWRAPS_IN_FLIGHT {
+        wraps.push(provider.wrap(&[9; 32]).await.unwrap());
+    }
+    let mut readers: Vec<_> = wraps
+        .iter()
+        .map(|wrapped| {
+            Box::pin(tokio::task::unconstrained(
+                service.unwrap(stored(provider.name(), wrapped)),
+            ))
+        })
+        .collect();
+    for reader in &mut readers {
+        assert!(poll!(reader).is_pending());
+    }
+    assert_eq!(service.inner.unwrap_slots.available_permits(), 0);
+
+    let writer_wrap = provider.wrap(&[3; 32]).await.unwrap();
+    let mut writer = Box::pin(tokio::task::unconstrained(
+        service.unwrap_holding_write_lock(stored(provider.name(), &writer_wrap)),
+    ));
+    assert!(poll!(&mut writer).is_pending());
+    // Its provider request started on a reserved slot; a shared one would
+    // still be waiting for admission.
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        MAX_UNWRAPS_IN_FLIGHT + 1
+    );
+    assert_eq!(
+        service.inner.write_lock_unwrap_slots.available_permits(),
+        MAX_WRITE_LOCK_UNWRAPS_IN_FLIGHT - 1
+    );
+    provider.gate.add_permits(MAX_UNWRAPS_IN_FLIGHT + 1);
+    assert_eq!(writer.await.unwrap().0, [3; 32]);
+    assert!(join_all(readers).await.into_iter().all(|r| r.is_ok()));
+}

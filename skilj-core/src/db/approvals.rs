@@ -1062,26 +1062,7 @@ pub(super) async fn proposal_subject_forgotten(
     command_type: &CommandType,
     proposal: &CommandProposal,
 ) -> crate::error::Result<bool> {
-    let schema = schema_ident(&proposal.bounded_context.name);
-    for (subject_key, subject_value) in crate::event_store::try_sensitive_field_subjects(
-        &command_type.sensitive_fields,
-        &proposal.payload,
-    )? {
-        let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \
-             WHERE subject_key = $1 AND subject_value = $2 \
-               AND status = 'destroyed' AND destroyed_at >= $3)"
-        )))
-        .bind(&subject_key)
-        .bind(&subject_value)
-        .bind(proposal.created_at.to_sqlx())
-        .fetch_one(pool)
-        .await?;
-        if destroyed {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    subject_forgotten_since(pool, command_type, &proposal.payload, proposal.created_at).await
 }
 
 /// `forgetSubject`'s proposal half (docs/architecture.md §221): every

@@ -43,6 +43,10 @@ struct Entry {
 type Digest = [u8; 32];
 type Flight = Shared<super::provider::BoxFuture<'static, Result<DataKey, Error>>>;
 const MAX_UNWRAPS_IN_FLIGHT: usize = 64;
+/// Provider unwraps reserved for callers holding a bounded context's write
+/// lock (audit 2026-11-30): every writer of that context waits for them, so
+/// readers filling the shared slots must not queue them behind themselves.
+const MAX_WRITE_LOCK_UNWRAPS_IN_FLIGHT: usize = 16;
 
 struct Cache {
     entries: HashMap<Digest, Entry>,
@@ -114,6 +118,7 @@ struct Inner {
     legacy: Option<EncryptionMasterKey>,
     cache: Mutex<Cache>,
     unwrap_slots: Arc<Semaphore>,
+    write_lock_unwrap_slots: Arc<Semaphore>,
 }
 
 /// The configured [`KeyProvider`] with what skilj keeps around it (see the
@@ -171,6 +176,7 @@ impl KeyService {
                     capacity,
                 }),
                 unwrap_slots: Arc::new(Semaphore::new(MAX_UNWRAPS_IN_FLIGHT)),
+                write_lock_unwrap_slots: Arc::new(Semaphore::new(MAX_WRITE_LOCK_UNWRAPS_IN_FLIGHT)),
             }),
         }
     }
@@ -284,6 +290,29 @@ impl KeyService {
     /// this one), or, for a legacy row, from the legacy master key
     /// (`encryption_legacy_master_key_required` without one).
     pub async fn unwrap(&self, stored: StoredWrap<'_>) -> Result<DataKey, Error> {
+        self.unwrap_admitted(stored, &self.inner.unwrap_slots).await
+    }
+
+    /// [`unwrap`](Self::unwrap) for a caller holding a bounded context's
+    /// write lock, which every other writer of that context is waiting
+    /// on: a provider request it has to make takes one of a small set of
+    /// slots of its own (16), never one of the 64 shared with readers, so
+    /// a burst of sensitive reads can't hold the context's writes up
+    /// (audit 2026-11-30). A request already in flight for the same data
+    /// key is joined either way.
+    pub async fn unwrap_holding_write_lock(
+        &self,
+        stored: StoredWrap<'_>,
+    ) -> Result<DataKey, Error> {
+        self.unwrap_admitted(stored, &self.inner.write_lock_unwrap_slots)
+            .await
+    }
+
+    async fn unwrap_admitted(
+        &self,
+        stored: StoredWrap<'_>,
+        slots: &Arc<Semaphore>,
+    ) -> Result<DataKey, Error> {
         match (stored.provider, stored.version) {
             (Some(provider), Some(version)) => {
                 let Some(key) = self.provider_named(provider) else {
@@ -309,13 +338,12 @@ impl KeyService {
                 if let Some(flight) = existing {
                     return flight.as_ref().clone().await;
                 }
-                let permit = Arc::clone(&self.inner.unwrap_slots)
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| Error::ProviderUnavailable {
+                let permit = Arc::clone(slots).acquire_owned().await.map_err(|_| {
+                    Error::ProviderUnavailable {
                         provider: provider.to_string(),
                         message: "unwrap admission closed".into(),
-                    })?;
+                    }
+                })?;
                 let flight = {
                     let mut cache = self.inner.cache.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(data_key) = cache.get(&cache_key) {
