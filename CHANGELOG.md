@@ -239,6 +239,27 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- A command batch whose shared transaction was aborted by a failing read in
+  one command's decision now fails as a whole. Before, when no later
+  statement surfaced the abort, Postgres turned the `COMMIT` into a
+  rollback without an error and commands accepted earlier in the batch were
+  answered `Accepted` and published to subscribers and the event cache,
+  although nothing was written (audit 2026-11-30).
+- A deadline stored before one of its subjects was forgotten is resolved
+  `forgotten` (its payload cleared) when it comes up to fire, retry or park,
+  including one that was mid-firing when `forgetSubject` ran; it no longer
+  submits the forgotten values under a fresh key or parks them in the clear.
+  `retryParkedDelivery` discards a route or deadline delivery parked before
+  its subject was forgotten instead of redriving it (audit 2026-11-30).
+- A connection lost during a command's `COMMIT` is reported with the new
+  code `commit_outcome_unknown` instead of `database_error`, for the
+  submitter and every command batched with it: the command may have been
+  applied, and resending it with its idempotency key says which (audit
+  2026-11-30).
+- Data-key unwraps made while holding a bounded context's write lock use 16
+  provider slots of their own instead of queueing behind the 64 shared with
+  readers, and a decision's history unwraps its subjects' keys concurrently
+  rather than one round trip after another (audit 2026-11-30).
 - A bounded context created under the name of a deleted one no longer
   inherits the deleted context's encryption key (#221). The assignment used
   to be forgotten by the next master-key check; it is now removed in the

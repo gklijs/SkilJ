@@ -211,7 +211,9 @@ pub async fn submit_command(
     )
     .await?;
 
-    tx.commit().await?;
+    tx.commit()
+        .await
+        .map_err(crate::error::Error::from_commit)?;
     broadcast_appended_events(pool, broadcaster, event_cache, &outcome).await;
 
     Ok(outcome)
@@ -923,7 +925,13 @@ pub(super) enum DecideOutcome {
 /// can safely see or do. A decider error is a Rust `Err` and stays
 /// per-command; a failing read means the connection itself is in
 /// trouble, which fails the batch - see `commit_command_batch`'s own
-/// comment.
+/// comment. Both batch loops enforce that with
+/// [`ensure_leader_tx_usable`] after every `Err` from here: a failed
+/// statement aborts the shared transaction, and Postgres answers a later
+/// `COMMIT` of an aborted transaction with `ROLLBACK` and no error, which
+/// sqlx reports as a successful commit. Without that check, commands
+/// accepted earlier in the batch were answered `Accepted` and published
+/// to the event cache although nothing was written (audit 2026-11-30).
 ///
 /// `event_types_by_name` arrives already warmed up (see
 /// `warm_up_event_types_and_encryption_keys`) and is grown in place for
@@ -2150,7 +2158,9 @@ pub async fn commit_command_batch(
     };
 
     let commit_started = std::time::Instant::now();
-    tx.commit().await?;
+    tx.commit()
+        .await
+        .map_err(crate::error::Error::from_commit)?;
     let commit_elapsed = commit_started.elapsed();
 
     tracing::debug!(
@@ -2182,6 +2192,33 @@ pub(super) struct BatchPhaseTiming {
 /// The savepoint the set path writes under, so a failed write rolls back
 /// to before it and the batch is replayed one command at a time.
 pub(super) const AS_SET_SAVEPOINT: &str = "skilj_batch_as_set";
+
+/// Fails the batch when a command's `Err` left the leader's transaction
+/// aborted (`decide_command_in_tx`'s reads run on it directly, outside any
+/// savepoint). An aborted transaction refuses every statement, so a
+/// trivial one tells the two apart; it only runs on an error path, never
+/// for a batch where every command decides cleanly.
+///
+/// Returning `Err` here matters because Postgres turns a `COMMIT` of an
+/// aborted transaction into a `ROLLBACK` without an error, and sqlx's
+/// `commit()` does not look at the reply: the batch would be reported
+/// committed with nothing written.
+pub(super) async fn ensure_leader_tx_usable(
+    tx: &mut sqlx::PgConnection,
+    cause: &crate::error::Error,
+) -> crate::error::Result<()> {
+    match sqlx::raw_sql("SELECT 1").execute(&mut *tx).await {
+        Ok(_) => Ok(()),
+        Err(probe) => {
+            tracing::warn!(
+                error = %cause,
+                probe_error = %probe,
+                "command batch: a command's failure aborted the shared transaction - failing the batch"
+            );
+            Err(crate::error::Error::batch_failed(cause))
+        }
+    }
+}
 
 /// Whether the set path has opened [`AS_SET_SAVEPOINT`] yet. It is opened
 /// with the first write, in the same round trip, and never released:
@@ -2336,6 +2373,7 @@ pub(super) async fn write_command_batch_as_set(
             }
             Ok(DecideOutcome::Accepted(decided)) => decided,
             Err(e) => {
+                ensure_leader_tx_usable(tx, &e).await?;
                 results.push(Some(Err(e)));
                 continue;
             }
@@ -3099,6 +3137,7 @@ pub(super) async fn commit_command_batch_per_command(
             }
             Ok(DecideOutcome::Accepted(decided)) => decided,
             Err(e) => {
+                ensure_leader_tx_usable(tx, &e).await?;
                 results.push(Err(e));
                 continue;
             }
@@ -3779,3 +3818,6 @@ pub(super) async fn decide_and_submit_command_once(
     )
     .await
 }
+
+#[cfg(test)]
+mod tests;

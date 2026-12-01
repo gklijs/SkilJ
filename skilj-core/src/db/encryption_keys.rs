@@ -4,6 +4,42 @@ use super::*;
 
 // --- EncryptionKey ---
 
+/// Whether a subject `payload`'s sensitive fields name (by
+/// `command_type`'s declarations) had a key destroyed at or after `since`.
+/// A plaintext copy of that payload made before then - a pending proposal,
+/// a deadline's stored target payload, a parked delivery - holds data the
+/// erasure meant to remove: submitting it would provision a fresh key and
+/// write the forgotten values back (docs/architecture.md §221, audit
+/// 2026-11-30). A subject has at most one active key, so any destruction
+/// since `since` means the key the copy belonged to is gone, even if a
+/// later submission has provisioned a new one.
+pub async fn subject_forgotten_since(
+    pool: &Pool,
+    command_type: &CommandType,
+    payload: &str,
+    since: Timestamp,
+) -> crate::error::Result<bool> {
+    let schema = schema_ident(&command_type.bounded_context.name);
+    for (subject_key, subject_value) in
+        crate::event_store::try_sensitive_field_subjects(&command_type.sensitive_fields, payload)?
+    {
+        let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \
+             WHERE subject_key = $1 AND subject_value = $2 \
+               AND status = 'destroyed' AND destroyed_at >= $3)"
+        )))
+        .bind(&subject_key)
+        .bind(&subject_value)
+        .bind(since.to_sqlx())
+        .fetch_one(pool)
+        .await?;
+        if destroyed {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn encryption_key_status_from_str(s: &str) -> EncryptionKeyStatus {
     match s {
         "destroyed" => EncryptionKeyStatus::Destroyed,
@@ -189,7 +225,17 @@ pub(super) async fn provision_encryption_key(
         )
         .await?;
         if let Some(row) = existing {
-            let data_key = unwrap_row(&mut db, bounded_context, key_service, &row).await?;
+            // On a held connection this is a writer's transaction (the
+            // command paths' provisioning under the bounded context's lock).
+            let holding_write_lock = matches!(db, Db::Conn(_));
+            let data_key = unwrap_row(
+                &mut db,
+                bounded_context,
+                key_service,
+                &row,
+                holding_write_lock,
+            )
+            .await?;
             return Ok((row.to_domain(bc), row.id, data_key));
         }
 
@@ -416,6 +462,7 @@ pub(super) async fn unwrap_row(
     bounded_context: &str,
     key_service: &KeyService,
     row: &EncryptionKeyRow,
+    holding_write_lock: bool,
 ) -> crate::error::Result<DataKey> {
     let wrapped = row
         .wrapped_key
@@ -427,10 +474,17 @@ pub(super) async fn unwrap_row(
         ciphertext: wrapped,
         nonce: row.wrap_nonce.as_deref(),
     };
-    let data_key = match key_service.unwrap(stored).await {
+    let unwrap = |stored| async move {
+        if holding_write_lock {
+            key_service.unwrap_holding_write_lock(stored).await
+        } else {
+            key_service.unwrap(stored).await
+        }
+    };
+    let data_key = match unwrap(stored).await {
         Err(encryption::Error::ProviderChanged { .. }) => {
             master_key::register_known_keys(&mut *db.conn().await?, key_service).await?;
-            key_service.unwrap(stored).await?
+            unwrap(stored).await?
         }
         other => other?,
     };
@@ -729,7 +783,14 @@ pub(super) async fn get_active_data_key_on(
 ) -> crate::error::Result<Option<DataKey>> {
     match get_active_encryption_key_row(pool, bounded_context, subject_key, subject_value).await? {
         Some(row) => Ok(Some(
-            unwrap_row(&mut Db::Pool(pool), bounded_context, key_service, &row).await?,
+            unwrap_row(
+                &mut Db::Pool(pool),
+                bounded_context,
+                key_service,
+                &row,
+                false,
+            )
+            .await?,
         )),
         None => Ok(None),
     }
@@ -753,9 +814,15 @@ pub async fn projection_subject_data_key(
         return Ok(None);
     };
     let key_service = key_service.ok_or(encryption::Error::MasterKeyNotConfigured)?;
-    unwrap_row(&mut Db::Pool(pool), bounded_context, key_service, &row)
-        .await
-        .map(Some)
+    unwrap_row(
+        &mut Db::Pool(pool),
+        bounded_context,
+        key_service,
+        &row,
+        false,
+    )
+    .await
+    .map(Some)
 }
 
 /// `projections::read_projection`'s own pre-resolution step - every active
@@ -802,7 +869,7 @@ pub async fn list_active_data_keys_for_subject_value(
     let mut data_keys = Vec::with_capacity(rows.len());
     let mut db = Db::Pool(pool);
     for row in &rows {
-        data_keys.push(unwrap_row(&mut db, bounded_context, key_service, row).await?);
+        data_keys.push(unwrap_row(&mut db, bounded_context, key_service, row, false).await?);
     }
     Ok(data_keys)
 }

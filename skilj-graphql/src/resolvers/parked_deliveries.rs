@@ -116,6 +116,25 @@ async fn redrive_parked_delivery(
             .ok_or_else(skilj_core::error::Error::row_not_found)?;
             let payload = serde_json::to_string(&delivery.request_json)
                 .expect("serde_json::Value serialization is infallible");
+            // Audit 2026-11-30: a delivery parked before a subject it names
+            // was forgotten holds that subject's values in the clear.
+            // Redriving it would provision a fresh key and write them back,
+            // so it counts as resolved and the parked row (the plaintext)
+            // is deleted instead.
+            if db::subject_forgotten_since(
+                &state.pool,
+                &target_command_type,
+                &payload,
+                delivery.first_failed_at,
+            )
+            .await?
+            {
+                tracing::info!(
+                    parked_delivery_id = %delivery.id,
+                    "a subject this parked delivery names was forgotten - discarding it instead of redriving"
+                );
+                return Ok(());
+            }
             let (client_id, idempotency_key) = db::parked_delivery_redrive_identity(
                 delivery,
                 db::CROSS_CONTEXT_ROUTE_CLIENT_ID,

@@ -253,6 +253,10 @@ fn status_for(err: &CoreError) -> StatusCode {
         // optimistic `dispatch` call's identical `None` outcome.
         CoreError::NoDeciderRegistered => StatusCode::INTERNAL_SERVER_ERROR,
         CoreError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        // The connection broke during COMMIT: the code
+        // (`commit_outcome_unknown`) tells the caller to resend with its
+        // idempotency key rather than assume nothing happened.
+        CoreError::CommitOutcomeUnknown(_) => StatusCode::INTERNAL_SERVER_ERROR,
         // A migration failure is a startup-time concern (Skilj::builder().build())
         // - no request ever reaches a route handler while it's unresolved,
         // so this arm is unreachable in practice, not merely unlikely.

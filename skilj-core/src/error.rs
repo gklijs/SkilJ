@@ -78,6 +78,15 @@ pub enum Error {
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
+    /// The connection failed while a transaction's `COMMIT` was in flight,
+    /// so the server may have committed it or not: the caller can't tell
+    /// a lost acknowledgement from a rollback (audit 2026-11-30). Sending
+    /// the command again with the same idempotency key is safe and says
+    /// which it was; without one, it may apply twice. Like `Database`, the
+    /// detail is for the server log only.
+    #[error("commit outcome unknown: {0}")]
+    CommitOutcomeUnknown(sqlx::Error),
+
     /// Only ever produced by `command_batcher::CommandBatcher` - a
     /// follower's own outcome when the batch leader that took its
     /// request couldn't produce one at all: the leader's own lock
@@ -328,6 +337,7 @@ impl SkiljRejection for Error {
             Error::CommandRejected { kind, .. } => kind,
             Error::NoDeciderRegistered => "no_decider_registered",
             Error::Database(_) => "database_error",
+            Error::CommitOutcomeUnknown(_) => "commit_outcome_unknown",
             Error::Migration(_) => "migration_error",
             Error::BatchFailed { code, .. } => code,
             Error::Unsupported { .. } => "unsupported",
@@ -362,6 +372,10 @@ impl SkiljRejection for Error {
                 "the server's database connections are all busy - retry shortly".to_string()
             }
             Error::Database(_) => "an internal database error occurred".to_string(),
+            Error::CommitOutcomeUnknown(_) => "the database connection was lost while \
+                committing: the command may or may not have been applied - send it again with \
+                the same idempotency key to find out"
+                .to_string(),
             Error::Migration(_) => "an internal database migration error occurred".to_string(),
             Error::BatchFailed { message, .. } => message.clone(),
             Error::Unsupported { .. } => self.to_string(),
@@ -391,7 +405,7 @@ impl SkiljRejection for Error {
 
     fn internal_detail(&self) -> Option<String> {
         match self {
-            Error::Database(e) => Some(e.to_string()),
+            Error::Database(e) | Error::CommitOutcomeUnknown(e) => Some(e.to_string()),
             Error::Migration(e) => Some(e.to_string()),
             Error::BlobStore(e) => Some(e.clone()),
             _ => None,
@@ -409,6 +423,20 @@ impl Error {
                 cause,
                 Error::CommandRejected { .. } | Error::BatchFailed { rejected: true, .. }
             ),
+        }
+    }
+
+    /// The error for a failed `COMMIT`: [`Error::CommitOutcomeUnknown`] when
+    /// the connection broke before the server's answer arrived, so the
+    /// transaction may have committed; an ordinary [`Error::Database`] when
+    /// the server answered with an error, which means it rolled back.
+    pub fn from_commit(error: sqlx::Error) -> Error {
+        match error {
+            sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::Protocol(_)
+            | sqlx::Error::WorkerCrashed => Error::CommitOutcomeUnknown(error),
+            other => Error::Database(other),
         }
     }
 
@@ -514,6 +542,22 @@ mod tests {
         assert_eq!(refusal.code(), "invalid_pool_size");
         assert_eq!(refusal.message(), message);
         assert_eq!(Error::configuration(message).code(), "database_error");
+    }
+
+    /// Audit 2026-11-30: a broken connection during `COMMIT` is reported as
+    /// unknown, a server-side refusal as the rollback it is, and a batch
+    /// follower keeps the code.
+    #[test]
+    fn a_commit_lost_with_the_connection_is_reported_as_unknown() {
+        let lost = Error::from_commit(sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "reset",
+        )));
+        assert_eq!(lost.code(), "commit_outcome_unknown");
+        assert_eq!(Error::batch_failed(&lost).code(), "commit_outcome_unknown");
+        assert!(!lost.message().contains("reset"));
+        let refused = Error::from_commit(sqlx::Error::RowNotFound);
+        assert_eq!(refused.code(), "database_error");
     }
 
     #[test]
