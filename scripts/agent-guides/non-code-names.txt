@@ -13,6 +13,8 @@ claim_query
 consumed_event_types
 create_command_token
 decide_from_snapshot
+decide_deposit
+decide_deposit_money
 decide_with
 decide_withdraw_money
 direct_creation_allowed
@@ -55,6 +57,7 @@ max_blob_bytes
 payload_limits
 previous_blind_index_keys
 reads_nothing
+rest_trigger_allowed
 schema_version
 subject_field
 subject_key

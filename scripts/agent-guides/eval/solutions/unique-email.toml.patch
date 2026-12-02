@@ -1,0 +1,289 @@
+diff -ruN a/src/bin/server.rs b/src/bin/server.rs
+--- a/src/bin/server.rs
++++ b/src/bin/server.rs
+@@ -24,7 +24,7 @@
+ 
+ use skilj::Skilj;
+ 
+-const COMMAND_TYPES: &[&str] = &["Deposit", "Withdraw"];
++const COMMAND_TYPES: &[&str] = &["Deposit", "Withdraw", "RegisterOwner"];
+ 
+ // A `main` returning `Result` prints its error with `Debug`; this prints
+ // the message instead, which for local mode says what to install or set.
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -55,6 +55,63 @@
+     setup: &skilj::dev::Setup,
+     builder: skilj::SkiljBuilder,
+ ) -> Result<skilj::SkiljBuilder, Box<dyn std::error::Error>> {
+-    let _ = setup;
+-    Ok(builder)
++    // An owner's email address is a sensitive field, encrypted under a
++    // master key, and a blind tag, hashed under a blind index key: here
++    // both in files next to the embedded Postgres's data, or where KEY_FILE
++    // and BLIND_INDEX_KEY_FILE say. Losing the key file loses every
++    // address; changing the blind index key makes every stored hash stop
++    // matching. A deployment keeps both in a secret store instead.
++    let key_file = match std::env::var("KEY_FILE") {
++        Ok(path) => std::path::PathBuf::from(path),
++        Err(_) => match &setup.local_data_dir {
++            Some(data_dir) => data_dir.with_extension("keys.json"),
++            None => std::path::PathBuf::from("skilj.keys.json"),
++        },
++    };
++    // The doctor writes nothing: it reads the key file without creating it.
++    let keys = if setup.create_key_files {
++        skilj::KeyFileProvider::open(&key_file)?
++    } else {
++        skilj::KeyFileProvider::open_without_creating(&key_file)?
++    };
++    let blind_key_file = match std::env::var("BLIND_INDEX_KEY_FILE") {
++        Ok(path) => std::path::PathBuf::from(path),
++        Err(_) => match &setup.local_data_dir {
++            Some(data_dir) => data_dir.with_extension("blind-index.key"),
++            None => std::path::PathBuf::from("skilj.blind-index.key"),
++        },
++    };
++    let blind_index_key = load_blind_index_key(&blind_key_file, setup.create_key_files)?;
++    Ok(builder
++        .key_provider(keys)
++        .blind_index_key(blind_index_key))
++}
++
++/// The blind index key: 32 random bytes, hex in `path`, made on first use
++/// - written there only with `create`; the doctor holds a missing one in
++/// memory, so the stored hashes are refused as they would be for a new
++/// key.
++fn load_blind_index_key(
++    path: &std::path::Path,
++    create: bool,
++) -> Result<skilj::BlindIndexKey, Box<dyn std::error::Error>> {
++    let hex = if path.exists() {
++        std::fs::read_to_string(path)?
++    } else {
++        // A token secret is 32 of the OS's random bytes, as hex.
++        let fresh = skilj_core::shared::try_generate_token_secret()?;
++        if create {
++            std::fs::write(path, &fresh)?;
++        }
++        fresh
++    };
++    let hex = hex.trim();
++    if hex.len() != 64 {
++        return Err(format!("{}: expected 64 hex digits", path.display()).into());
++    }
++    let mut bytes = [0u8; 32];
++    for (i, byte) in bytes.iter_mut().enumerate() {
++        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)?;
++    }
++    Ok(skilj::BlindIndexKey::from_bytes(bytes))
+ }
+diff -ruN a/src/wallet/mod.rs b/src/wallet/mod.rs
+--- a/src/wallet/mod.rs
++++ b/src/wallet/mod.rs
+@@ -33,6 +33,7 @@
+     matching_events.iter().fold(0i64, |balance, event| match event {
+         WalletEvent::Deposited(p) => balance + p.amount,
+         WalletEvent::Withdrawn(p) => balance - p.amount,
++        WalletEvent::OwnerRegistered(_) => balance,
+     })
+ }
+ 
+@@ -88,6 +89,32 @@
+     }
+ }
+ 
++/// Decides on which events matched, never on the address itself.
++fn decide_register_owner(
++    payload: &RegisterOwnerPayload,
++    matching_events: &[WalletEvent],
++) -> CommandDecision {
++    let taken = matching_events
++        .iter()
++        .any(|event| matches!(event, WalletEvent::OwnerRegistered(_)));
++    if taken {
++        return CommandDecision::Rejected {
++            reason: "this email address belongs to another owner".into(),
++            kind: "email_taken".into(),
++        };
++    }
++    CommandDecision::Accepted {
++        events: vec![EventSpec {
++            event_type: "OwnerRegistered".into(),
++            payload: serde_json::json!({
++                "wallet_id": payload.wallet_id,
++                "owner_id": payload.owner_id,
++                "email": payload.email,
++            }),
++        }],
++    }
++}
++
+ // --- projection ---
+ 
+ #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+@@ -115,12 +142,14 @@
+         match event {
+             WalletEvent::Deposited(p) => vec![p.wallet_id.clone()],
+             WalletEvent::Withdrawn(p) => vec![p.wallet_id.clone()],
++            WalletEvent::OwnerRegistered(_) => Vec::new(),
+         }
+     }
+     fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+         match event {
+             WalletEvent::Deposited(p) => state.balance += p.amount,
+             WalletEvent::Withdrawn(p) => state.balance -= p.amount,
++            WalletEvent::OwnerRegistered(_) => {}
+         }
+     }
+ }
+diff -ruN a/src/wallet.skilj.toml b/src/wallet.skilj.toml
+--- a/src/wallet.skilj.toml
++++ b/src/wallet.skilj.toml
+@@ -13,6 +13,17 @@
+ 
+ bounded_context = "wallet"
+ 
++# An owner's email address is unique across all wallets: a blind tag, the
++# keyed hash of the normalized address, so the address itself is never
++# stored in the clear. Forgetting the owner (subject `owner`) removes the
++# tag, which frees the address. Every tag on the key `email` is blind.
++[[blind_tag]]
++name = "OwnerEmail"
++key = "email"
++normalize = "email"
++erasure = "with_subject"
++subject = "owner"
++
+ [[event_type]]
+ name = "Deposited"
+ fields = [
+@@ -29,6 +40,19 @@
+ ]
+ tags = { wallet = "wallet_id" }
+ 
++# The address is encrypted under the owner's key, on the command as well as
++# on the event, since both are stored. The owner is the plain tag erasure
++# finds them by.
++[[event_type]]
++name = "OwnerRegistered"
++fields = [
++    { name = "wallet_id", type = "string" },
++    { name = "owner_id", type = "string" },
++    { name = "email", type = "string" },
++]
++tags = { wallet = "wallet_id", owner = "owner_id", email = "email" }
++sensitive = [{ field = "email", subject_key = "owner", subject_field = "owner_id" }]
++
+ [[command_type]]
+ name = "Deposit"
+ rest_trigger_allowed = true
+@@ -46,3 +70,20 @@
+     { name = "amount", type = "i64" },
+ ]
+ tags = { wallet = "wallet_id" }
++
++[[command_type]]
++name = "RegisterOwner"
++rest_trigger_allowed = true
++fields = [
++    { name = "wallet_id", type = "string" },
++    { name = "owner_id", type = "string" },
++    { name = "email", type = "string" },
++]
++tags = { wallet = "wallet_id", owner = "owner_id", email = "email" }
++sensitive = [{ field = "email", subject_key = "owner", subject_field = "owner_id" }]
++
++# Every registration with the same normalized address, in any wallet: the
++# blind tag selects them, and conflicts with a racing one.
++[[command_type.query]]
++event_types = ["OwnerRegistered"]
++tags = ["email"]
+diff -ruN a/tests/wallet_fixture.rs b/tests/wallet_fixture.rs
+--- a/tests/wallet_fixture.rs
++++ b/tests/wallet_fixture.rs
+@@ -2,14 +2,82 @@
+ //! Tag selection, projection keys, persistence, authorization and concurrency
+ //! need integration tests against a running application.
+ 
++use skilj::BlindTag;
+ use skilj_core::shared::EventSpec;
+ use skilj_test_fixture::command::GivenEvents as GivenCommandEvents;
+ use skilj_test_fixture::projection::GivenEvents as GivenProjectionEvents;
+ use template_check::wallet::{
+-    Balance, BalanceState, Deposit, DepositPayload, DepositedPayload, WalletEvent, Withdraw,
++    Balance, BalanceState, Deposit, DepositPayload, DepositedPayload, OwnerEmail,
++    OwnerRegisteredPayload, RegisterOwner, RegisterOwnerPayload, WalletEvent, Withdraw,
+     WithdrawPayload, WithdrawnPayload,
+ };
+ 
++fn register_owner(wallet_id: &str, email: &str) -> RegisterOwnerPayload {
++    RegisterOwnerPayload {
++        wallet_id: wallet_id.into(),
++        owner_id: "o-1".into(),
++        email: email.into(),
++    }
++}
++
++#[test]
++fn a_free_address_is_registered() {
++    GivenCommandEvents::<RegisterOwner>::new()
++        .when(register_owner("a", "ada@example.com"))
++        .then_accepted(vec![EventSpec {
++            event_type: "OwnerRegistered".into(),
++            payload: serde_json::json!({
++                "wallet_id": "a",
++                "owner_id": "o-1",
++                "email": "ada@example.com",
++            }),
++        }]);
++}
++
++/// The consistency query hands decide() the registrations of the same
++/// address only, from any wallet.
++#[test]
++fn a_taken_address_is_rejected_whatever_the_wallet() {
++    GivenCommandEvents::<RegisterOwner>::new()
++        .event(WalletEvent::OwnerRegistered(OwnerRegisteredPayload {
++            wallet_id: "b".into(),
++            owner_id: "o-2".into(),
++            email: "Ada@Example.com".into(),
++        }))
++        .when(register_owner("a", "ada@example.com"))
++        .then_rejected("email_taken");
++}
++
++#[test]
++fn addresses_differing_in_case_are_the_same() {
++    assert_eq!(
++        OwnerEmail::normalize("Ada@Example.COM"),
++        OwnerEmail::normalize("ada@example.com")
++    );
++}
++
++#[test]
++fn an_owner_leaves_the_balance_alone() {
++    GivenCommandEvents::<Withdraw>::new()
++        .event(WalletEvent::Deposited(DepositedPayload {
++            wallet_id: "a".into(),
++            amount: 10,
++        }))
++        .event(WalletEvent::OwnerRegistered(OwnerRegisteredPayload {
++            wallet_id: "a".into(),
++            owner_id: "o-1".into(),
++            email: "ada@example.com".into(),
++        }))
++        .when(WithdrawPayload {
++            wallet_id: "a".into(),
++            amount: 10,
++        })
++        .then_accepted(vec![EventSpec {
++            event_type: "Withdrawn".into(),
++            payload: serde_json::json!({ "wallet_id": "a", "amount": 10 }),
++        }]);
++}
++
+ #[test]
+ fn deposit_of_a_positive_amount_is_accepted() {
+     GivenCommandEvents::<Deposit>::new()

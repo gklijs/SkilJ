@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# What run.sh, check.sh, suite.sh and check-solutions.sh share
+# What run.sh, check.sh, suite.sh, check-solutions.sh and record-solution.sh share
 # (docs/agent-guidance.md, docs/architecture.md §257). Sourced, not run.
 
 eval_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,6 +11,31 @@ eval_tasks() {
     for file in "$eval_here"/tasks/*.md; do
         basename "$file" .md
     done
+}
+
+# The template variants a task runs on (docs/architecture.md §260), one per
+# line: rust, the hand-written src/wallet.rs, and toml, src/wallet.skilj.toml
+# with build.rs. A task that adds or changes types runs on both; the others
+# on rust alone: temporal-activity (the owner's choice), retry-idempotent (a
+# client, no type) and import-model (it makes a .skilj.toml of its own).
+eval_variants() {
+    case "$1" in
+        add-command | attach-document | evolve-event | second-context | sensitive-field | \
+            unique-email | wallet-statement)
+            printf '%s\n' rust toml ;;
+        *) echo rust ;;
+    esac
+}
+
+# The reference solution of a task on a variant: solutions/<task>.toml.patch
+# when there is one, else solutions/<task>.patch, which then applies to both.
+eval_solution() {
+    local task="$1" variant="${2:-rust}"
+    if [[ "$variant" != rust && -f "$eval_here/solutions/$task.$variant.patch" ]]; then
+        echo "$eval_here/solutions/$task.$variant.patch"
+    else
+        echo "$eval_here/solutions/$task.patch"
+    fi
 }
 
 # Builds this workspace's skilj-codegen and puts it first on PATH, so the

@@ -18,6 +18,11 @@ These commands generate from the repository's default branch. For a pinned
 release, add `--tag <release-tag>` to `cargo generate` and read the guides
 at the same tag. Generated dependencies are declared in `Cargo.toml`.
 
+This tutorial follows the default, hand-written variant. With
+`--define domain=toml` the same wallet has its event and command types in a
+`.skilj.toml` instead; [The toml variant](#the-toml-variant) below says
+where each part then lives.
+
 The tests need no running Postgres or Docker. The first run compiles
 dependencies. Subsequent runs are the starting point for changes to wallet
 rules; the [test source](../templates/skilj-template/tests/wallet_fixture.rs)
@@ -127,6 +132,31 @@ The scaffold's direct admin seeding is a development shortcut. GraphQL is
 mounted at `/graphql`, but Role authentication needs an identity provider;
 the printed REST tokens do not set that up. See [authorization](authorization.md)
 and [deployment](deployment.md) before adapting the server for production.
+
+## The toml variant
+
+`cargo generate ... --name my-wallet --define domain=toml` generates the same
+wallet, with the same Rust names, the same tests and the same server, but
+splits `src/wallet.rs` in two (docs/architecture.md §260):
+
+- [`src/wallet.skilj.toml`](../templates/skilj-template/src/wallet.skilj.toml)
+  declares `Deposited`, `Withdrawn`, `Deposit` and `Withdraw`: their fields,
+  the `wallet` tag on `wallet_id`, and `rest_trigger_allowed`. `build.rs`
+  ([source](../templates/skilj-template/build.rs)) generates from it the
+  payload structs, the `EventType` and `CommandType` impls with the tag
+  mapping shown above, and the `WalletEvent` enum with its decoding, on
+  every build.
+- [`src/wallet/mod.rs`](../templates/skilj-template/src/wallet/mod.rs) has
+  what the file can't say: `decide_deposit` and `decide_withdraw`, which the
+  generated `decide()` methods call, the balance fold, and the `Balance`
+  projection, as described above.
+
+A new event or command type goes in the `.skilj.toml`; `cargo check`
+regenerates the Rust and reports a mistake in the file. A field there is a
+`string`, `i64`, `bool` or `blob`, and required, so a new field on an event
+type that already has stored events, which has to be optional, means moving
+the bounded context to hand-written Rust first; [agent guidance](agent-guidance.md#which-variant-of-the-template)
+compares the two variants.
 
 ## Verify the right guarantee
 

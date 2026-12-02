@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -16,12 +16,66 @@ function selection(group) {
   const [docs, ...args] = result.stdout.trim().split('\n');
   return { docs: docs === 'true', args };
 }
+// What the stub `cargo generate` does, for these tests only: copies the
+// template, drops what cargo-generate.toml's [conditional] ignores for the
+// --define domain=..., fills {{project-name}} and {{crate_name}}, and renders
+// the template's `{% if domain == ".." %}`/`{% else %}`/`{% endif %}` with
+// Liquid's whitespace control - the subset templates/skilj-template uses.
+const STUB_GENERATE = String.raw`
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('cargo-generate 0.0.0-stub'); process.exit(0); }
+const value = flag => args[args.indexOf(flag) + 1];
+const domain = (args.find(arg => arg.startsWith('domain=')) ?? 'domain=rust').slice('domain='.length);
+const name = value('--name');
+const out = join(value('--destination'), name);
+const template = value('--path');
+mkdirSync(out, { recursive: true });
+cpSync(template, out, { recursive: true });
+const config = readFileSync(join(template, 'cargo-generate.toml'), 'utf8');
+rmSync(join(out, 'cargo-generate.toml'));
+for (const [, when, list] of config.matchAll(/\[conditional\.'domain == "(\w+)"'\]\s*ignore = \[([^\]]*)\]/g)) {
+  if (when !== domain) continue;
+  for (const [, path] of list.matchAll(/"([^"]+)"/g)) rmSync(join(out, path), { recursive: true, force: true });
+}
+const render = text => {
+  const parts = text.split(/(\{%-?\s*.*?\s*-?%\})/);
+  let result = '';
+  const keep = [true];
+  for (let i = 0; i < parts.length; i += 1) {
+    let part = parts[i];
+    if (i % 2 === 0) {
+      if (parts[i - 1]?.endsWith('-%}')) part = part.replace(/^\s+/, '');
+      if (parts[i + 1]?.startsWith('{%-')) part = part.replace(/\s+$/, '');
+      if (keep.every(Boolean)) result += part;
+      continue;
+    }
+    const tag = /\{%-?\s*(.*?)\s*-?%\}/.exec(part)[1];
+    const test = /^if domain == "(\w+)"$/.exec(tag);
+    if (test) keep.push(test[1] === domain);
+    else if (tag === 'else') keep.push(!keep.pop());
+    else if (tag === 'endif') keep.pop();
+    else throw new Error('stub cargo generate: no tag ' + part);
+  }
+  return result.replaceAll('{{project-name}}', name).replaceAll('{{crate_name}}', name.replaceAll('-', '_'));
+};
+const walk = dir => readdirSync(dir).flatMap(entry => statSync(join(dir, entry)).isDirectory()
+  ? walk(join(dir, entry)) : [join(dir, entry)]);
+for (const file of walk(out)) writeFileSync(file, render(readFileSync(file, 'utf8')));
+`;
+
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'skilj-ci-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, 'bin');
   mkdirSync(bin);
+  writeFileSync(join(dir, 'generate.mjs'), STUB_GENERATE);
   writeFileSync(join(bin, 'cargo'), `#!/usr/bin/env bash
+if [[ "$1" == generate ]]; then
+  [[ -z "\${FAKE_NO_GENERATE:-}" ]] || { echo "error: no such command: \\\`generate\\\`" >&2; exit 101; }
+  exec node "$STUB_GENERATE" "\${@:2}"
+fi
 printf '%s\\n' "$*" >> "$CAPTURE"
 printf '%s\\n' "target=$CARGO_TARGET_DIR" >> "$CAPTURE"
 printf '%s\\n' "\${FAKE_TEST_OUTPUT:-tests passed}"
@@ -48,7 +102,7 @@ echo 1
 `, { mode: 0o755 });
   return { dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
     CAPTURE: join(dir, 'args'), CI_TEST_LOG: join(dir, 'tests.log'), CI_POSTGRES_TIMEOUT: '1',
-    TEMPLATE_DOCTOR: join(dir, 'template-doctor') } };
+    TEMPLATE_DOCTOR: join(dir, 'template-doctor'), STUB_GENERATE: join(dir, 'generate.mjs') } };
 }
 function run(script, args, env) {
   return spawnSync('bash', [join(HERE, script), ...args], { cwd: ROOT, env, encoding: 'utf8' });
@@ -203,6 +257,90 @@ test('template preparation keeps the cached target and removes stale generated s
   assert.ok(calls.includes(`target=${join(cache, 'build')}`));
 });
 
+test('the toml variant is generated and built in directories of its own, never the rust ones', t => {
+  const { dir, env } = fixture(t);
+  const cache = join(dir, 'template');
+  let result = run('check-template.sh', ['--prepare-only', '--cache-dir', cache], env);
+  assert.equal(result.status, 0, result.stderr);
+  mkdirSync(join(cache, 'build'), { recursive: true });
+  writeFileSync(join(cache, 'build', 'keep'), 'rust artifacts');
+  result = run('check-template.sh', ['--no-run', '--domain', 'toml', '--cache-dir', cache], env);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /check-template: OK \(toml, not run\)/);
+  const app = join(cache, 'app-toml');
+  for (const file of ['build.rs', 'src/wallet.skilj.toml', 'src/wallet/mod.rs']) {
+    assert.ok(readFileSync(join(app, file), 'utf8').length > 0, file);
+  }
+  assert.throws(() => readFileSync(join(app, 'src', 'wallet.rs')), /ENOENT/);
+  const manifest = readFileSync(join(app, 'Cargo.toml'), 'utf8');
+  assert.match(manifest, /\n\[build-dependencies\]\n[^\[]*\nskilj-codegen = "[^"]+"\n/);
+  assert.doesNotMatch(manifest, /\{%|\{\{/);
+  const calls = readFileSync(env.CAPTURE, 'utf8');
+  assert.ok(calls.includes(`target=${join(cache, 'build-toml')}`));
+  assert.ok(!calls.includes(`target=${join(cache, 'build')}\n`));
+  // The rust variant's project and build directory are left alone.
+  assert.equal(readFileSync(join(cache, 'build', 'keep'), 'utf8'), 'rust artifacts');
+  assert.ok(readFileSync(join(cache, 'app', 'src', 'wallet.rs'), 'utf8').length > 0);
+  assert.doesNotMatch(readFileSync(join(cache, 'app', 'Cargo.toml'), 'utf8'), /build-dependencies/);
+  // Without --cache-dir, too: the temporary directory's app-toml and target-toml.
+  result = run('check-template.sh', ['--no-run', '--domain', 'toml'], env);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(readFileSync(env.CAPTURE, 'utf8'), /target=[^\n]*\/target-toml\n/);
+});
+
+test('template-generate.sh without cargo-generate says how to install it', t => {
+  const { dir, env } = fixture(t);
+  const result = run('template-generate.sh', ['rust', join(dir, 'app')], { ...env, FAKE_NO_GENERATE: '1' });
+  assert.notEqual(result.status, 0);
+  const version = readFileSync(join(HERE, 'template-generate.sh'), 'utf8').match(/^CARGO_GENERATE_VERSION=(\S+)$/m)[1];
+  assert.match(result.stderr, new RegExp(`cargo install cargo-generate --locked --version ${version.replaceAll('.', '\\.')}`));
+  assert.equal(run('template-generate.sh', ['yaml', join(dir, 'app')], env).status, 2);
+});
+
+test('CI installs the pinned cargo-generate in exactly the jobs that generate the template', () => {
+  const workflow = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8');
+  const version = readFileSync(join(HERE, 'template-generate.sh'), 'utf8').match(/^CARGO_GENERATE_VERSION=(\S+)$/m)[1];
+  const jobs = new Map();
+  const body = workflow.slice(workflow.indexOf('\njobs:\n'));
+  for (const chunk of body.split(/\n(?=  [a-z][a-z0-9-]*:\n)/).slice(1)) {
+    jobs.set(/^  ([a-z][a-z0-9-]*):/.exec(chunk)[1], chunk);
+  }
+  const installing = [...jobs].filter(([, text]) => /tool: cargo-generate@/.test(text)).map(([name]) => name).sort();
+  assert.deepEqual(installing, ['agent-guide-solutions', 'check-template', 'check-template-docker']);
+  for (const name of installing) assert.match(jobs.get(name), new RegExp(`tool: cargo-generate@${version.replaceAll('.', '\\.')}\\n`), name);
+  // Both variants, in the template job and the Docker job.
+  assert.match(jobs.get('check-template'), /check-template\.sh --prepared --domain toml --cache-dir target\/template-check/);
+  assert.match(jobs.get('check-template'), /target\/template-check\/app-toml -> \.\.\/build-toml/);
+  assert.match(jobs.get('agent-guide-solutions'), /target\/template-check\/app-toml -> \.\.\/build-toml/);
+  assert.match(jobs.get('check-template-docker'), /check-template-docker\.sh --domain toml/);
+});
+
+test('eval tasks: the variants each runs on, and a reference solution for each', () => {
+  const eval_ = join(HERE, 'agent-guides', 'eval');
+  const result = spawnSync('bash', ['-c',
+    'source "$1/lib.sh"; for task in $(eval_tasks); do echo "$task" $(eval_variants "$task") "$(basename "$(eval_solution "$task" toml)")"; done',
+    'bash', eval_], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const rows = result.stdout.trim().split('\n').map(line => line.split(' '));
+  const both = rows.filter(row => row.includes('toml')).map(([task]) => task).sort();
+  assert.deepEqual(both, ['add-command', 'attach-document', 'evolve-event', 'second-context', 'sensitive-field',
+    'unique-email', 'wallet-statement']);
+  const rustOnly = rows.filter(row => !row.includes('toml')).map(([task]) => task).sort();
+  assert.deepEqual(rustOnly, ['import-model', 'retry-idempotent', 'temporal-activity']);
+  const solutions = readdirSync(join(eval_, 'solutions'));
+  for (const [task] of rows) assert.ok(solutions.includes(`${task}.patch`), `${task}.patch`);
+  for (const file of solutions.filter(name => name.endsWith('.toml.patch'))) {
+    assert.ok(both.includes(file.replace('.toml.patch', '')), `${file} is of a task that runs on rust only`);
+  }
+  // A task on both variants has a toml patch, except one whose patch touches
+  // no file the variants differ in.
+  for (const [task, ...rest] of rows.filter(row => row.includes('toml'))) {
+    if (rest.at(-1) === `${task}.toml.patch`) continue;
+    const patch = readFileSync(join(eval_, 'solutions', `${task}.patch`), 'utf8');
+    assert.doesNotMatch(patch, /^\+\+\+ b\/(src\/wallet\.rs|build\.rs|Cargo\.toml)$/m, `${task} needs a .toml.patch`);
+  }
+});
+
 test('template domain test failure stops before builds and server startup', t => {
   const { env } = fixture(t);
   const result = run('check-template.sh', ['--no-run'], { ...env, FAKE_TEST_STATUS: '17' });
@@ -212,7 +350,7 @@ test('template domain test failure stops before builds and server startup', t =>
   assert.ok(!calls.includes('check --all-targets') && !calls.includes('build --bin server'));
 });
 
-test('Docker cache arguments stay intact and the generated workspace contains only template dependencies', t => {
+for (const domain of ['rust', 'toml']) test(`Docker cache arguments stay intact and the generated workspace contains only template dependencies (${domain})`, t => {
   const { dir, env } = fixture(t);
   const cargo = spawnSync('bash', ['-c', 'command -v cargo'], { encoding: 'utf8' });
   assert.equal(cargo.status, 0, cargo.stderr);
@@ -230,7 +368,7 @@ case "$1" in
 esac
 `, { mode: 0o755 });
   const cache = `type=local,dest=${join(dir, 'cache with spaces')},mode=max`;
-  const result = run('check-template-docker.sh', ['--cache-to', cache], {
+  const result = run('check-template-docker.sh', ['--domain', domain, '--cache-to', cache], {
     ...env, REAL_CARGO: cargo.stdout.trim(), DOCKER_ARGS: argsPath, DOCKER_METADATA: metadataPath,
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -240,6 +378,14 @@ esac
   const names = metadata.packages.map(p => p.name);
   for (const name of ['template-check', 'skilj', 'skilj-core', 'skilj-graphql', 'skilj-rest', 'skilj-test-fixture']) assert.ok(names.includes(name), name);
   assert.ok(!names.includes('skilj-kafka') && !names.includes('skilj-temporal'));
+  // The toml variant's build-dependency resolves to the copied workspace too.
+  assert.equal(names.includes('skilj-codegen'), domain === 'toml');
+  if (domain === 'toml') {
+    const app = metadata.packages.find(p => p.name === 'template-check');
+    const codegen = app.dependencies.find(d => d.name === 'skilj-codegen');
+    assert.equal(codegen.kind, 'build');
+    assert.match(codegen.path, /skilj-workspace\/skilj-codegen$/);
+  }
 });
 
 for (const [label, failures, message, expectedAttempts, status] of [

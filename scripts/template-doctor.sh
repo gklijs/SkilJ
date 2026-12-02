@@ -8,8 +8,12 @@
 #   --local APP BUILD_DIR WORK
 #       after the quickstart (scripts/template-quickstart.sh), whose data
 #       directory is WORK/postgres: `doctor --local` exits 0; with an
-#       incompatible schema change (DepositedPayload.amount renamed) it
-#       exits 1 naming schema_incompatible, Deposited and amount. Then,
+#       incompatible schema change it exits 1 naming schema_incompatible,
+#       Deposited and the field - in the rust variant DepositedPayload.amount
+#       renamed in src/wallet.rs, in the toml variant (docs/architecture.md
+#       §260) a required field `memo` added to Deposited in
+#       src/wallet.skilj.toml, which only payloads read, so it builds. APP
+#       and BUILD_DIR are the variant's own (check-template.sh). Then,
 #       against a live server on that data: `doctor --local` exits 1 with
 #       local_postgres_in_use, a second server start fails the same way and
 #       the first still accepts a deposit; after `kill -9` of the server,
@@ -52,7 +56,14 @@ esac
 
 data="$work/postgres"
 [[ -f "$data/PG_VERSION" ]] || fail "no quickstart data at $data"
-wallet="$app/src/wallet.rs"
+# The variant: the source the incompatible change below goes in.
+if [[ -f "$app/src/wallet.skilj.toml" ]]; then
+    wallet="$app/src/wallet.skilj.toml"
+    changed_field=memo
+else
+    wallet="$app/src/wallet.rs"
+    changed_field=amount
+fi
 original="$(mktemp)"
 cp "$wallet" "$original"
 server_pid=
@@ -99,9 +110,11 @@ out="$(run_doctor --local 2>&1)" || status=$?
 [[ $status -eq 0 ]] || fail "doctor --local on the quickstart's data exited $status: $out"
 grep -q 'database checked' <<<"$out" || fail "doctor --local checked no database: $out"
 
-# An incompatible change: the stored Deposited's amount renamed.
-grep -q 'pub struct DepositedPayload' "$wallet" || fail "no DepositedPayload in $wallet"
-python3 - "$wallet" <<'EOF'
+# An incompatible change: the stored Deposited's amount renamed (rust), or
+# a required field added to it (toml).
+if [[ "$changed_field" == amount ]]; then
+    grep -q 'pub struct DepositedPayload' "$wallet" || fail "no DepositedPayload in $wallet"
+    python3 - "$wallet" <<'EOF'
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
@@ -113,17 +126,34 @@ if changed == body:
     sys.exit("no amount field in DepositedPayload")
 open(path, "w").write(text[:start] + changed + text[end:])
 EOF
+else
+    python3 - "$wallet" <<'EOF'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+start = text.find('name = "Deposited"')
+if start < 0:
+    sys.exit("no Deposited event type in " + path)
+anchor = '    { name = "amount", type = "i64" },\n'
+at = text.find(anchor, start)
+if at < 0:
+    sys.exit("no amount field in Deposited")
+at += len(anchor)
+open(path, "w").write(text[:at] + '    { name = "memo", type = "string" },\n' + text[at:])
+EOF
+fi
 (cd "$app" && cargo build --bin doctor --quiet)
 status=0
 out="$(run_doctor --local --format json 2>&1)" || status=$?
-[[ $status -eq 1 ]] || fail "doctor --local with amount renamed exited $status, not 1: $out"
+[[ $status -eq 1 ]] || fail "doctor --local with Deposited's $changed_field changed exited $status, not 1: $out"
 python3 -c '
 import json, sys
 report = json.loads(sys.argv[1])
+field = sys.argv[2]
 found = [f for f in report["findings"] if f["code"] == "schema_incompatible"
-         and f["name"] == "Deposited" and "amount" in f["fields"]]
-sys.exit(0 if found else "no schema_incompatible naming Deposited and amount")
-' "$out" || fail "the report: $out"
+         and f["name"] == "Deposited" and field in f["fields"]]
+sys.exit(0 if found else "no schema_incompatible naming Deposited and " + field)
+' "$out" "$changed_field" || fail "the report: $out"
 cat "$original" >"$wallet"
 (cd "$app" && cargo build --bin doctor --bin server --quiet)
 

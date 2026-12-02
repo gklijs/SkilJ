@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Summarizes the evaluation records in scripts/agent-guides/eval/results/
 // (run.sh, suite.sh) into the scoreboard of docs/agent-guidance.md: per
-// task, agent, model and linked or not, the pass rate and the latest run's
-// date, skilj commit and guides hash (docs/architecture.md §257).
+// task, template variant, agent, model and linked or not, the pass rate and
+// the latest run's date, skilj commit and guides hash (docs/architecture.md
+// §257, §260). A record without a variant, from before there were two, is
+// rust.
 //
 // The harness agents `none` and `reference` are left out unless
 // --baselines: they test the pipeline, not the guides.
@@ -23,6 +25,8 @@ export const FORMATS = [1];
 export const HARNESS_AGENTS = ['none', 'reference'];
 export const START = '<!-- scoreboard:start -->';
 export const END = '<!-- scoreboard:end -->';
+
+export const variantOf = (record) => record.variant || 'rust';
 
 export function readRecords(dir) {
   if (!existsSync(dir)) return [];
@@ -53,7 +57,7 @@ export function render(records, { baselines = false } = {}) {
   }
   const groups = new Map();
   for (const record of counted) {
-    const key = [record.task, record.agent, record.model ?? '', record.linked ? 'yes' : 'no'].join('\u0000');
+    const key = [record.task, variantOf(record), record.agent, record.model ?? '', record.linked ? 'yes' : 'no'].join('\u0000');
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(record);
   }
@@ -63,6 +67,7 @@ export function render(records, { baselines = false } = {}) {
     const passed = runs.filter((run) => run.passed).length;
     return {
       task: latest.task,
+      variant: variantOf(latest),
       agent: latest.agent,
       model: latest.model ?? '-',
       linked: latest.linked ? 'yes' : 'no',
@@ -73,12 +78,17 @@ export function render(records, { baselines = false } = {}) {
     };
   });
   rows.sort((a, b) =>
-    [a.task, a.agent, a.model, a.linked].join('\u0000').localeCompare([b.task, b.agent, b.model, b.linked].join('\u0000')),
+    [a.task, a.variant, a.agent, a.model, a.linked]
+      .join('\u0000')
+      .localeCompare([b.task, b.variant, b.agent, b.model, b.linked].join('\u0000')),
   );
   const lines = [
-    '| Task | Agent | Model | Linked | Passed | Latest run | skilj commit | Guides |',
-    '|---|---|---|---|---|---|---|---|',
-    ...rows.map((row) => `| \`${row.task}\` | ${row.agent} | ${row.model} | ${row.linked} | ${row.rate} | ${row.latest} | ${row.commit} | ${row.guides} |`),
+    '| Task | Variant | Agent | Model | Linked | Passed | Latest run | skilj commit | Guides |',
+    '|---|---|---|---|---|---|---|---|---|',
+    ...rows.map(
+      (row) =>
+        `| \`${row.task}\` | ${row.variant} | ${row.agent} | ${row.model} | ${row.linked} | ${row.rate} | ${row.latest} | ${row.commit} | ${row.guides} |`,
+    ),
   ];
   return lines.join('\n');
 }

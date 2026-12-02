@@ -7,7 +7,9 @@
 # records in docs/agent-guidance.md's scoreboard.
 #
 # Usage: scripts/agent-guides/eval/suite.sh <claude|codex|skilj-agent|none|reference> [--link] [--model MODEL]
-#        [--only TASK,TASK...]
+#        [--only TASK,TASK...] [--variant rust|toml]
+#        Each task runs on every template variant it runs on (lib.sh
+#        eval_variants, docs/architecture.md §260); --variant keeps one.
 #        The environment run.sh reads applies (SKILJ_EVAL_DIR, SKILJ_EVAL_RESULTS, ...).
 #
 # With claude or codex it costs an agent session per task; skilj-agent runs a
@@ -18,11 +20,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib.sh
 source "$here/lib.sh"
 
-usage='eval-suite: usage: suite.sh <claude|codex|skilj-agent|none|reference> [--link] [--model MODEL] [--only TASK,TASK...]'
+usage='eval-suite: usage: suite.sh <claude|codex|skilj-agent|none|reference> [--link] [--model MODEL] [--only TASK,TASK...] [--variant rust|toml]'
 agent="${1:-}"
 shift || { echo "$usage" >&2; exit 2; }
 args=()
 only=
+only_variant=
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --link) args+=(--link) ;;
@@ -32,6 +35,9 @@ while [[ $# -gt 0 ]]; do
         --only)
             [[ $# -ge 2 && -n "$2" ]] || { echo "$usage" >&2; exit 2; }
             only="$2"; shift ;;
+        --variant)
+            [[ $# -ge 2 && ( "$2" == rust || "$2" == toml ) ]] || { echo "$usage" >&2; exit 2; }
+            only_variant="$2"; shift ;;
         *) echo "eval-suite: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
     esac
     shift
@@ -48,16 +54,19 @@ fi
 failed=()
 records=()
 for task in "${tasks[@]}"; do
-    echo "eval-suite: $agent on $task"
-    out="$(mktemp)"
-    "$here/run.sh" "$agent" "$task" "${args[@]}" 2>&1 | tee "$out"
-    rc="${PIPESTATUS[0]}"
-    # A usage error is the suite's: stop rather than repeat it per task.
-    [[ "$rc" -eq 2 ]] && { rm -f "$out"; exit 2; }
-    record="$(sed -n 's/^eval-run: record //p' "$out" | tail -n 1)"
-    rm -f "$out"
-    [[ -n "$record" ]] && records+=("$record")
-    [[ "$rc" -eq 0 ]] || failed+=("$task")
+    for variant in $(eval_variants "$task"); do
+        [[ -z "$only_variant" || "$variant" == "$only_variant" ]] || continue
+        echo "eval-suite: $agent on $task ($variant)"
+        out="$(mktemp)"
+        "$here/run.sh" "$agent" "$task" "${args[@]}" --variant "$variant" 2>&1 | tee "$out"
+        rc="${PIPESTATUS[0]}"
+        # A usage error is the suite's: stop rather than repeat it per task.
+        [[ "$rc" -eq 2 ]] && { rm -f "$out"; exit 2; }
+        record="$(sed -n 's/^eval-run: record //p' "$out" | tail -n 1)"
+        rm -f "$out"
+        [[ -n "$record" ]] && records+=("$record")
+        [[ "$rc" -eq 0 ]] || failed+=("$task ($variant)")
+    done
 done
 
 echo "eval-suite: records written:"

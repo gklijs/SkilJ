@@ -5,8 +5,15 @@ A working [skilj](https://github.com/gklijs/SkilJ) app, scaffolded from
 `skilj` is a Rust library for building event-sourced applications backed by Postgres, with
 GraphQL and REST surfaces built in - see its own README for what that means and why.
 
+{% if domain == "toml" -%}
+This project has one worked bounded context, `wallet` (deposit/withdraw, one `Balance`
+projection). Its event and command types are declared in `src/wallet.skilj.toml`, from
+which `build.rs` generates the Rust (with `skilj-codegen`) on every build; its decisions
+and its projection are Rust, in `src/wallet/mod.rs`.
+{%- else -%}
 This project has one worked bounded context, `wallet` (deposit/withdraw, one `Balance`
 projection - see `src/wallet.rs`).
+{%- endif %}
 
 ## Test the domain
 
@@ -112,9 +119,22 @@ skilj. The links are in `.gitignore`: they point into your Cargo registry.
   explains this example from tags to tests. The
   [documentation guide](https://github.com/gklijs/SkilJ/blob/main/docs/index.md)
   links multi-entity decisions, authorization and deployment guidance.
+{% if domain == "toml" -%}
+- `src/wallet.skilj.toml` - the event and command types, and
+  `src/wallet/mod.rs` - their `decide_*` functions and the projection.
+  A new type goes in the `.skilj.toml`, and `cargo check`
+  regenerates the Rust; `skilj-codegen check src/wallet.skilj.toml`
+  (`cargo install skilj-codegen`) reports a mistake without building.
+  A `.skilj.toml` field is a `string`, `i64`, `bool` or `blob`: a type
+  that needs an optional field, a list or a nested struct is
+  hand-written Rust (see `src/lib.rs`'s own doc comment for adding a
+  bounded context, and the generated project with `--define domain=rust`
+  for the hand-written shape).
+{% else -%}
 - `src/wallet.rs` - the `EventType`/`CommandType`/`Projection` trio.
   Rename/replace it with your own domain, or add more bounded contexts
   as their own modules next to it (see `src/lib.rs`'s own doc comment).
+{% endif -%}
 - `src/bin/server.rs` - the bootstrap shown here is a shortcut (seeds a
   `Role` directly), not the intended production flow. See
   [`docs/architecture.md` §5/§6](https://github.com/gklijs/SkilJ/blob/main/docs/architecture.md)

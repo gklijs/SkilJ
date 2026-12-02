@@ -31,6 +31,52 @@ the same tag, two commands racing for one value conflict on it, and
 exactly one wins (`docs/architecture.md` §205; the race is tested in
 `skilj/tests/blind_tags.rs`).
 
+## In a `.skilj.toml`
+
+If the project has a `.skilj.toml`, change that and run `skilj-codegen check
+<file>`, or simply `cargo check`, whose `build.rs` regenerates the types and
+fails with the same diagnostics. Declare the constraint there; every tag on its key becomes
+`TagMapping::blind`, and a `[[command_type.query]]` is the consistency query:
+
+```toml
+[[blind_tag]]
+name = "CustomerEmail"          # the generated BlindTag marker type
+key = "email"
+normalize = "email"             # or "compact_uppercase", or "crate::path::to_fn"
+erasure = "with_subject"        # or "keep"
+subject = "customer"            # subject_key, and the subject tag unless subject_tag = "..."
+
+[[event_type]]
+name = "EmailClaimed"
+fields = [{ name = "customer_id", type = "string" }, { name = "email", type = "string" }]
+tags = { customer = "customer_id", email = "email" }
+sensitive = [{ field = "email", subject_key = "customer", subject_field = "customer_id" }]
+
+[[command_type]]
+name = "RegisterCustomer"
+fields = [{ name = "customer_id", type = "string" }, { name = "email", type = "string" }]
+tags = { customer = "customer_id", email = "email" }
+sensitive = [{ field = "email", subject_key = "customer", subject_field = "customer_id" }]
+
+[[command_type.query]]          # the latest claim or release of the address
+event_types = ["EmailClaimed", "EmailReleased"]
+tags = ["email"]
+latest = 1
+```
+
+The `decide_*` functions stay hand-written Rust, and decide on which events
+matched, as below. Complete example:
+`skilj-demo/tests/customers.skilj.toml` with `skilj-demo/tests/customers.rs`.
+
+To correct values, set `retractions = true` at the top of the file and
+`retractable = true` on a command: its `decide_*` gets `Retractable<...Event>`, and
+its query items read the retractions too, so they can't have `latest`. Example:
+`skilj-demo/tests/seats.skilj.toml` with `skilj-demo/tests/seats.rs`.
+
+The rest of this skill is the same in Rust and explains what these keys do:
+the choice between a plain and a blind tag, the key, the erasure and the
+normalizer. Without a `.skilj.toml`, the Rust below is what you write.
+
 ## First: is the value personal data?
 
 - **No** (an order number, a SKU, a slug): use a plain tag. Everything
@@ -194,7 +240,7 @@ would call a value held by someone else free.
   `EventRetracted` in `consumed_event_types`, reads `Retractable` events and
   takes the contribution out itself. One that doesn't keeps it, silently.
 - In a `.skilj.toml`: `retractions = true`, and `retractable = true` on the
-  commands that fold around them (see below).
+  commands that fold around them (see above).
 - `.doubts()` marks a claim as under investigation (`docs/architecture.md` §236).
   The value stays held: `ValueClaims` goes on counting the claim.
 
@@ -209,34 +255,6 @@ would call a value held by someone else free.
 | `reserved_event_type_name` | another shape registered as `EventRetracted` |
 | `already_doubted`, `no_open_doubt`, `doubt_target_retracted` | a doubt or lift that doesn't fit where the event stands (§236) |
 | `snapshot_retracted_meanwhile` | a retraction reached a snapshot the command read, twice in a row or in a batch; retry |
-
-## In a `.skilj.toml`
-
-If the bounded context's shapes are generated with `skilj-codegen`, declare
-the constraint there; every tag on its key becomes `TagMapping::blind`:
-
-```toml
-[[blind_tag]]
-name = "CustomerEmail"          # the generated BlindTag marker type
-key = "email"
-normalize = "email"             # or "compact_uppercase", or "crate::path::to_fn"
-erasure = "with_subject"        # or "keep"
-subject = "customer"            # subject_key, and the subject tag unless subject_tag = "..."
-
-[[event_type]]
-name = "EmailClaimed"
-fields = [{ name = "customer_id", type = "string" }, { name = "email", type = "string" }]
-tags = { customer = "customer_id", email = "email" }
-sensitive = [{ field = "email", subject_key = "customer", subject_field = "customer_id" }]
-```
-
-The `decide_*` functions stay hand-written. Complete example:
-`skilj-demo/tests/customers.skilj.toml` with `skilj-demo/tests/customers.rs`.
-
-To correct values, set `retractions = true` at the top of the file and
-`retractable = true` on a command: its `decide_*` gets `Retractable<...Event>`, and
-its query items read the retractions too, so they can't have `latest`. Example:
-`skilj-demo/tests/seats.skilj.toml` with `skilj-demo/tests/seats.rs`.
 
 ## The key
 

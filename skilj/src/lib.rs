@@ -104,7 +104,10 @@
 //!
 //! The generated project's `wallet.rs` has the complete version, with a
 //! `Withdraw` that rejects an overdraft against the balance folded from the
-//! matching events, and a `Projection`.
+//! matching events, and a `Projection`. Generated with `--define domain=toml`,
+//! it declares the event and command types in `wallet.skilj.toml` instead,
+//! from which `skilj-codegen` generates them, and has the `decide_*`
+//! functions and the `Projection` in `wallet/mod.rs`.
 //!
 //! # A server
 //!

@@ -11,15 +11,23 @@
 # patched in. Pass --published to build against crates.io instead, for
 # the check after a release. Needs a Docker daemon.
 #
-# Usage: scripts/check-template-docker.sh [--published]
+# --domain picks the template's variant, as scripts/check-template.sh's
+# does (docs/architecture.md §260): rust (the default) or toml, whose
+# build.rs and skilj-codegen build-dependency the image's build runs too.
+#
+# Usage: scripts/check-template-docker.sh [--published] [--domain rust|toml]
 #        [--cache-from SPEC] [--cache-to SPEC]
 set -euo pipefail
 
 published=false
+domain=rust
 cache_args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --published) published=true ;;
+        --domain)
+            [[ $# -ge 2 && ( "$2" == rust || "$2" == toml ) ]] || { echo 'check-template-docker: --domain needs rust or toml' >&2; exit 2; }
+            domain="$2"; shift ;;
         --cache-from|--cache-to)
             [[ $# -ge 2 && -n "$2" ]] || { echo "check-template-docker: $1 needs a cache specification" >&2; exit 2; }
             cache_args+=("$1" "$2"); shift ;;
@@ -37,13 +45,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-cp -r "$root/templates/skilj-template" "$work/app"
+"$root/scripts/template-generate.sh" "$domain" "$work/app"
 cd "$work/app"
-grep -rl '{{' . | xargs sed -i 's/{{project-name}}/template-check/g; s/{{crate_name}}/template_check/g'
-if grep -rn '{{' . ; then
-    echo "check-template-docker: unfilled placeholders left (see above)" >&2
-    exit 1
-fi
 
 if ! $published; then
     # The Dockerfile's `COPY . .` carries the workspace into the build.
@@ -68,7 +71,8 @@ workspace = re.sub(r'path = "([^"\n]+)"', r'path = "skilj-workspace/\1"', worksp
 app = Path("Cargo.toml")
 # Direct path dependencies let cargo-chef mask local package versions along
 # with their consumers; registry patches alone retain incompatible versions.
-contents = re.sub(r'(?m)^(skilj(?:-core|-test-fixture)?) = "[^"\n]+"$',
+# The toml variant's skilj-codegen build-dependency too.
+contents = re.sub(r'(?m)^(skilj(?:-core|-test-fixture|-codegen)?) = "[^"\n]+"$',
                   r'\1 = { path = "skilj-workspace/\1" }', app.read_text())
 app.write_text(contents + "\n" + workspace)
 manifest.unlink()
@@ -100,4 +104,4 @@ if [[ $status -eq 0 ]]; then
     echo "check-template-docker: the server exited 0 with no DATABASE_URL" >&2
     exit 1
 fi
-echo "check-template-docker: OK (image built; the server started and refused to run without DATABASE_URL: ${output##*$'\n'})"
+echo "check-template-docker: OK ($domain: image built; the server started and refused to run without DATABASE_URL: ${output##*$'\n'})"

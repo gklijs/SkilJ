@@ -53,7 +53,7 @@ test('no records: says so, with the suite command', () => {
   assert.match(text, /summarize\.mjs --write/);
 });
 
-test('renders a pass rate per task, agent, model and linked, with the latest run', () => {
+test('renders a pass rate per task, variant, agent, model and linked, with the latest run', () => {
   const text = render([
     record({ startedAt: '2026-11-20T10:00:00Z', passed: false }),
     record({ startedAt: '2026-11-21T10:00:00Z', passed: true, skiljCommit: 'aaaaaaaabbbb', dirty: true }),
@@ -61,19 +61,31 @@ test('renders a pass rate per task, agent, model and linked, with the latest run
     record({ agent: 'codex', model: 'gpt-6', task: 'evolve-event', passed: false }),
   ]);
   const lines = text.split('\n');
-  assert.equal(lines[0], '| Task | Agent | Model | Linked | Passed | Latest run | skilj commit | Guides |');
-  assert.ok(lines.includes('| `add-command` | claude | claude-opus-5-5 | no | 1/2 | 2026-11-21 pass | aaaaaaaa+dirty | fedcba98 |'), text);
-  assert.ok(lines.includes('| `add-command` | claude | claude-opus-5-5 | yes | 1/1 | 2026-11-19 pass | 01234567 | fedcba98 |'), text);
-  assert.ok(lines.includes('| `evolve-event` | codex | gpt-6 | no | 0/1 | 2026-11-20 fail | 01234567 | fedcba98 |'), text);
+  assert.equal(lines[0], '| Task | Variant | Agent | Model | Linked | Passed | Latest run | skilj commit | Guides |');
+  assert.ok(lines.includes('| `add-command` | rust | claude | claude-opus-5-5 | no | 1/2 | 2026-11-21 pass | aaaaaaaa+dirty | fedcba98 |'), text);
+  assert.ok(lines.includes('| `add-command` | rust | claude | claude-opus-5-5 | yes | 1/1 | 2026-11-19 pass | 01234567 | fedcba98 |'), text);
+  assert.ok(lines.includes('| `evolve-event` | rust | codex | gpt-6 | no | 0/1 | 2026-11-20 fail | 01234567 | fedcba98 |'), text);
   assert.equal(lines.length, 5);
+});
+
+test('each variant has rows of its own; a record without one is rust', () => {
+  const text = render([
+    record({ passed: true }),
+    record({ variant: 'rust', passed: false, startedAt: '2026-11-21T10:00:00Z' }),
+    record({ variant: 'toml', passed: true }),
+  ]);
+  const lines = text.split('\n');
+  assert.ok(lines.includes('| `add-command` | rust | claude | claude-opus-5-5 | no | 1/2 | 2026-11-21 fail | 01234567 | fedcba98 |'), text);
+  assert.ok(lines.includes('| `add-command` | toml | claude | claude-opus-5-5 | no | 1/1 | 2026-11-20 pass | 01234567 | fedcba98 |'), text);
+  assert.equal(lines.length, 4);
 });
 
 test('the harness agents are left out unless --baselines', () => {
   const records = [record({ agent: 'none', model: null, passed: false }), record({ agent: 'reference', model: null })];
   assert.match(render(records), /No runs recorded yet/);
   const text = render(records, { baselines: true });
-  assert.match(text, /\| none \| - \| no \| 0\/1 \|/);
-  assert.match(text, /\| reference \| - \| no \| 1\/1 \|/);
+  assert.match(text, /\| rust \| none \| - \| no \| 0\/1 \|/);
+  assert.match(text, /\| rust \| reference \| - \| no \| 1\/1 \|/);
 });
 
 test('a record of an unknown format is refused', () => {
@@ -90,7 +102,7 @@ test('--write fills the markers and --check tells a stale scoreboard', () => {
     assert.equal(main(['--results', dir, '--doc', doc, '--check']), 1);
     assert.equal(main(['--results', dir, '--doc', doc, '--write']), 0);
     const written = readFileSync(doc, 'utf8');
-    assert.match(written, /\| `add-command` \| claude \|/);
+    assert.match(written, /\| `add-command` \| rust \| claude \|/);
     assert.match(written, /After\.\n$/);
     assert.equal(main(['--results', dir, '--doc', doc, '--check']), 0);
   });
@@ -154,6 +166,9 @@ test('a record lists every step, unrun where the run did not get to it', () => {
   const passed = buildRecord({ ...meta, failure: null }, check, '');
   assert.equal(passed.passed, true);
   assert.equal(passed.format, 1);
+  // The template variant: rust when the run doesn't say.
+  assert.equal(passed.variant, 'rust');
+  assert.equal(buildRecord({ ...meta, failure: null, variant: 'toml' }, check, '').variant, 'toml');
   const failing = buildRecord({ ...meta, failure: null }, { steps: { ...check.steps, acceptance: 'fail' }, failure: 'acceptance: the acceptance tests fail' }, '');
   assert.equal(failing.passed, false);
   assert.equal(failing.failure, 'check: acceptance: the acceptance tests fail');

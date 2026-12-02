@@ -1,5 +1,11 @@
 # `CommandType`
 
+In a bounded context with a `.skilj.toml`, the payload, tags,
+`sensitive`/`blobs`, `rest_trigger_allowed` and the consistency query
+(`[[command_type.query]]`, `reads_nothing`) are declared there, and only the
+`decide_<command>` function is Rust (the `skilj` skill, "First: is there a
+.skilj.toml?"). What follows explains what each part does either way.
+
 The one place real domain logic lives - `decide()`. Everything else in
 skilj (event storage, projections, the GraphQL/REST surfaces) is
 generic; `decide()` is the plugged-in, bounded-context-specific part.
