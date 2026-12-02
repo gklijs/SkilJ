@@ -107,7 +107,9 @@ else
 fi
 
 # Fills cargo-generate's two built-in placeholders and declares a standalone
-# workspace, as scripts/check-template.sh does.
+# workspace, as scripts/check-template.sh does. Only for the older release's
+# template, which has no other placeholder; this workspace's is generated
+# with cargo-generate (scripts/template-generate.sh).
 generate() {
     local app="$1"
     (
@@ -149,10 +151,11 @@ if [[ -n "$new_cache" ]]; then
 else
     new_app="$cache_dir/new"
     new_target="$cache_dir/new-build"
-    rm -rf "$new_app"
-    cp -r "$root/templates/skilj-template" "$new_app"
-    generate "$new_app"
+    # The default variant (domain=rust), the one the older release had.
+    "$root/scripts/template-generate.sh" rust "$new_app" upgrade-pair
     cat >> "$new_app/Cargo.toml" <<EOF
+
+[workspace]
 
 [patch.crates-io]
 skilj = { path = "$root/skilj" }

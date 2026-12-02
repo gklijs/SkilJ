@@ -21,10 +21,41 @@ description: >
 # skilj
 
 A skilj bounded context is built from three kinds of Rust types you
-implement traits for - never a config file, never generated boilerplate
-you then edit. This skill covers adding one of each to a bounded context
-that already exists. See `references/registration.md` for what "already
-exists" requires.
+implement traits for. Their shapes can be written by hand, or declared in a
+`.skilj.toml` file from which `skilj-codegen` generates the Rust at build
+time. This skill covers adding one of each to a bounded context that
+already exists. See `references/registration.md` for what "already exists"
+requires.
+
+## First: is there a .skilj.toml?
+
+If the bounded context has a `src/*.skilj.toml` (a project generated with
+`--define domain=toml` has `src/wallet.skilj.toml`), its event and command
+types are declared there, and `build.rs` generates them:
+
+- A new event or command type, a new field, a tag, a sensitive field, a
+  blob field or a uniqueness rule goes in the `.skilj.toml`. Then run
+  `cargo check`: `build.rs` regenerates the types and fails with
+  skilj-codegen's diagnostics. `skilj-codegen check src/wallet.skilj.toml`
+  reports the same without building.
+- What stays Rust, in the module that includes the generated file
+  (`src/wallet/mod.rs`): each command's `decide_<command>` function, which
+  the generated `decide()` calls (`DepositMoney` calls
+  `decide_deposit_money`), every projection, and the tests. Write those as
+  this skill shows, against the generated names: the `<Name>Payload`
+  structs and the `<BoundedContext>Event` enum (`WalletEvent` for
+  `bounded_context = "wallet"`), whose arms `try_from_event` already
+  decodes.
+- A `.skilj.toml` field is `string`, `i64`, `bool` or `blob`, nothing
+  else. A type that needs an optional field, a list, a nested struct or an
+  enum is hand-written Rust, and so is the rest of its bounded context:
+  generate the Rust once (`skilj-codegen generate src/wallet.skilj.toml
+  --output <file>`), put it where the module's `include!` line was, delete
+  the `.skilj.toml`, its `generate` line in `build.rs` (`build.rs` itself
+  when it was the only one) and the `skilj-codegen` build-dependency, and
+  go on in Rust with the rest of this skill.
+
+Without a `.skilj.toml`, everything below is Rust you write.
 
 ## Decision tree
 
@@ -110,8 +141,10 @@ impl EventType for MoneyDeposited {
 Real, complete example (all three types, one bounded context):
 `skilj-demo/src/banking.rs`. Every reference file below excerpts from it
 rather than inventing a separate example. A project generated from
-skilj-template has the same shape in its own `src/wallet.rs`, with tests
-in `tests/wallet_fixture.rs`: read that one instead.
+skilj-template has the same shape in its own `src/wallet.rs` (or, with
+`--define domain=toml`, in `src/wallet.skilj.toml` and the `decide_*`
+functions and projection of `src/wallet/mod.rs`), with tests in
+`tests/wallet_fixture.rs`: read that one instead.
 
 ## Registration in one line
 

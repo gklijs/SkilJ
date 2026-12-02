@@ -183,6 +183,22 @@ README.md, "Status and stability").
 
 ### Added
 
+- The template's wallet from a `.skilj.toml` (#226, docs/architecture.md
+  §260): `cargo generate ... --define domain=toml` generates
+  `templates/skilj-template` with the wallet's event and command types
+  declared in `src/wallet.skilj.toml`, a `build.rs` that generates them with
+  `skilj-codegen`, and the decisions and projection in `src/wallet/mod.rs`.
+  The default, `domain=rust`, is the hand-written `src/wallet.rs` as before.
+  The `skilj`, `skilj-uniqueness` and `skilj-large-payloads` guides start
+  with what to change in a `.skilj.toml` (and `skilj-codegen check`), keeping
+  Rust for what one can't express; docs/agent-guidance.md describes the
+  trade-offs of the two variants. The agent guides' evaluation tasks that
+  add or change types run on both variants, and result records and the
+  scoreboard carry the variant. `scripts/agent-guides/check.mjs` checks the
+  `.skilj.toml` keys a guide shows against `skilj-codegen`'s format. The
+  template checks now generate with cargo-generate
+  (`scripts/template-generate.sh`, 0.23.14 in CI).
+
 - `doctor` (#225, docs/architecture.md §259): `SkiljBuilder::doctor` checks
   whether an application's types will work before a server starts, and
   writes nothing. It reports every problem as a finding with a stable code,

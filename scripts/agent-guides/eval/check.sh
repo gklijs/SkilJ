@@ -21,8 +21,11 @@
 # summary lists every step; the exit code is 1 when any failed. --result
 # FILE writes the outcome as JSON, for run.sh's record.
 #
-# --solution copies fixtures/<task>/ in and applies solutions/<task>.patch
-# first, and afterwards puts the project back exactly as it was (every
+# --solution copies fixtures/<task>/ in and applies the task's reference
+# solution first - solutions/<task>.patch, or for --variant toml (the
+# project is the template's toml variant, docs/architecture.md §260)
+# solutions/<task>.toml.patch where there is one (lib.sh eval_solution) -
+# and afterwards puts the project back exactly as it was (every
 # top-level path but target/ and .git, Cargo.toml and Cargo.lock
 # included), on success and failure alike. CI does that for every task
 # (check-solutions.sh), so a guide, the template and the API can't drift
@@ -34,7 +37,7 @@
 # holds it, unless run.sh, which holds it already, passed it on.
 #
 # Usage: scripts/agent-guides/eval/check.sh <task> <project-dir> [--solution] [--run]
-#        [--result FILE] [--logs DIR]
+#        [--variant rust|toml] [--result FILE] [--logs DIR]
 #        <task>: a name in tasks/ (ls scripts/agent-guides/eval/tasks)
 #        --logs DIR: keep the test and server logs there
 set -uo pipefail
@@ -44,9 +47,10 @@ here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/lib.sh"
 root="$eval_root"
 
-usage='eval-check: usage: check.sh <task> <project-dir> [--solution] [--run] [--result FILE] [--logs DIR]'
+usage='eval-check: usage: check.sh <task> <project-dir> [--solution] [--run] [--variant rust|toml] [--result FILE] [--logs DIR]'
 task="${1:-}"
 app="${2:-}"
+variant=rust
 solution=false
 run=false
 result_file=
@@ -56,6 +60,9 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --solution) solution=true ;;
         --run) run=true ;;
+        --variant)
+            [[ $# -ge 2 && ( "$2" == rust || "$2" == toml ) ]] || { echo "$usage" >&2; exit 2; }
+            variant="$2"; shift ;;
         --result)
             [[ $# -ge 2 && -n "$2" ]] || { echo "$usage" >&2; exit 2; }
             result_file="$2"; shift ;;
@@ -68,6 +75,8 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$task" && -f "$here/tasks/$task.md" ]] || { echo "eval-check: no task '$task'" >&2; exit 2; }
 [[ -f "$app/Cargo.toml" ]] || { echo "eval-check: $app is not a project" >&2; exit 2; }
+eval_variants "$task" | grep -qx "$variant" ||
+    { echo "eval-check: $task doesn't run on the $variant variant (lib.sh eval_variants)" >&2; exit 2; }
 app="$(cd "$app" && pwd)"
 [[ -z "$result_file" ]] || result_file="$(cd "$(dirname "$result_file")" && pwd)/$(basename "$result_file")"
 [[ -z "$logs_dir" ]] || { mkdir -p "$logs_dir" && logs_dir="$(cd "$logs_dir" && pwd)"; }
@@ -167,11 +176,11 @@ finish() {
     if [[ -n "$result_file" ]]; then
         local pairs=()
         for name in "${steps[@]}"; do pairs+=("$name=${status[$name]:-unrun}"); done
-        TASK="$task" FAILURE="$first_failure" python3 - "$result_file" "${pairs[@]}" <<'EOF'
+        TASK="$task" VARIANT="$variant" FAILURE="$first_failure" python3 - "$result_file" "${pairs[@]}" <<'EOF'
 import json, os, sys
 steps = dict(pair.split("=", 1) for pair in sys.argv[2:])
 with open(sys.argv[1], "w") as out:
-    json.dump({"task": os.environ["TASK"], "steps": steps,
+    json.dump({"task": os.environ["TASK"], "variant": os.environ["VARIANT"], "steps": steps,
                "failure": os.environ["FAILURE"] or None}, out, indent=2)
     out.write("\n")
 EOF
@@ -193,7 +202,7 @@ if $solution; then
     mkdir -p "$work/snapshot"
     find "$app" -mindepth 1 -maxdepth 1 ! -name target ! -name .git -exec cp -a {} "$work/snapshot/" \;
     if [[ -d "$here/fixtures/$task" ]]; then cp -a "$here/fixtures/$task/." "$app/"; fi
-    if ! patch -p1 --quiet --forward < "$here/solutions/$task.patch"; then
+    if ! patch -p1 --quiet --forward < "$(eval_solution "$task" "$variant")"; then
         first_failure="solution: the reference solution no longer applies to the template: redo it and record it again (record-solution.sh)"
         echo "eval-check: $task: $first_failure" >&2
         finish
@@ -212,9 +221,10 @@ step own-tests own_tests
 
 tests_added() {
     local before after
-    # The template's tests; none of them is gated on a feature or ignored.
-    before="$(cat "$root"/templates/skilj-template/src/*.rs "$root"/templates/skilj-template/tests/*.rs |
-        grep -cE '#\[(tokio::)?test')"
+    # The template's tests, of either variant; none of them is gated on a
+    # feature or ignored.
+    before="$(cat "$root"/templates/skilj-template/src/*.rs "$root"/templates/skilj-template/src/*/*.rs \
+        "$root"/templates/skilj-template/tests/*.rs | grep -cE '#\[(tokio::)?test')"
     # Those of the project that passed: a test gated on `local` or
     # #[ignore]d doesn't count.
     after="$(grep -hoE '^test result: [A-Za-z]+\. [0-9]+ passed' "$work/own-tests.log" 2>/dev/null |

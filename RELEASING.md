@@ -51,7 +51,10 @@ the same reason `skilj-tui`/`skilj-inspector` need no entry).
    Review its diff: only the first line should change, unless the
    release changes what either surface answers.
 4. Point `templates/skilj-template/Cargo.toml`'s `skilj`/`skilj-core`
-   requirements at the new version, in the same commit as the bump.
+   requirements at the new version, in the same commit as the bump, and
+   with them `skilj-test-fixture` and the `skilj-codegen` build-dependency
+   of the template's toml variant (inside its `{%- if domain == "toml" %}`,
+   docs/architecture.md §260).
    CI's `scripts/check-template.sh` builds the template against the
    workspace through a `[patch.crates-io]`, which Cargo only applies
    when the workspace version satisfies the requirement - so the two
@@ -208,9 +211,11 @@ root available; wherever the publish actually runs needs this too,
 - The first release of a crate (`skilj-blob-s3` in 0.3.0) gives
   `cargo semver-checks` a baseline: drop it from the `--exclude` list of
   the semver step in `.github/workflows/ci.yml`.
-- Run `scripts/check-template.sh --published` - it generates the
-  template and builds it against what crates.io now serves (step 4 of
-  "Version sync" already pointed it at the new version). Then
+- Run `scripts/check-template.sh --published` and
+  `scripts/check-template.sh --published --domain toml` - they generate
+  the template's two variants and build them against what crates.io now
+  serves (step 4 of "Version sync" already pointed it at the new version;
+  the toml variant needs the published `skilj-codegen`). Then
   `scripts/agent-guides/eval/check-solutions.sh --published`: the agent
   guides are in the published `skilj` crate, and the evaluation tasks'
   reference solutions pass against it (docs/agent-guidance.md). 0.0.8 shipped

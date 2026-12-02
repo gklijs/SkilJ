@@ -1,0 +1,316 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -28,10 +28,6 @@
+ [dev-dependencies]
+ skilj-test-fixture = "0.5.0"
+ 
+-[build-dependencies]
+-# build.rs generates src/wallet.skilj.toml's event and command types.
+-skilj-codegen = "0.5.0"
+-
+ [package.metadata.cargo-machete]
+ # jiff, and schemars's `jiff02` feature above, are for the date fields a project adds.
+ ignored = ["jiff"]
+--- a/build.rs
++++ /dev/null
+@@ -1,27 +0,0 @@
+-//! Generates the wallet's event and command types from
+-//! `src/wallet.skilj.toml` into `$OUT_DIR/wallet_generated.rs`, which
+-//! `src/wallet/mod.rs` includes. It runs on every build in which the
+-//! `.skilj.toml` changed, so the types can't drift from the file; a file
+-//! skilj-codegen refuses fails the build with its diagnostics.
+-//!
+-//! A second bounded context declared in a `.skilj.toml` is one more
+-//! `generate(...)` line here.
+-
+-use std::path::PathBuf;
+-
+-fn main() {
+-    generate("src/wallet.skilj.toml", "wallet_generated.rs");
+-}
+-
+-fn generate(toml_path: &str, output: &str) {
+-    println!("cargo:rerun-if-changed={toml_path}");
+-
+-    let toml_source = std::fs::read_to_string(toml_path)
+-        .unwrap_or_else(|e| panic!("failed to read {toml_path}: {e}"));
+-    let generated = skilj_codegen::generate(&toml_source)
+-        .unwrap_or_else(|e| panic!("skilj-codegen refused {toml_path}:\n{e}"));
+-
+-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo always sets OUT_DIR"));
+-    std::fs::write(out_dir.join(output), generated)
+-        .unwrap_or_else(|e| panic!("failed to write {output} to OUT_DIR: {e}"));
+-}
+diff -ruN a/src/wallet/mod.rs b/src/wallet/mod.rs
+--- a/src/wallet/mod.rs
++++ b/src/wallet/mod.rs
+@@ -7,15 +7,11 @@
+ //! skilj repository) - see docs/architecture.md there for the full
+ //! reasoning behind this shape.
+ //!
+-//! The shapes are declared in `src/wallet.skilj.toml`: `build.rs`
+-//! generates from it the payload structs (`DepositedPayload`,
+-//! `DepositPayload`, ...), the `EventType`/`CommandType` impls with their
+-//! tags, `BOUNDED_CONTEXT`, and the `WalletEvent` enum with its
+-//! `try_from_event`, included below. A new event or command type, or a
+-//! new field, goes in that file. What is written here is what a
+-//! `.skilj.toml` can't say: each command's `decide_<command>` function,
+-//! which the generated `CommandType::decide()` calls, and the `Balance`
+-//! projection.
++//! The event and command types were generated from a `.skilj.toml` once
++//! (`skilj-codegen generate`), and are hand-written Rust since
++//! `Deposited` got an optional field, which a `.skilj.toml` can't declare.
++//! Each generated `CommandType::decide()` calls the `decide_<command>`
++//! function below it.
+ //!
+ //! There's no separate "open wallet" step: the first `Deposit` for a
+ //! given `wallet_id` is what brings it into existence - `decide()`
+@@ -27,7 +23,107 @@
+ use skilj::{auto_register, Projection};
+ use skilj_core::shared::{CommandDecision, EventSpec};
+ 
+-include!(concat!(env!("OUT_DIR"), "/wallet_generated.rs"));
++// --- event and command types ---
++
++pub const BOUNDED_CONTEXT: &str = "wallet";
++#[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::schemars::JsonSchema)]
++pub struct DepositedPayload {
++    pub wallet_id: String,
++    pub amount: i64,
++    /// What the deposit was for. Deposits stored before this field have none.
++    pub reference: Option<String>,
++}
++pub struct Deposited;
++#[::skilj::auto_register(BOUNDED_CONTEXT)]
++impl ::skilj::EventType for Deposited {
++    type Payload = DepositedPayload;
++    const NAME: &'static str = "Deposited";
++    fn tag_mappings() -> Vec<::skilj_core::shared::TagMapping> {
++        Vec::from([::skilj_core::shared::TagMapping::new("wallet", "wallet_id")])
++    }
++}
++#[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::schemars::JsonSchema)]
++pub struct WithdrawnPayload {
++    pub wallet_id: String,
++    pub amount: i64,
++}
++pub struct Withdrawn;
++#[::skilj::auto_register(BOUNDED_CONTEXT)]
++impl ::skilj::EventType for Withdrawn {
++    type Payload = WithdrawnPayload;
++    const NAME: &'static str = "Withdrawn";
++    fn tag_mappings() -> Vec<::skilj_core::shared::TagMapping> {
++        Vec::from([::skilj_core::shared::TagMapping::new("wallet", "wallet_id")])
++    }
++}
++#[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::schemars::JsonSchema)]
++pub struct DepositPayload {
++    pub wallet_id: String,
++    pub amount: i64,
++    pub reference: Option<String>,
++}
++pub struct Deposit;
++#[::skilj::auto_register(BOUNDED_CONTEXT)]
++impl ::skilj::CommandType for Deposit {
++    type Payload = DepositPayload;
++    type Event = WalletEvent;
++    const NAME: &'static str = "Deposit";
++    fn tag_mappings() -> Vec<::skilj_core::shared::TagMapping> {
++        Vec::from([::skilj_core::shared::TagMapping::new("wallet", "wallet_id")])
++    }
++    fn rest_trigger_allowed() -> bool {
++        true
++    }
++    fn decide(
++        payload: &Self::Payload,
++        matching_events: &[Self::Event],
++    ) -> ::skilj_core::shared::CommandDecision {
++        decide_deposit(payload, matching_events)
++    }
++}
++#[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize, ::schemars::JsonSchema)]
++pub struct WithdrawPayload {
++    pub wallet_id: String,
++    pub amount: i64,
++}
++pub struct Withdraw;
++#[::skilj::auto_register(BOUNDED_CONTEXT)]
++impl ::skilj::CommandType for Withdraw {
++    type Payload = WithdrawPayload;
++    type Event = WalletEvent;
++    const NAME: &'static str = "Withdraw";
++    fn tag_mappings() -> Vec<::skilj_core::shared::TagMapping> {
++        Vec::from([::skilj_core::shared::TagMapping::new("wallet", "wallet_id")])
++    }
++    fn rest_trigger_allowed() -> bool {
++        true
++    }
++    fn decide(
++        payload: &Self::Payload,
++        matching_events: &[Self::Event],
++    ) -> ::skilj_core::shared::CommandDecision {
++        decide_withdraw(payload, matching_events)
++    }
++}
++pub enum WalletEvent {
++    Deposited(DepositedPayload),
++    Withdrawn(WithdrawnPayload),
++}
++impl ::skilj_core::plugin::BoundedContextEvent for WalletEvent {
++    fn try_from_event(
++        event: &::skilj_core::event_store::Event,
++    ) -> Option<Result<Self, ::serde_json::Error>> {
++        match event.event_type.name.as_str() {
++            "Deposited" => {
++                Some(::serde_json::from_str(&event.payload).map(WalletEvent::Deposited))
++            }
++            "Withdrawn" => {
++                Some(::serde_json::from_str(&event.payload).map(WalletEvent::Withdrawn))
++            }
++            _ => None,
++        }
++    }
++}
+ 
+ fn balance_of(matching_events: &[WalletEvent]) -> i64 {
+     matching_events.iter().fold(0i64, |balance, event| match event {
+@@ -51,6 +147,7 @@
+             payload: serde_json::json!({
+                 "wallet_id": payload.wallet_id,
+                 "amount": payload.amount,
++                "reference": payload.reference,
+             }),
+         }],
+     }
+diff -ruN a/src/wallet.skilj.toml b/src/wallet.skilj.toml
+--- a/src/wallet.skilj.toml
++++ /dev/null
+@@ -1,48 +0,0 @@
+-# The wallet bounded context's event and command types. build.rs turns this
+-# file into Rust on every build (skilj-codegen), into
+-# $OUT_DIR/wallet_generated.rs, which src/wallet/mod.rs includes: the
+-# payload structs, the EventType and CommandType impls, and the WalletEvent
+-# enum with its try_from_event. What stays hand-written, in
+-# src/wallet/mod.rs, is the logic: decide_deposit and decide_withdraw (each
+-# generated CommandType::decide() calls decide_<command in snake_case>),
+-# and the Balance projection.
+-#
+-# After a change, `cargo check` regenerates the types and fails with
+-# skilj-codegen's diagnostics; `skilj-codegen check src/wallet.skilj.toml`
+-# reports the same without building.
+-
+-bounded_context = "wallet"
+-
+-[[event_type]]
+-name = "Deposited"
+-fields = [
+-    { name = "wallet_id", type = "string" },
+-    { name = "amount", type = "i64" },
+-]
+-tags = { wallet = "wallet_id" }
+-
+-[[event_type]]
+-name = "Withdrawn"
+-fields = [
+-    { name = "wallet_id", type = "string" },
+-    { name = "amount", type = "i64" },
+-]
+-tags = { wallet = "wallet_id" }
+-
+-[[command_type]]
+-name = "Deposit"
+-rest_trigger_allowed = true
+-fields = [
+-    { name = "wallet_id", type = "string" },
+-    { name = "amount", type = "i64" },
+-]
+-tags = { wallet = "wallet_id" }
+-
+-[[command_type]]
+-name = "Withdraw"
+-rest_trigger_allowed = true
+-fields = [
+-    { name = "wallet_id", type = "string" },
+-    { name = "amount", type = "i64" },
+-]
+-tags = { wallet = "wallet_id" }
+diff -ruN a/tests/wallet_fixture.rs b/tests/wallet_fixture.rs
+--- a/tests/wallet_fixture.rs
++++ b/tests/wallet_fixture.rs
+@@ -16,20 +16,43 @@
+         .when(DepositPayload {
+             wallet_id: "a".into(),
+             amount: 100,
++            reference: None,
+         })
+         .then_accepted(vec![EventSpec {
+             event_type: "Deposited".into(),
+-            payload: serde_json::json!({ "wallet_id": "a", "amount": 100 }),
++            payload: serde_json::json!({ "wallet_id": "a", "amount": 100, "reference": null }),
+         }]);
+ }
+ 
+ #[test]
++fn deposit_records_its_reference() {
++    GivenCommandEvents::<Deposit>::new()
++        .when(DepositPayload {
++            wallet_id: "a".into(),
++            amount: 100,
++            reference: Some("rent".into()),
++        })
++        .then_accepted(vec![EventSpec {
++            event_type: "Deposited".into(),
++            payload: serde_json::json!({ "wallet_id": "a", "amount": 100, "reference": "rent" }),
++        }]);
++}
++
++#[test]
++fn deposit_stored_before_references_still_reads() {
++    let stored = serde_json::json!({ "wallet_id": "a", "amount": 100 });
++    let payload: DepositedPayload = serde_json::from_value(stored).unwrap();
++    assert_eq!(payload.reference, None);
++}
++
++#[test]
+ fn deposit_of_a_non_positive_amount_is_rejected() {
+     for amount in [0, -1] {
+         GivenCommandEvents::<Deposit>::new()
+             .when(DepositPayload {
+                 wallet_id: "a".into(),
+                 amount,
++                reference: None,
+             })
+             .then_rejected("invalid_amount");
+     }
+@@ -41,6 +64,7 @@
+         .event(WalletEvent::Deposited(DepositedPayload {
+             wallet_id: "a".into(),
+             amount: 100,
++            reference: None,
+         }))
+         .when(WithdrawPayload {
+             wallet_id: "a".into(),
+@@ -59,6 +83,7 @@
+         .event(WalletEvent::Deposited(DepositedPayload {
+             wallet_id: "a".into(),
+             amount: 100,
++            reference: None,
+         }))
+         .event(WalletEvent::Withdrawn(WithdrawnPayload {
+             wallet_id: "a".into(),
+@@ -77,6 +102,7 @@
+         .event(WalletEvent::Deposited(DepositedPayload {
+             wallet_id: "a".into(),
+             amount: 100,
++            reference: None,
+         }))
+         .event(WalletEvent::Withdrawn(WithdrawnPayload {
+             wallet_id: "a".into(),
+@@ -113,6 +139,7 @@
+         .event(WalletEvent::Deposited(DepositedPayload {
+             wallet_id: "a".into(),
+             amount: 100,
++            reference: None,
+         }))
+         .when(WithdrawPayload {
+             wallet_id: "a".into(),

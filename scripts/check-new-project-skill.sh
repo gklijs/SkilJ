@@ -5,9 +5,12 @@
 # The skill's commands are its ```sh blocks that start with `# step: NAME`:
 #
 # - generate: must be the README's `cargo generate` line for
-#   templates/skilj-template, with --name. It isn't run here: cargo-generate
-#   isn't installed in CI, and scripts/check-template.sh already generates
-#   the project the way cargo-generate does (its two placeholders filled).
+#   templates/skilj-template, with --name and --define domain="$DOMAIN" (the
+#   variant, docs/architecture.md §260), and README.md must show
+#   `--define domain=toml`. It isn't run here: scripts/check-template.sh
+#   already generates the project with cargo-generate
+#   (scripts/template-generate.sh), for both variants; the steps below run
+#   on the default one, rust.
 # - guides, test: run as written in that generated project. The guides step
 #   must leave a link to each of the six guides in .claude/skills and
 #   .agents/skills.
@@ -97,8 +100,11 @@ PY
 generate="$(step generate)"
 readme_line="$(grep -o 'cargo generate --git https://github.com/gklijs/SkilJ.git templates/skilj-template' "$root/README.md" | head -n 1)"
 [[ -n "$readme_line" ]] || fail "README.md has no cargo generate line for templates/skilj-template"
-[[ "$generate" == "$readme_line --name \"\$NAME\"" ]] ||
-    fail "the generate step isn't README.md's line with --name \"\$NAME\": $generate"
+[[ "$generate" == "$readme_line --name \"\$NAME\" --define domain=\"\$DOMAIN\"" ]] ||
+    fail "the generate step isn't README.md's line with --name \"\$NAME\" --define domain=\"\$DOMAIN\": $generate"
+grep -q -- '--define domain=toml' "$root/README.md" || fail "README.md doesn't show --define domain=toml"
+grep -q '^domain = .*choices = \["rust", "toml"\], default = "rust"' "$root/templates/skilj-template/cargo-generate.toml" ||
+    fail "templates/skilj-template/cargo-generate.toml has no domain placeholder with choices rust and toml, default rust"
 [[ -f "$root/templates/skilj-template/cargo-generate.toml" ]] || fail "templates/skilj-template is gone"
 
 # --- The generated project --------------------------------------------------

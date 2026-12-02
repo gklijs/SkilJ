@@ -12,6 +12,20 @@
 //   names    every Rust path, snake_case, CamelCase or camelCase name a
 //            guide puts in backticks occurs in the workspace's code, or is
 //            listed in illustrative-names.txt as an example's own name
+//   toml     in a ```toml block of a .skilj.toml (one with a [[event_type]],
+//            [[command_type]] or [[blind_tag]] table, or a bounded_context
+//            key), every table is one skilj-codegen reads and every key,
+//            also inside an inline table such as fields = [{ name, type }],
+//            one its struct in skilj-codegen/src/spec.rs has (the
+//            #[serde(deny_unknown_fields)] structs, with serde's renames);
+//            and a backticked `key = value` in a paragraph or section about
+//            a .skilj.toml is a key of one of them
+//
+// The template's AGENTS.md has a variant of its own text for each value of
+// the template's `domain` placeholder (docs/architecture.md §260): it is
+// checked once rendered for each, and `{% if domain == "toml" %}`,
+// `{% if domain == "rust" %}`, `{% else %}` and `{% endif %}` are the only
+// Liquid tags it may use.
 //   codes    skilj/src/error_codes.md, the one table of codes, lists exactly
 //            the codes the non-test sources produce (docs/architecture.md
 //            §258), with the hint and guide skilj-codegen's CODES and
@@ -82,6 +96,9 @@ export const TEMPLATE = 'templates/skilj-template';
 export const ENTRY_POINTS = ['.claude/skills', '.agents/skills'];
 // The one table of codes, and the two Rust tables of hints and guides.
 export const CODE_TABLE = 'skilj/src/error_codes.md';
+// What a .skilj.toml may contain.
+export const SKILJ_TOML_SPEC = 'skilj-codegen/src/spec.rs';
+export const DOMAINS = ['rust', 'toml'];
 export const CODEGEN_CODES = 'skilj-codegen/src/codes.rs';
 export const CORE_GUIDANCE = 'skilj-core/src/error.rs';
 
@@ -199,8 +216,11 @@ export function claimedNames(line) {
   return names;
 }
 
+// The repository's files: committed or staged, and new ones not ignored, so a
+// change is checked before it is committed.
 function tracked(root) {
-  const result = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 });
+  const result = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+    { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 });
   if (result.status !== 0) throw new Error(`git ls-files failed: ${result.stderr}`);
   return result.stdout.split('\0').filter(Boolean);
 }
@@ -239,6 +259,176 @@ export function corpus(root = ROOT, files = tracked(root)) {
   return words;
 }
 
+
+// --- toml: the keys of a .skilj.toml (skilj-codegen/src/spec.rs) ---
+
+/**
+ * The keys of each `#[serde(deny_unknown_fields)]` struct of spec.rs, as TOML
+ * names them (serde's `rename`), each with the struct its values are tables
+ * of when its type is `Vec<SomeSpec>` of another of them.
+ */
+export function skiljTomlSpec(source) {
+  const structs = new Map();
+  const found = source.matchAll(
+    /#\[serde\(deny_unknown_fields\)\]\s*(?:(?:#\[[^\]]*\]|\/\/\/[^\n]*)\s*)*pub struct (\w+)\s*\{([\s\S]*?)\n\}/g);
+  for (const [, name, body] of found) {
+    const keys = new Map();
+    let rename = null;
+    for (const raw of body.split('\n')) {
+      const line = raw.trim();
+      if (line.startsWith('#[serde(')) {
+        const renamed = /\brename\s*=\s*"([^"]+)"/.exec(line);
+        if (renamed) rename = renamed[1];
+        continue;
+      }
+      const field = /^(?:pub(?:\([^)]*\))?\s+)?(?:r#)?([a-z_][a-z0-9_]*)\s*:\s*(.+?),?$/.exec(line);
+      if (!field) continue;
+      const of = /^Vec<(\w+)>$/.exec(field[2]);
+      keys.set(rename ?? field[1], of ? of[1] : null);
+      rename = null;
+    }
+    structs.set(name, keys);
+  }
+  for (const keys of structs.values()) {
+    for (const [key, of] of keys) if (of && !structs.has(of)) keys.set(key, null);
+  }
+  return { structs, root: 'BoundedContextSpec' };
+}
+
+// String contents blanked, `#` comments dropped: brackets and keys only.
+const tomlCode = line => line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').replace(/#.*$/, '');
+const inlineTableKeys = code => [...code.matchAll(/\{([^{}]*)\}/g)]
+  .flatMap(([, inner]) => [...inner.matchAll(/(?:^|,)\s*([A-Za-z_][\w-]*)\s*=/g)].map(match => match[1]));
+
+/** Whether a ```toml block is a .skilj.toml rather than, say, a Cargo.toml. */
+export function isSkiljToml(code, spec) {
+  const rootKeys = spec.structs.get(spec.root) ?? new Map();
+  return code.split('\n').some(raw => {
+    const line = tomlCode(raw).trim();
+    const header = /^\[\[?\s*([\w.-]+)\s*\]\]?$/.exec(line);
+    if (header) return rootKeys.has(header[1].split('.')[0]) || /^(event|command|blind)_/.test(header[1]);
+    return /^bounded_context\s*=/.test(line);
+  });
+}
+
+/** The problems of one .skilj.toml block: unknown tables, keys and inline-table keys. */
+export function checkSkiljTomlBlock(code, spec, where) {
+  const problems = [];
+  const { structs, root } = spec;
+  let table = root;
+  let tableName = 'the top level';
+  // An array value spanning lines: the struct of its inline tables, and depth.
+  let open = null;
+  const depth = text => (text.match(/\[/g) ?? []).length - (text.match(/\]/g) ?? []).length;
+  const checkInline = (text, of, key, line) => {
+    for (const inner of inlineTableKeys(text)) {
+      if (!structs.get(of).has(inner)) {
+        problems.push(`${where(line)}: \`${inner}\` is no key of a \`${key}\` entry in a .skilj.toml (${SKILJ_TOML_SPEC}: ${of})`);
+      }
+    }
+  };
+  code.split('\n').forEach((raw, offset) => {
+    const code = tomlCode(raw);
+    if (open) {
+      if (open.of) checkInline(code, open.of, open.key, offset);
+      open.depth += depth(code);
+      if (open.depth <= 0) open = null;
+      return;
+    }
+    const line = code.trim();
+    if (!line) return;
+    const header = /^\[\[?\s*([\w.-]+)\s*\]\]?$/.exec(line);
+    if (header) {
+      let current = root;
+      for (const part of header[1].split('.')) {
+        const next = current && structs.get(current)?.get(part);
+        current = next ?? null;
+      }
+      if (!current) {
+        problems.push(`${where(offset)}: \`[[${header[1]}]]\` is no table of a .skilj.toml (${SKILJ_TOML_SPEC})`);
+        table = null;
+      } else {
+        table = current;
+        tableName = `[[${header[1]}]]`;
+      }
+      return;
+    }
+    const assignment = /^([A-Za-z_][\w-]*)\s*=\s*(.*)$/.exec(line);
+    if (!assignment || !table) return;
+    const [, key, value] = assignment;
+    const keys = structs.get(table);
+    if (!keys.has(key)) {
+      problems.push(`${where(offset)}: \`${key}\` is no key of ${tableName} in a .skilj.toml (${SKILJ_TOML_SPEC}: ${table})`);
+      return;
+    }
+    const of = keys.get(key);
+    if (of) checkInline(value, of, key, offset);
+    if (depth(value) > 0) open = { of, key, depth: depth(value) };
+  });
+  return problems;
+}
+
+/** Every key of every struct: what a backticked `key = value` may name. */
+export const skiljTomlKeys = spec => new Set([...spec.structs.values()].flatMap(keys => [...keys.keys()]));
+
+/** The problems of a document's .skilj.toml blocks and of its prose's `key = value`. */
+export function checkSkiljToml({ at, text, spec }) {
+  const problems = [];
+  const { prose, blocks } = splitMarkdown(text);
+  for (const block of blocks) {
+    if (block.lang !== 'toml' || !isSkiljToml(block.code, spec)) continue;
+    problems.push(...checkSkiljTomlBlock(block.code, spec, offset => `${at}:${block.line + offset}`));
+  }
+  // Prose: a paragraph, or a section, that is about a .skilj.toml.
+  const keys = skiljTomlKeys(spec);
+  let section = false;
+  let paragraph = [];
+  const flush = () => {
+    const about = section || paragraph.some(({ text: content }) => content.includes('.skilj.toml'));
+    if (about) {
+      for (const { line, text: content } of paragraph) {
+        for (const [, key] of content.matchAll(/`([a-z_][a-z0-9_]*) = [^`]+`/g)) {
+          if (!keys.has(key)) problems.push(`${at}:${line}: \`${key} = ...\` names no key of a .skilj.toml (${SKILJ_TOML_SPEC})`);
+        }
+      }
+    }
+    paragraph = [];
+  };
+  for (const entry of prose) {
+    const heading = /^#{1,6}\s+(.*)$/.exec(entry.text);
+    if (heading || !entry.text.trim()) flush();
+    if (heading) { section = heading[1].includes('.skilj.toml'); continue; }
+    if (entry.text.trim()) paragraph.push(entry);
+  }
+  flush();
+  return problems;
+}
+
+/**
+ * The template's AGENTS.md for one value of `domain`: the text of the
+ * branches that hold, each tag replaced by nothing. Only `if domain == "x"`,
+ * `else` and `endif`, unnested, are understood; any other tag is a problem.
+ */
+export function renderDomain(text, domain) {
+  const problems = [];
+  let out = '';
+  let keep = [true];
+  let last = 0;
+  for (const match of text.matchAll(/\{%-?\s*(.*?)\s*-?%\}/g)) {
+    if (keep.at(-1)) out += text.slice(last, match.index);
+    last = match.index + match[0].length;
+    const tag = match[1];
+    const line = text.slice(0, match.index).split('\n').length;
+    const test = /^if domain == "(rust|toml)"$/.exec(tag);
+    if (test && keep.length === 1) keep.push(test[1] === domain);
+    else if (tag === 'else' && keep.length === 2) keep[1] = !keep[1];
+    else if (tag === 'endif' && keep.length === 2) keep.pop();
+    else problems.push({ line, tag: match[0] });
+  }
+  if (keep.length !== 1) problems.push({ line: text.split('\n').length, tag: '{% if %} without {% endif %}' });
+  if (keep.at(-1)) out += text.slice(last);
+  return { text: out, problems };
+}
 
 // --- codes: the table, the Rust tables and the producers (docs/architecture.md §258) ---
 
@@ -754,9 +944,11 @@ export function checkCodes({ root, files, documents, guides, nonCodeNames, illus
     const match = /^(.*)_not_found$/.exec(token);
     return match && inventory.instances.has(match[1]);
   };
-  for (const path of documents) {
-    const at = relative(root, path);
-    const text = readFileSync(path, 'utf8');
+  for (const document of documents) {
+    // A path, or a { path, at, text } with the text already read (rendered).
+    const { path, at, text } = typeof document === 'string'
+      ? { path: document, at: relative(root, document), text: readFileSync(document, 'utf8') }
+      : document;
     const fm = /^---\n[\s\S]*?\n---\n/.exec(text);
     const fmLines = fm ? fm[0].split('\n').length - 1 : 0;
     for (const { line, text: content } of splitMarkdown(text).prose) {
@@ -873,13 +1065,27 @@ export function check({ root = ROOT, files = tracked(root), words = corpus(root,
     return null;
   };
 
-  // The template's AGENTS.md makes the same kind of claims as a guide.
-  const documents = walk(guides).filter(file => file.endsWith('.md')).sort();
-  if (agents) documents.push(agentsPath);
-  for (const path of documents) {
-    const at = relative(root, path);
-    const text = readFileSync(path, 'utf8');
+  // The template's AGENTS.md makes the same kind of claims as a guide, once
+  // rendered for each variant of the template.
+  const documents = walk(guides).filter(file => file.endsWith('.md')).sort()
+    .map(path => ({ path, at: relative(root, path), text: readFileSync(path, 'utf8') }));
+  if (agents) {
+    const at = relative(root, agentsPath);
+    for (const domain of DOMAINS) {
+      const rendered = renderDomain(agents, domain);
+      if (domain === DOMAINS[0]) {
+        for (const { line, tag } of rendered.problems) {
+          problems.push(`${at}:${line}: \`${tag}\` is no Liquid tag this check renders: only {% if domain == "rust"|"toml" %}, {% else %} and {% endif %}, unnested`);
+        }
+      }
+      documents.push({ path: agentsPath, at: `${at} (domain=${domain})`, text: rendered.text });
+    }
+  }
+  const specPath = join(root, SKILJ_TOML_SPEC);
+  const spec = existsSync(specPath) ? skiljTomlSpec(readFileSync(specPath, 'utf8')) : null;
+  for (const { path, at, text } of documents) {
     const { prose, blocks } = splitMarkdown(text);
+    if (spec) problems.push(...checkSkiljToml({ at, text, spec }));
 
     for (const { line, text: content } of prose) {
       // links

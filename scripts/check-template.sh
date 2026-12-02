@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Generates templates/skilj-template the way cargo-generate would (its two
-# built-in placeholders filled in), builds it, and runs the README's
+# Generates templates/skilj-template with cargo-generate
+# (scripts/template-generate.sh), builds it, and runs the README's
 # quickstart against it - against this workspace's own crates by default,
 # so a change that breaks the template fails here, before a release rather
 # than for the first user who generates it (docs/architecture.md §105).
@@ -16,7 +16,15 @@
 # Both run the project's doctor (scripts/template-doctor.sh): without a
 # database always, and after the quickstart against its data.
 #
-# Usage: scripts/check-template.sh [--published] [--no-run]
+# --domain picks the template's variant (docs/architecture.md §260): rust
+# (the default), the hand-written src/wallet.rs, or toml,
+# src/wallet.skilj.toml and the build.rs that generates its types. Each
+# variant has a project and a build directory of its own, under --cache-dir
+# as under the temporary directory: app and build for rust, app-toml and
+# build-toml for toml, so one variant's run never removes or reuses the
+# other's.
+#
+# Usage: scripts/check-template.sh [--published] [--no-run] [--domain rust|toml]
 #        [--cache-dir DIR [--prepare-only | --prepared]]
 set -euo pipefail
 
@@ -25,6 +33,7 @@ run=true
 prepare_only=false
 prepared=false
 cache_dir=
+domain=rust
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --published) published=true ;;
@@ -34,6 +43,9 @@ while [[ $# -gt 0 ]]; do
         --cache-dir)
             [[ $# -ge 2 && -n "$2" ]] || { echo 'check-template: --cache-dir needs a directory' >&2; exit 2; }
             cache_dir="$2"; shift ;;
+        --domain)
+            [[ $# -ge 2 && ( "$2" == rust || "$2" == toml ) ]] || { echo 'check-template: --domain needs rust or toml' >&2; exit 2; }
+            domain="$2"; shift ;;
         *) echo "check-template: unknown argument $1" >&2; exit 2 ;;
     esac
     shift
@@ -52,28 +64,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# One project and build directory per variant: app/build, app-toml/build-toml.
+suffix=
+[[ "$domain" == rust ]] || suffix="-$domain"
 # CI uses a stable generated-project path and target directory so Cargo's
 # fingerprints survive between runs. Logs and Postgres data stay temporary.
 if [[ -n "$cache_dir" ]]; then
     mkdir -p "$cache_dir"
     cache_dir="$(cd "$cache_dir" && pwd)"
-    app="$cache_dir/app"
-    export CARGO_TARGET_DIR="$cache_dir/build"
+    app="$cache_dir/app$suffix"
+    export CARGO_TARGET_DIR="$cache_dir/build$suffix"
 else
-    app="$work/app"
-    export CARGO_TARGET_DIR="$work/target"
+    app="$work/app$suffix"
+    export CARGO_TARGET_DIR="$work/target$suffix"
 fi
 
 if ! $prepared; then
     # Only the generated app is replaced; cached build artifacts are its sibling.
-    rm -rf "$app"
-    cp -r "$root/templates/skilj-template" "$app"
+    "$root/scripts/template-generate.sh" "$domain" "$app"
     cd "$app"
-    grep -rl '{{' . | xargs sed -i 's/{{project-name}}/template-check/g; s/{{crate_name}}/template_check/g'
-    if grep -rn '{{' . ; then
-        echo "check-template: unfilled placeholders left (see above)" >&2
-        exit 1
-    fi
     # The persistent generated app may live below the main workspace's target/.
     # Declare a standalone workspace so Cargo does not adopt its ancestor.
     printf '\n[workspace]\n' >> Cargo.toml
@@ -96,6 +105,20 @@ else
     [[ -f "$app/Cargo.toml" ]] || { echo 'check-template: prepare the cached app first' >&2; exit 2; }
     cd "$app"
 fi
+
+# The variant has its own files, and only its own.
+if [[ "$domain" == toml ]]; then
+    [[ -f build.rs && -f src/wallet.skilj.toml && -f src/wallet/mod.rs && ! -e src/wallet.rs ]] ||
+        { echo 'check-template: the toml variant lacks build.rs, src/wallet.skilj.toml or src/wallet/mod.rs, or has src/wallet.rs' >&2; exit 1; }
+    grep -q '^\[build-dependencies\]$' Cargo.toml ||
+        { echo 'check-template: the toml variant has no [build-dependencies]' >&2; exit 1; }
+else
+    [[ -f src/wallet.rs && ! -e build.rs && ! -e src/wallet && ! -e src/wallet.skilj.toml ]] ||
+        { echo 'check-template: the rust variant lacks src/wallet.rs, or has build.rs, src/wallet/ or src/wallet.skilj.toml' >&2; exit 1; }
+    ! grep -q '^\[build-dependencies\]' Cargo.toml ||
+        { echo 'check-template: the rust variant has [build-dependencies]' >&2; exit 1; }
+fi
+
 if $prepare_only; then
     echo "check-template: prepared $app"
     exit 0
@@ -115,7 +138,7 @@ cargo build --bin doctor
 "$template_doctor" --static "$CARGO_TARGET_DIR/debug/doctor" "$work/doctor-static"
 
 if ! $run; then
-    echo "check-template: OK (not run)"
+    echo "check-template: OK ($domain, not run)"
     exit 0
 fi
 
@@ -125,4 +148,4 @@ cargo build --bin server
 # live and a killed server's Postgres (scripts/template-doctor.sh).
 "$template_doctor" --local "$app" "$CARGO_TARGET_DIR" "$work/quickstart"
 
-echo "check-template: OK (quickstart ran: deposit accepted, overdraft rejected; doctor ran)"
+echo "check-template: OK ($domain; quickstart ran: deposit accepted, overdraft rejected; doctor ran)"

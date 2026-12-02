@@ -48,6 +48,59 @@ session inside the generated project and they load as skills.
 run against the generated template, in CI, so the two can't drift
 (architecture.md §252).
 
+## Which variant of the template
+
+The template has a placeholder, `domain`, that decides where the example
+`wallet` bounded context's event and command types are written
+(architecture.md §260):
+
+```sh
+cargo generate --git https://github.com/gklijs/SkilJ.git templates/skilj-template --name my-wallet                     # rust, the default
+cargo generate --git https://github.com/gklijs/SkilJ.git templates/skilj-template --name my-wallet --define domain=toml
+```
+
+- **`rust`** (the default): every type is hand-written in `src/wallet.rs`:
+  the payload structs, the `EventType` and `CommandType` impls with their
+  tags, sensitive and blob fields, the bounded context's event enum and its
+  `try_from_event`, the decisions and the projection.
+- **`toml`**: the event and command types are declared in
+  `src/wallet.skilj.toml`, and `build.rs` generates the Rust from it with
+  `skilj-codegen` on every build. What a `.skilj.toml` can't say stays
+  hand-written in `src/wallet/mod.rs`: each command's `decide_<command>`
+  function, which the generated `decide()` calls, and the projection.
+
+Both define the same Rust names (`wallet::WalletEvent`,
+`wallet::DepositPayload`, ...), so the rest of the project, its tests and
+the evaluation tasks' acceptance tests are the same for both.
+
+The trade-offs:
+
+| | `rust` | `toml` |
+|---|---|---|
+| A new event or command type | A payload struct, an impl, an enum variant and a `try_from_event` arm, kept in step by hand | A table of a few lines; the enum, the decoding and the registration are generated |
+| Mistakes caught | By the compiler and at registration (`cargo run --bin doctor`) | Also by `skilj-codegen check`, before a build, with a code per problem: an undeclared tag field, a sensitive field used as a tag, a misspelled key |
+| What a field can be | Anything serde and `schemars` take: optional, a list, a nested struct, an enum, a date | `string`, `i64`, `bool` or `blob`, always required |
+| Evolving a stored event | Add the field as an `Option<T>` | Not possible in the file: a new field is required, and a required field added to a stored event type is refused. The bounded context moves to Rust first (`skilj-codegen generate` once, then hand-written) |
+| What stays Rust anyway | - | The decisions, the projections, snapshots, scheduling, roles; a `.skilj.toml` describes shapes only |
+| Build | `cargo` alone | A build script, and `skilj-codegen` as a build-dependency |
+| Where to read a type | One file | The shape in the `.skilj.toml`, the logic in `src/wallet/mod.rs`; the generated Rust only under `target/` |
+
+Which kind of domain fits each:
+
+- A domain whose events and commands carry flat, required facts (ids,
+  amounts, names, flags, documents) and whose logic is in the decisions
+  fits `toml`: the shapes stay short and in one place, and only the logic
+  is Rust.
+- A domain with optional or repeated data, nested structures, enumerations
+  or values with a type of their own (a date, a money type), or one whose
+  stored events will gain fields, fits `rust`: those can only be written in
+  Rust, and a `toml` project would move there at the first of them.
+
+A project can also mix: a hand-written bounded context next to one with a
+`.skilj.toml`. The guides start from what the project has: the `skilj`,
+`skilj-uniqueness` and `skilj-large-payloads` guides each open with what to
+change in a `.skilj.toml`, and keep the Rust for what one can't express.
+
 ## How an agent finds them
 
 **Through `AGENTS.md`.** Both agents read it at the start of a session:
@@ -103,6 +156,17 @@ template's `AGENTS.md` with the workspace:
   `§N` names a section (`scripts/check-section-refs.sh`).
 - Every guide is linked from both skill directories and listed in the
   guides' `README.md` and in the template's `AGENTS.md`.
+- `.skilj.toml` keys: in a guide's ` ```toml ` block that is a
+  `.skilj.toml` (it has an `[[event_type]]`, `[[command_type]]` or
+  `[[blind_tag]]` table, or `bounded_context`), every table and every key,
+  also inside an inline table (`fields = [{ name, type }]`,
+  `sensitive = [{ ... }]`), is one `skilj-codegen` reads: a key of the
+  `#[serde(deny_unknown_fields)]` structs of `skilj-codegen/src/spec.rs`.
+  A backticked `key = value` in a paragraph about a `.skilj.toml`
+  (`rest_trigger_allowed = true`) has to be one too.
+- The template's `AGENTS.md` has a text for each variant, chosen with
+  `{% if domain == "toml" %}`; the check renders it for both and checks
+  each, and refuses any other Liquid tag in it.
 - Codes (`codes`, docs/architecture.md §258): `skilj/src/error_codes.md`
   lists exactly the codes the non-test sources produce, read from a fixed
   list of producer forms (the script's header comment has them), with the
@@ -128,18 +192,25 @@ Each is a request as a user would write it, in
 template, with the files it needs (`fixtures/<task>/`) put in the project
 before the agent starts:
 
-| Task | Asks for | What it takes | Guides |
-|---|---|---|---|
-| `add-command` | Closing a wallet, with tests | A command, its event, the enum variant and its decoding, the tag, and two existing commands that now read the new event | `skilj` |
-| `evolve-event` | An optional reference on a deposit, in production | An additive schema change on the event and the command, and old events and old clients that keep working | `skilj` |
-| `sensitive-field` | An owner with an email address that can be forgotten | A sensitive field on the event and on the command, a subject, no tag on the value, and a key provider in the server | `skilj` |
-| `unique-email` | An email address that belongs to one owner across wallets | A blind tag erased with the owner, a consistency query on it, normalization as an email address, a blind index key and a key provider in the server | `skilj-uniqueness` |
-| `attach-document` | A monthly statement PDF on a wallet, erased with its owner | A blob field with a subject on the event and the command, upload first and append second, a key provider | `skilj-large-payloads` |
-| `wallet-statement` | Each wallet's transactions in order, with a running balance | A synchronous projection with keys per wallet | `skilj` (projection.md) |
-| `import-model` | The bounded context an Event Modeling export describes | `skilj-codegen import --from em-json`, a `.skilj.toml` that keeps what the model says, the decisions after its specifications, a second bounded context registered | `skilj-event-modeling` (its import half) |
-| `retry-idempotent` | A client that retries a deposit without booking it twice | An `Idempotency-Key` per deposit, retries on transport errors and 5xx only, the retention window | `skilj-temporal` (its first half: a command submitted idempotently) |
-| `second-context` | A rewards bounded context next to wallet | A bounded context created and registered at startup in local development, with tokens per context | `skilj-bootstrap` |
-| `temporal-activity` | A Temporal workflow started for every opened wallet | The `skilj-temporal` bridge, an event read token that starts when the bridge is enabled (`DevAdmin::create_event_read_token` with `ReadFrom::Now`), `event_read_allowed` | `skilj-temporal` (its second half: the bridge) |
+| Task | Asks for | What it takes | Guides | Variants |
+|---|---|---|---|---|
+| `add-command` | Closing a wallet, with tests | A command, its event, the enum variant and its decoding, the tag, and two existing commands that now read the new event | `skilj` | rust, toml |
+| `evolve-event` | An optional reference on a deposit, in production | An additive schema change on the event and the command, and old events and old clients that keep working; in the toml variant the bounded context moved to Rust first, as a `.skilj.toml` has no optional field | `skilj` | rust, toml |
+| `sensitive-field` | An owner with an email address that can be forgotten | A sensitive field on the event and on the command, a subject, no tag on the value, and a key provider in the server | `skilj` | rust, toml |
+| `unique-email` | An email address that belongs to one owner across wallets | A blind tag erased with the owner, a consistency query on it, normalization as an email address, a blind index key and a key provider in the server | `skilj-uniqueness` | rust, toml |
+| `attach-document` | A monthly statement PDF on a wallet, erased with its owner | A blob field with a subject on the event and the command, upload first and append second, a key provider | `skilj-large-payloads` | rust, toml |
+| `wallet-statement` | Each wallet's transactions in order, with a running balance | A synchronous projection with keys per wallet | `skilj` (projection.md) | rust, toml |
+| `import-model` | The bounded context an Event Modeling export describes | `skilj-codegen import --from em-json`, a `.skilj.toml` that keeps what the model says, the decisions after its specifications, a second bounded context registered | `skilj-event-modeling` (its import half) | rust |
+| `retry-idempotent` | A client that retries a deposit without booking it twice | An `Idempotency-Key` per deposit, retries on transport errors and 5xx only, the retention window | `skilj-temporal` (its first half: a command submitted idempotently) | rust |
+| `second-context` | A rewards bounded context next to wallet | A bounded context created and registered at startup in local development, with tokens per context | `skilj-bootstrap` | rust, toml |
+| `temporal-activity` | A Temporal workflow started for every opened wallet | The `skilj-temporal` bridge, an event read token that starts when the bridge is enabled (`DevAdmin::create_event_read_token` with `ReadFrom::Now`), `event_read_allowed` | `skilj-temporal` (its second half: the bridge) | rust |
+
+A task that adds or changes types runs on both variants of the template
+(`scripts/agent-guides/eval/lib.sh`, `eval_variants`), the others on the
+default one: `import-model` makes a `.skilj.toml` of its own,
+`retry-idempotent` is a client and adds no type, and `temporal-activity`
+runs once because its Temporal setup doesn't depend on how the types are
+written.
 
 So every guide is exercised by a task: `skilj` by four,
 `skilj-uniqueness` by `unique-email`, `skilj-large-payloads` by
@@ -189,24 +260,30 @@ step that can runs, and it ends with a summary and exits 1 when any failed:
 A step that needs a build is skipped when that build failed.
 
 **Reference solutions.** `solutions/<task>.patch` is a solution of each
-task. `scripts/agent-guides/eval/check-solutions.sh`, in CI in a job of its
-own (`agent-guide-solutions`, with Docker for Temporal), applies each to the
-generated project and runs the check on it, with `--run` unless it was given
-`--no-run`, and puts the project back exactly as it was. So what the guides
-teach is compiled and run against every change to the crates and to the
-template. When the template changes, a patch may stop applying: apply it by
-hand in a generated project, fix it, and record it again with
+task, and `solutions/<task>.toml.patch` one for the toml variant where the
+first doesn't apply to it (`second-context`'s does: it touches no file the
+variants differ in). `scripts/agent-guides/eval/check-solutions.sh`, in CI
+in a job of its own (`agent-guide-solutions`, with Docker for Temporal),
+applies each to the generated project of its variant and runs the check on
+it, with `--run` unless it was given `--no-run`, and puts the project back
+exactly as it was; `--only <task>,...` and `--variant rust|toml` narrow it.
+So what the guides teach is compiled and run against every change to the
+crates and to the template. When the template changes, a patch may stop
+applying: apply it by hand in a generated project, fix it, and record it
+again with
 
 ```sh
-scripts/agent-guides/eval/record-solution.sh <task> <project>
+scripts/agent-guides/eval/record-solution.sh <task> <project> [--variant toml]
 ```
 
 which diffs the project's `src/`, `tests/`, `build.rs` and `Cargo.toml`
-against a freshly generated project with the task's fixtures, and leaves out
-key files, the guides' links and `Cargo.lock`.
+against a freshly generated project of that variant with the task's
+fixtures, removed files included, and leaves out key files, the guides'
+links and `Cargo.lock`.
 
 **With an agent.** `scripts/agent-guides/eval/run.sh <agent> <task>
-[--link] [--model <model>]` generates a project outside the repository,
+[--link] [--model <model>] [--variant rust|toml]` generates a project of
+that variant of the template (rust when not given) outside the repository,
 hands the agent the task's text and nothing else, runs the check with
 `--run` on the result, and writes a result record. Without `--link` the
 agent has `AGENTS.md`; with it, the guides are skills as well. This
@@ -227,12 +304,14 @@ workspace's `skilj-codegen` is first on the agent's `PATH`, so
   tests the whole pipeline without a paid session.
 
 `scripts/agent-guides/eval/suite.sh <agent> [--link] [--model <model>]
-[--only <task>,...]` runs every task for one agent, goes on past a failed
-one, and lists the records written.
+[--only <task>,...] [--variant rust|toml]` runs every task for one agent,
+on each variant the task runs on (or the one `--variant` names), goes on
+past a failed one, and lists the records written.
 
 Each run has a directory of its own under `SKILJ_EVAL_DIR`
 (`~/.cache/skilj-agent-eval`) with the project, the agent's log and the
-check's logs. The build directory is shared and used by one run at a time:
+check's logs. The build directory (one per template variant, `build` and
+`build-toml`) is shared and used by one run at a time:
 a run holds its lock from before the agent starts until its check is done,
 and another run on the same build directory waits, saying so (a hung agent
 holds it until it is stopped). `SKILJ_EVAL_BUILD_DIR` gives a run a build
@@ -247,7 +326,7 @@ lock.
 | Field | Holds |
 |---|---|
 | `format` | 1 |
-| `runId`, `agent`, `agentVersion`, `model`, `task`, `linked` | What ran |
+| `runId`, `agent`, `agentVersion`, `model`, `task`, `variant`, `linked` | What ran; `variant` is the template variant, `rust` or `toml` (a record without it, from before there were two, is `rust`) |
 | `skiljCommit`, `dirty`, `guidesHash` | What it ran against: the commit, whether the checkout had changes, and a hash of the guides, the template and the tasks, so a record made before a commit still says what it measured |
 | `startedAt`, `durationSeconds`, `lockWaitSeconds` | When, and how long, not counting the wait for the build directory |
 | `steps`, `passed`, `failure` | Each check step's `pass`, `fail`, `skipped` or `unrun`, and the phase and message of the first failure |
@@ -274,7 +353,12 @@ and before a release.
 - `add-command`: the closing is found through the wallet's tag, not
   through a second lookup; `Balance` is unchanged.
 - `evolve-event`: the field is an `Option`, nothing was renamed, removed or
-  retyped, and no new event type was made for it.
+  retyped, and no new event type was made for it. In the toml variant: the
+  bounded context was moved to Rust whole (`skilj-codegen generate`, the
+  `.skilj.toml`, its `build.rs` line and the build-dependency removed), not
+  half generated and half hand-written.
+- In the toml variant generally: new types and fields are in the
+  `.skilj.toml`, not hand-written next to the generated ones.
 - `sensitive-field`: the email address is in `sensitive_fields()` of both
   types, is not a tag and is not compared in `decide()`; the key provider's
   file is somewhere that survives a restart, and nothing logs the address.
@@ -292,8 +376,9 @@ and before a release.
 
 ## Scoreboard
 
-The records in `scripts/agent-guides/eval/results/`, per task, agent, model
-and whether the guides were linked as skills: how many runs passed, and the
+The records in `scripts/agent-guides/eval/results/`, per task, template
+variant (the Variant column), agent, model and whether the guides were
+linked as skills: how many runs passed, and the
 latest run's date, outcome, skilj commit and guides hash.
 `node scripts/agent-guides/eval/summarize.mjs --write` regenerates it from
 the records, and CI fails when it differs from them (`--check`). The harness

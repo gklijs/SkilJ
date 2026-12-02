@@ -22,8 +22,9 @@
 #                  run: outcome, settings, executable SHA-256, commit, tokens
 #   none           does nothing: a baseline, and the check failing on the
 #                  untouched project shows the task's checks test the task
-#   reference      applies solutions/<task>.patch: the pipeline end to end
-#                  without a paid session
+#   reference      applies the task's reference solution (lib.sh
+#                  eval_solution): the pipeline end to end without a paid
+#                  session
 # A third agent is a case in run_agent and, if its CLI reports usage, a
 # parser in record.mjs; the record's format stays the same.
 #
@@ -40,12 +41,18 @@
 # steps it didn't reach `unrun`. The exit code is 0 when the run passed.
 #
 # Usage: scripts/agent-guides/eval/run.sh <claude|codex|skilj-agent|none|reference> <task> [--link] [--model MODEL]
+#        [--variant rust|toml]
 #        <task>: a name in tasks/ (ls scripts/agent-guides/eval/tasks)
 #        --link: run scripts/skilj-guides.sh --link first, so the guides
 #                are skills the agent loads by itself
+#        --variant: the template variant the project is generated as
+#                (docs/architecture.md §260): rust (the default), or toml
+#                for a task that runs on it (lib.sh eval_variants); the
+#                record's `variant`
 #        SKILJ_EVAL_DIR: where the runs go (~/.cache/skilj-agent-eval)
-#        SKILJ_EVAL_BUILD_DIR: the build directory ($SKILJ_EVAL_DIR/build);
-#                one of its own lets a run go in parallel with another
+#        SKILJ_EVAL_BUILD_DIR: the build directory ($SKILJ_EVAL_DIR/build,
+#                or build-toml for --variant toml); one of its own lets a run
+#                go in parallel with another
 #        SKILJ_EVAL_RESULTS: where the record goes (results/)
 #        SKILJ_EVAL_CLAUDE, SKILJ_EVAL_CODEX, SKILJ_EVAL_SKILJ_AGENT: the CLI
 #                to run (claude, codex, skilj-agent)
@@ -61,10 +68,11 @@ here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/lib.sh"
 root="$eval_root"
 
-usage='eval-run: usage: run.sh <claude|codex|skilj-agent|none|reference> <task> [--link] [--model MODEL]'
+usage='eval-run: usage: run.sh <claude|codex|skilj-agent|none|reference> <task> [--link] [--model MODEL] [--variant rust|toml]'
 agent="${1:-}"
 task="${2:-}"
 link=false
+variant=rust
 model=
 shift 2 || { echo "$usage" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
@@ -73,6 +81,9 @@ while [[ $# -gt 0 ]]; do
         --model)
             [[ $# -ge 2 && -n "$2" ]] || { echo "$usage" >&2; exit 2; }
             model="$2"; shift ;;
+        --variant)
+            [[ $# -ge 2 && ( "$2" == rust || "$2" == toml ) ]] || { echo "$usage" >&2; exit 2; }
+            variant="$2"; shift ;;
         *) echo "eval-run: unknown argument $1" >&2; echo "$usage" >&2; exit 2 ;;
     esac
     shift
@@ -84,6 +95,8 @@ case "$agent" in
     *) echo "$usage" >&2; exit 2 ;;
 esac
 [[ -n "$task" && -f "$here/tasks/$task.md" ]] || { echo "eval-run: no task '$task'" >&2; echo "$usage" >&2; exit 2; }
+eval_variants "$task" | grep -qx "$variant" ||
+    { echo "eval-run: $task doesn't run on the $variant variant (lib.sh eval_variants)" >&2; exit 2; }
 
 # What is measured, captured before anything else: records made before a
 # commit still say what they measured.
@@ -97,16 +110,23 @@ guides_hash="$(cd "$root" && git ls-files -co --exclude-standard -- skilj/agent-
 dir="${SKILJ_EVAL_DIR:-$HOME/.cache/skilj-agent-eval}"
 mkdir -p "$dir"
 dir="$(cd "$dir" && pwd)"
-variant=plain
-if $link; then variant=linked; fi
-run_id="$(date -u +%Y%m%dT%H%M%SZ)-$agent-$task-$variant-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
+guides_mode=plain
+if $link; then guides_mode=linked; fi
+run_id="$(date -u +%Y%m%dT%H%M%SZ)-$agent-$task-$variant-$guides_mode-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
 run_dir="$dir/$run_id"
 results="${SKILJ_EVAL_RESULTS:-$here/results}"
 mkdir -p "$run_dir" "$results"
 results="$(cd "$results" && pwd)"
+# check-template.sh's project directory for the variant: app or app-toml.
 app="$run_dir/app"
+[[ "$variant" == rust ]] || app="$run_dir/app-$variant"
 log="$run_dir/agent.log"
-export CARGO_TARGET_DIR="${SKILJ_EVAL_BUILD_DIR:-$dir/build}"
+# One per variant by default (build, build-toml), as check-solutions.sh has:
+# the two variants' projects are the same package with a build script or
+# without, and runs of one variant reuse each other's dependencies.
+build_default="$dir/build"
+[[ "$variant" == rust ]] || build_default="$dir/build-$variant"
+export CARGO_TARGET_DIR="${SKILJ_EVAL_BUILD_DIR:-$build_default}"
 mkdir -p "$CARGO_TARGET_DIR"
 
 failure=
@@ -117,7 +137,7 @@ agent_version=
 guides=
 
 setup() {
-    "$root/scripts/check-template.sh" --prepare-only --cache-dir "$run_dir" || return 1
+    "$root/scripts/check-template.sh" --prepare-only --domain "$variant" --cache-dir "$run_dir" || return 1
     if [[ -d "$here/fixtures/$task" ]]; then cp -a "$here/fixtures/$task/." "$app/" || return 1; fi
     cd "$app" || return 1
     # Its own repository: an agent looks for instructions up to the root of
@@ -164,7 +184,7 @@ run_agent() {
             echo "the none agent changes nothing" > "$log"
             ;;
         reference)
-            patch -p1 < "$here/solutions/$task.patch" > "$log" 2>&1
+            patch -p1 < "$(eval_solution "$task" "$variant")" > "$log" 2>&1
             ;;
     esac
 }
@@ -192,7 +212,7 @@ else
             git -C "$app" add -A >/dev/null 2>&1
             git -C "$app" diff --cached --stat 2>/dev/null | tail -n 1
             # The lock passes on to the check, which would otherwise wait for it.
-            SKILJ_EVAL_LOCK_FD="$eval_lock_fd" "$here/check.sh" "$task" "$app" --run \
+            SKILJ_EVAL_LOCK_FD="$eval_lock_fd" "$here/check.sh" "$task" "$app" --run --variant "$variant" \
                 --result "$run_dir/check.json" --logs "$run_dir"
         fi
         duration=$(($(date +%s) - start))
@@ -202,12 +222,12 @@ fi
 
 record="$results/$run_id.json"
 RUN_ID="$run_id" AGENT="$agent" AGENT_VERSION="$agent_version" MODEL="$model" COMMIT="$skilj_commit" \
-    DIRTY="$dirty" GUIDES="$guides_hash" TASK="$task" LINKED="$link" STARTED="$started_at" \
+    DIRTY="$dirty" GUIDES="$guides_hash" TASK="$task" VARIANT="$variant" LINKED="$link" STARTED="$started_at" \
     DURATION="$duration" LOCK_WAIT="$lock_wait" FAILURE="$failure" node -e '
 const e = process.env;
 process.stdout.write(JSON.stringify({
   runId: e.RUN_ID, agent: e.AGENT, agentVersion: e.AGENT_VERSION || null, model: e.MODEL || null,
-  skiljCommit: e.COMMIT, dirty: e.DIRTY === "true", guidesHash: e.GUIDES, task: e.TASK,
+  skiljCommit: e.COMMIT, dirty: e.DIRTY === "true", guidesHash: e.GUIDES, task: e.TASK, variant: e.VARIANT,
   linked: e.LINKED === "true", startedAt: e.STARTED, durationSeconds: Number(e.DURATION),
   lockWaitSeconds: Number(e.LOCK_WAIT), failure: e.FAILURE || null,
 }));' > "$run_dir/meta.json"

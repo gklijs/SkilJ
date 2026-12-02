@@ -1,5 +1,11 @@
 # `EventType`
 
+In a bounded context with a `.skilj.toml`, an event type's payload, tags,
+`sensitive` and `blobs` are declared there and generated (the `skilj` skill,
+"First: is there a .skilj.toml?"); the payload rules below hold for what is
+generated too. A field that is optional, a list, nested or an enum can only
+be written in Rust.
+
 Pure declaration - an `EventType` has no behaviour to plug in, unlike
 `CommandType`/`Projection`. It just describes a payload shape and which
 origins may create it.

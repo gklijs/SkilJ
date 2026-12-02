@@ -10,8 +10,11 @@
 //        [--agent-log LOG]
 //
 // META.json holds the run's fields (runId, agent, agentVersion, model,
-// skiljCommit, dirty, guidesHash, task, linked, startedAt, durationSeconds,
-// lockWaitSeconds, failure); CHECK.json is what check.sh --result wrote.
+// skiljCommit, dirty, guidesHash, task, variant, linked, startedAt,
+// durationSeconds, lockWaitSeconds, failure); CHECK.json is what check.sh
+// --result wrote. `variant` is the template variant the project was
+// generated as (docs/architecture.md §260), rust or toml; a record without
+// it, from before there were two, is rust.
 // A third agent needs a parser here only if its CLI reports usage; the
 // record's format stays the same.
 
@@ -112,6 +115,7 @@ export function buildRecord(meta, check, agentLog) {
     dirty: Boolean(meta.dirty),
     guidesHash: meta.guidesHash,
     task: meta.task,
+    variant: meta.variant || 'rust',
     linked: Boolean(meta.linked),
     startedAt: meta.startedAt,
     durationSeconds: meta.durationSeconds,

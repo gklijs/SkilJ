@@ -25,6 +25,27 @@ and replay that matches it. The limit is 256 KiB by default, with a warning
 above 64 KiB. docs/large-payloads.md has the worked example and
 docs/architecture.md §238 and §239 the reasoning; this is what to decide.
 
+## In a `.skilj.toml`
+
+If the project has a `.skilj.toml`, change that and run `skilj-codegen check
+<file>`, or simply `cargo check`, whose `build.rs` regenerates the types and
+fails with the same diagnostics. A blob field is a field with `type = "blob"`, and `blobs = [...]`
+gives it its subject, on every event and command type carrying it:
+
+```toml
+[[event_type]]
+name = "DocumentFiled"
+fields = [{ name = "customer_id", type = "string" }, { name = "document", type = "blob" }]
+tags = { customer = "customer_id" }
+blobs = [{ field = "document", subject_key = "customer", subject_field = "customer_id" }]
+```
+
+Each `blobs` entry names a field of the same type declared with
+`type = "blob"`; leave it out for bytes no one's erasure has to reach. A blob
+field never goes in `sensitive`. The `decide_*` functions stay Rust, and get
+the field as a `BlobRef`. The rest of this skill applies as written: what
+belongs in a blob, subjects, uploading and reading.
+
 ## First: does it belong here at all?
 
 Ask whether the event is storing a document instead of a fact about it.
@@ -55,9 +76,7 @@ fn blob_fields() -> Vec<BlobField> {
 - **A subject can't change or be removed later.** One can be added to a field
   without one; earlier references stay plaintext.
 - Registered like `sensitive_fields`: `blobFields` over GraphQL,
-  `type = "blob"` and `blobs = [...]` in `.skilj.toml`. There, each `blobs`
-  entry must name a field of the same type declared with `type = "blob"`,
-  and gives it its subject; a blob field never goes in `sensitive`.
+  `type = "blob"` and `blobs = [...]` in `.skilj.toml` (above).
 
 ## Upload first, append second
 

@@ -1,0 +1,48 @@
+# The wallet bounded context's event and command types. build.rs turns this
+# file into Rust on every build (skilj-codegen), into
+# $OUT_DIR/wallet_generated.rs, which src/wallet/mod.rs includes: the
+# payload structs, the EventType and CommandType impls, and the WalletEvent
+# enum with its try_from_event. What stays hand-written, in
+# src/wallet/mod.rs, is the logic: decide_deposit and decide_withdraw (each
+# generated CommandType::decide() calls decide_<command in snake_case>),
+# and the Balance projection.
+#
+# After a change, `cargo check` regenerates the types and fails with
+# skilj-codegen's diagnostics; `skilj-codegen check src/wallet.skilj.toml`
+# reports the same without building.
+
+bounded_context = "wallet"
+
+[[event_type]]
+name = "Deposited"
+fields = [
+    { name = "wallet_id", type = "string" },
+    { name = "amount", type = "i64" },
+]
+tags = { wallet = "wallet_id" }
+
+[[event_type]]
+name = "Withdrawn"
+fields = [
+    { name = "wallet_id", type = "string" },
+    { name = "amount", type = "i64" },
+]
+tags = { wallet = "wallet_id" }
+
+[[command_type]]
+name = "Deposit"
+rest_trigger_allowed = true
+fields = [
+    { name = "wallet_id", type = "string" },
+    { name = "amount", type = "i64" },
+]
+tags = { wallet = "wallet_id" }
+
+[[command_type]]
+name = "Withdraw"
+rest_trigger_allowed = true
+fields = [
+    { name = "wallet_id", type = "string" },
+    { name = "amount", type = "i64" },
+]
+tags = { wallet = "wallet_id" }

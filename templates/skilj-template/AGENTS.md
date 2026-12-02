@@ -7,10 +7,23 @@ project's instructions anywhere in this file; nothing regenerates it.
 
 ## Where things are
 
+{% if domain == "toml" -%}
+- `src/wallet.skilj.toml`: one bounded context's event and command types,
+  declared: their fields, tags, sensitive and blob fields, and which
+  commands REST may trigger. `build.rs` generates the Rust from it on every
+  build: the payload structs, the `EventType` and `CommandType` impls,
+  `BOUNDED_CONTEXT`, and the `WalletEvent` enum they share.
+- `src/wallet/mod.rs`: what that file can't say, in Rust. Each command's
+  `decide_<command>` function (`decide_deposit` for `Deposit`), which the
+  generated `decide()` calls, and the projection. A new bounded context is a
+  new `.skilj.toml`, a `generate(...)` line in `build.rs` and a module like
+  this one, or a hand-written module.
+{% else -%}
 - `src/wallet.rs`: one bounded context. Its event types, its command
   types with their `decide()`, its projection, and the `WalletEvent` enum
   they share. A new bounded context is a new module like it, with its own
   `pub const BOUNDED_CONTEXT`.
+{% endif -%}
 - `src/lib.rs`: `register()`, which finds every `#[auto_register]` type by
   itself (don't list types there); `BOUNDED_CONTEXTS`, where a new bounded
   context's name goes; and `configure()`, where keys and other builder
@@ -30,6 +43,30 @@ project's instructions anywhere in this file; nothing regenerates it.
   `decide()` depends on has to carry one of the command's tags, or a
   concurrent command can change it unnoticed. Map the same tag key on the
   event types and on the command.
+{% if domain == "toml" -%}
+- A new event or command type goes in `src/wallet.skilj.toml`; then
+  `cargo check` regenerates the types, and fails with skilj-codegen's
+  diagnostics when the file is wrong (`skilj-codegen check
+  src/wallet.skilj.toml` says the same without building, from the
+  `skilj-codegen` version in `Cargo.lock`). A new command type also needs
+  its `decide_<command>` function in `src/wallet/mod.rs`. Its event type's
+  name in `EventSpec` and `consumed_event_types()` is a string the compiler
+  doesn't check.
+- A stored payload's schema only grows: a field added to a type that has
+  stored events must be optional. Never rename, remove or retype one, and
+  never make an optional field required. Old events are read with the new
+  struct.
+- A `.skilj.toml` field is always required, and a `string`, `i64`, `bool`
+  or `blob`. A new field on a type with stored events, or a type that needs
+  an optional field, a list, a nested struct or an enum, is hand-written
+  Rust (`Option<T>` for the new field), and so is the rest of the bounded
+  context then: the `skilj` guide's "First: is there a .skilj.toml?" says
+  how to move it.
+- Personal data goes in the type's `sensitive = [...]` in the
+  `.skilj.toml`, on the event type and on the command type that carries it,
+  before the first such event is written. A sensitive field can't be a tag;
+  a value that must be unique uses a blind tag (`[[blind_tag]]`).
+{% else -%}
 - A new event type needs four things: its payload struct, its
   `impl EventType`, a variant in the bounded context's event enum, and an
   arm in `try_from_event`. Its name in `EventSpec` and
@@ -41,6 +78,7 @@ project's instructions anywhere in this file; nothing regenerates it.
   the command type that carries it, before the first such event is
   written. A sensitive field can't be a tag; a value that must be unique
   uses a blind tag.
+{% endif -%}
 - A rejection is `CommandDecision::Rejected` with a `kind` callers branch
   on (`snake_case`) and a `reason` for people. Don't panic and don't
   return an error.

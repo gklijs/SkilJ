@@ -64,7 +64,14 @@ changing the skilj version. Without the links, an agent that reads
 
 - **`src/wallet.rs` and `tests/wallet_fixture.rs`** are the worked example
   in a project generated from skilj-template: an event, a command and a
-  projection, and tests for the last two.
+  projection, and tests for the last two. A project generated with
+  `--define domain=toml` declares the event and command types in
+  **`src/wallet.skilj.toml`** instead, which its `build.rs` turns into Rust,
+  and has the decisions and the projection in **`src/wallet/mod.rs`**. With a
+  `.skilj.toml`, change it first and run `skilj-codegen check <file>` or
+  `cargo check`; the `skilj`, `skilj-uniqueness` and `skilj-large-payloads`
+  guides start with what goes there, and keep the Rust for what it can't
+  express (optional fields, lists, nested structs, decisions, projections).
 
 ## Checking a change
 

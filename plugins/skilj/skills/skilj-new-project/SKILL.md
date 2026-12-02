@@ -41,15 +41,26 @@ Pick the project's name: the one the user gave, or else ask for one. It
 becomes a directory under the current one and the crate's name, so use
 lowercase letters, digits and `-` (`my-wallet`). Below it is `$NAME`.
 
+Pick where the event and command types are written, `$DOMAIN`: what the
+user asked for, or else ask, with `rust` as the default:
+
+- `rust`: hand-written in `src/wallet.rs`. Any shape: optional fields,
+  lists, nested structs, enums.
+- `toml`: declared in `src/wallet.skilj.toml`, from which `build.rs`
+  generates the Rust. Shorter, and one file to read, but only flat
+  `string`, `i64`, `bool` and `blob` fields; the decisions and the
+  projection stay Rust in `src/wallet/mod.rs`.
+
 ## 1. Generate
 
 ```sh
 # step: generate
-cargo generate --git https://github.com/gklijs/SkilJ.git templates/skilj-template --name "$NAME"
+cargo generate --git https://github.com/gklijs/SkilJ.git templates/skilj-template --name "$NAME" --define domain="$DOMAIN"
 ```
 
 Check: `$NAME/Cargo.toml`, `$NAME/AGENTS.md` and `$NAME/src/wallet.rs`
-exist. Every following step runs inside `$NAME`.
+(`rust`) or `$NAME/src/wallet.skilj.toml` (`toml`) exist. Every following
+step runs inside `$NAME`.
 
 ## 2. Link the guides
 
@@ -101,8 +112,9 @@ of their own. Don't report the quickstart as passed.
 
 Tell the user, briefly:
 
-- what they have: one bounded context, `wallet` (`src/wallet.rs`), its tests
-  in `tests/wallet_fixture.rs`, and a server with REST and GraphQL;
+- what they have: one bounded context, `wallet` (`src/wallet.rs`, or
+  `src/wallet.skilj.toml` and `src/wallet/mod.rs`), its tests in
+  `tests/wallet_fixture.rs`, and a server with REST and GraphQL;
 - that the guides load as skills in a new agent session started inside
   `$NAME` (Claude Code reads `.claude/skills/`, Codex `.agents/skills/`),
   and that `AGENTS.md` points to them either way;

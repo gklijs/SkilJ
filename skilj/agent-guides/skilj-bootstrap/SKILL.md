@@ -108,6 +108,16 @@ exactly what the server starts with (`docs/architecture.md` §259):
   instead of `KeyFileProvider::open` (it holds a fresh key in memory, and
   stored data keys are then refused as they would be for a new file), and
   a missing blind index key file is made in memory only, never written.
+- The template comes in two variants, chosen at generation with
+  `--define domain=rust` (the default) or `--define domain=toml`: `rust`
+  hand-writes the `wallet` bounded context in `src/wallet.rs`; `toml`
+  declares its event and command types in `src/wallet.skilj.toml`, from
+  which `build.rs` generates them, with the `decide_*` functions and the
+  projection in `src/wallet/mod.rs`. A new
+  bounded context in the `toml` variant is a new `src/<name>.skilj.toml`,
+  one more `generate(...)` line in `build.rs`, and a module that includes
+  the generated file, as `src/wallet/mod.rs` does; or a hand-written
+  module, in either variant.
 
 Run `cargo run --bin doctor` after a change, and
 `cargo run --bin doctor -- --local` with the server stopped before

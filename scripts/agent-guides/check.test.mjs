@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { anchors, check, claimedMethods, claimedNames, CODE_TABLE, CODEGEN_CODES, codeTable,
   CORE_GUIDANCE, corpus, frontmatter, functions, GUIDES, maskRust, namedCodes, producers,
-  splitMarkdown, TEMPLATE, traitItems } from './check.mjs';
+  renderDomain, ROOT, SKILJ_TOML_SPEC, skiljTomlSpec, splitMarkdown, TEMPLATE, traitItems } from './check.mjs';
 
 const TRAIT = `pub trait Thing {
     /// Its name.
@@ -719,4 +719,110 @@ fn decide() -> CommandDecision {
   const misplaced = { ...ROWS, wire: [...ROWS.wire, ['decide_not_implemented', 'graphql, rest']] };
   problems = codesRepository(t, { rows: misplaced, extra }).problems().join('\n');
   assert.match(problems, /`decide_not_implemented` is a row no code path produces/);
+});
+
+// --- toml: a .skilj.toml's keys, held to skilj-codegen's spec ---
+
+const REAL_SPEC = readFileSync(join(ROOT, SKILJ_TOML_SPEC), 'utf8');
+const tomlSkill = (block, prose = '') => `${GOOD}\nIn a \`.skilj.toml\`:${prose}\n\n\`\`\`toml\n${block}\n\`\`\`\n`;
+// The real spec's own codes aren't this test's: they are left out.
+const tomlProblems = (t, skill) =>
+  repository(t, { skill, extra: { [SKILJ_TOML_SPEC]: REAL_SPEC } }).problems()
+    .filter(problem => !problem.startsWith(`${SKILJ_TOML_SPEC}: produces`));
+
+const WALLET_TOML = [
+  'bounded_context = "wallet"',
+  '',
+  '[[event_type]]',
+  'name = "Deposited"',
+  'fields = [',
+  '    { name = "wallet_id", type = "string" },',
+  '    { name = "amount", type = "i64" },',
+  ']',
+  'tags = { wallet = "wallet_id" }',
+  '',
+  '[[command_type]]',
+  'name = "Deposit"',
+  'rest_trigger_allowed = true   # a comment, = and all',
+  'fields = [{ name = "wallet_id", type = "string" }, { name = "amount", type = "i64" }]',
+  'sensitive = [{ field = "wallet_id", subject_key = "owner", subject_field = "wallet_id" }]',
+  '',
+  '[[command_type.query]]',
+  'event_types = ["Deposited"]',
+  'tags = ["wallet"]',
+].join('\n');
+
+test('the spec: the deny_unknown_fields structs, with renames and the tables their arrays hold', () => {
+  const spec = skiljTomlSpec(REAL_SPEC);
+  const root = spec.structs.get(spec.root);
+  assert.equal(root.get('event_type'), 'EventTypeSpec');
+  assert.equal(root.get('blind_tag'), 'BlindTagSpec');
+  assert.ok(root.has('retractions') && !root.has('event_types'));
+  assert.equal(spec.structs.get('CommandTypeSpec').get('query'), 'QueryItemSpec');
+  assert.ok(spec.structs.get('FieldSpec').has('type') && !spec.structs.get('FieldSpec').has('ty'));
+  // Not a deny_unknown_fields struct: not part of the format.
+  assert.ok(!spec.structs.has('Probe'));
+});
+
+test('a .skilj.toml block with known tables and keys passes', t => {
+  assert.deepEqual(tomlProblems(t, tomlSkill(WALLET_TOML, ' `rest_trigger_allowed = true` and `type = "blob"`.')), []);
+});
+
+test('a misspelled key fails, the right one passes', t => {
+  const problems = tomlProblems(t, tomlSkill(WALLET_TOML.replace('rest_trigger_allowed', 'rest_trigger_allow')));
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.match(problems[0], /:\d+: `rest_trigger_allow` is no key of \[\[command_type\]\] in a \.skilj\.toml/);
+  const prose = tomlProblems(t, tomlSkill(WALLET_TOML, ' set `rest_trigger_allow = true`.'));
+  assert.equal(prose.length, 1, prose.join('\n'));
+  assert.match(prose[0], /`rest_trigger_allow = \.\.\.` names no key of a \.skilj\.toml/);
+});
+
+test('an unknown table, a key under the wrong table and a wrong inline-table key fail', t => {
+  const unknown = tomlProblems(t, tomlSkill(WALLET_TOML.replace('[[command_type.query]]', '[[command_type.queries]]')));
+  assert.ok(unknown.some(problem => /`\[\[command_type\.queries\]\]` is no table/.test(problem)), unknown.join('\n'));
+  const misplaced = tomlProblems(t, tomlSkill(`${WALLET_TOML}\n\n[[event_type]]\nname = "Closed"\nrest_trigger_allowed = true`));
+  assert.equal(misplaced.length, 1, misplaced.join('\n'));
+  assert.match(misplaced[0], /`rest_trigger_allowed` is no key of \[\[event_type\]\]/);
+  const inline = tomlProblems(t, tomlSkill(WALLET_TOML.replace('{ name = "amount", type = "i64" },', '{ name = "amount", kind = "i64" },')));
+  assert.equal(inline.length, 1, inline.join('\n'));
+  assert.match(inline[0], /`kind` is no key of a `fields` entry in a \.skilj\.toml \(.*FieldSpec\)/);
+  // A tags table's keys are the project's own tag keys, not the format's.
+  assert.deepEqual(tomlProblems(t, tomlSkill(WALLET_TOML.replace('{ wallet = "wallet_id" }', '{ anything = "wallet_id" }'))), []);
+});
+
+test('a toml block that is no .skilj.toml, and key = value outside one, are left alone', t => {
+  const skill = `${GOOD}\nIn Cargo.toml, \`default-run = "server"\`:\n\n\`\`\`toml\n[package]\ndefault-run = "server"\n\`\`\`\n`;
+  assert.deepEqual(tomlProblems(t, skill), []);
+});
+
+test("the template's AGENTS.md: each variant checked, only the domain tags rendered", t => {
+  const agents = [
+    'Read `thing/SKILL.md`.',
+    '{% if domain == "toml" -%}',
+    'Change `src/wallet.skilj.toml`, and `OnlyInToml`.',
+    '{% else -%}',
+    'Change `src/wallet.rs`.',
+    '{% endif -%}',
+    '',
+  ].join('\n');
+  const rendered = renderDomain(agents, 'toml');
+  assert.deepEqual(rendered.problems, []);
+  assert.match(rendered.text, /wallet\.skilj\.toml/);
+  assert.doesNotMatch(rendered.text, /wallet\.rs`/);
+  assert.match(renderDomain(agents, 'rust').text, /src\/wallet\.rs/);
+  const { root, problems } = repository(t, { skill: GOOD, extra: { 'skilj-core/src/wallet.rs': 'struct X;' } });
+  writeFileSync(join(root, TEMPLATE, 'AGENTS.md'), agents);
+  let found = problems().join('\n');
+  // Only the toml rendering names it, and src/wallet.skilj.toml isn't there.
+  assert.match(found, /AGENTS\.md \(domain=toml\):\d+: `OnlyInToml` occurs nowhere/);
+  assert.doesNotMatch(found, /domain=rust\):\d+: `OnlyInToml`/);
+  assert.match(found, /domain=toml\):\d+: names src\/wallet\.skilj\.toml, which doesn't exist/);
+  writeFileSync(join(root, TEMPLATE, 'AGENTS.md'), `${agents}{% for x in list %}{{ x }}{% endfor %}\n`);
+  found = problems().join('\n');
+  assert.match(found, /AGENTS\.md:\d+: `\{% for x in list %\}` is no Liquid tag this check renders/);
+  assert.match(found, /`\{% endfor %\}` is no Liquid tag/);
+});
+
+test('the committed guides and both renderings of the template AGENTS.md pass', () => {
+  assert.deepEqual(check(), []);
 });

@@ -27,6 +27,12 @@ jiff = { version = "0.2.46", features = ["serde"] }
 
 [dev-dependencies]
 skilj-test-fixture = "0.5.0"
+{%- if domain == "toml" %}
+
+[build-dependencies]
+# build.rs generates src/wallet.skilj.toml's event and command types.
+skilj-codegen = "0.5.0"
+{%- endif %}
 
 [package.metadata.cargo-machete]
 # jiff, and schemars's `jiff02` feature above, are for the date fields a project adds.
