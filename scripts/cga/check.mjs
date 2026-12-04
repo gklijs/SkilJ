@@ -151,9 +151,6 @@ function difference(left, right) {
 }
 
 export function compare(actual, baseline, log = console.error) {
-  if (actual.schema !== baseline.schema || !isDeepStrictEqual(actual.tool, baseline.tool)) {
-    throw new Error('CGA tool/config changed; review and re-record the baseline');
-  }
   const current = findingCounts(actual);
   const accepted = findingCounts(baseline);
   const added = difference(current, accepted);
@@ -167,6 +164,11 @@ export function compare(actual, baseline, log = console.error) {
   for (const [key, count] of removed) {
     const [path, message, source] = JSON.parse(key);
     log(`GONE (${count}) ${path}: ${message}\n  ${source}`);
+  }
+  // Checked after listing: a tool update's baseline can then be reviewed
+  // from CI's log as well.
+  if (actual.schema !== baseline.schema || !isDeepStrictEqual(actual.tool, baseline.tool)) {
+    throw new Error('CGA tool/config changed; review and re-record the baseline');
   }
   if (added.length) {
     throw new Error('new potential panics; fix them or explicitly review a baseline update');
