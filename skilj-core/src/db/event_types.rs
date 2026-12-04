@@ -414,6 +414,26 @@ pub async fn fire_system_event(
         return Ok(None);
     };
     let event_type = row.into_domain(unlocked_event_type.bounded_context);
+    // Registered again since the keys above were resolved, by a newer
+    // version of the application: they may not cover what is sensitive
+    // now. Started over rather than skipped, which would let the
+    // scheduler's walk pass this occurrence over.
+    if event_type.sensitive_fields != unlocked_event_type.sensitive_fields {
+        tx.rollback().await?;
+        return Box::pin(fire_system_event(
+            pool,
+            projection_dispatcher,
+            event_dispatcher,
+            broadcaster,
+            event_cache,
+            bounded_context,
+            event_type_name,
+            occurrence_at,
+            now,
+            key_service,
+        ))
+        .await;
+    }
 
     // Allocated inside `tx`, after the lock above - if `create_system_event`
     // below rejects the occurrence, `tx` is dropped without committing

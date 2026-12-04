@@ -5,11 +5,99 @@
     "nightly": "nightly-2026-10-18",
     "target": "x86_64-unknown-linux-gnu",
     "package": "skilj-core",
-    "patch_sha256": "d18de43aa26f9063b2789e492a82e944c8004e4ee1c73d59eb17e25402f173e4",
+    "patch_sha256": "a2a9a69a0a0866757f9ced557e1219c508eedf8e4087a10ef5755fc7acd34645",
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
     "lock_sha256": "6581ee38df32ff6a9b548b8c67fb772338e8d0d1f71407ac96a71bbd47949d81"
   },
-  "analysis_gaps": {},
+  "analysis_gaps": {
+    "generic-impl: bytes::buf::buf_mut::BufMut::advance_mut": 4,
+    "generic-impl: bytes::buf::buf_mut::BufMut::chunk_mut": 4,
+    "generic-impl: futures_util::Future::poll": 239,
+    "generic-impl: futures_util::Stream::poll_next": 90,
+    "generic-impl: http::extensions::AnyClone::as_any": 1,
+    "generic-impl: http::extensions::AnyClone::as_any_mut": 1,
+    "generic-impl: http::extensions::AnyClone::into_any": 1,
+    "generic-impl: http::extensions::AnyClone::type_name": 1,
+    "generic-impl: http_body::Body::poll_frame": 23,
+    "generic-impl: http_body::Body::size_hint": 23,
+    "generic-impl: jiff::fmt::Write::as_mut_vec": 3,
+    "generic-impl: jiff::fmt::Write::write_str": 3,
+    "generic-impl: jsonschema::compiler::CompilationOptions::are_unknown_formats_ignored": 1,
+    "generic-impl: jsonschema::compiler::CompilationOptions::content_encoding_check": 1,
+    "generic-impl: jsonschema::compiler::CompilationOptions::declares_vocabulary": 1,
+    "generic-impl: jsonschema::compiler::CompilationOptions::email_options": 1,
+    "generic-impl: jsonschema::compiler::CompilationOptions::get_content_encoding_convert": 1,
+    "generic-impl: jsonschema::compiler::CompilationOptions::get_content_media_type_check": 1,
+    "generic-impl: jsonschema::compiler::CompilationOptions::get_format": 1,
+    "generic-impl: jsonschema::compiler::CompilationOptions::get_keyword_factory": 1,
+    "generic-impl: jsonschema::compiler::CompilationOptions::pattern_options": 1,
+    "generic-impl: jsonschema::compiler::CompilationOptions::validate_formats": 1,
+    "generic-impl: jsonschema::keywords::custom::KeywordFactory::init": 1,
+    "generic-impl: jsonschema::keywords::format::Format::is_valid": 1,
+    "generic-impl: jsonschema::validator::Validate::collect_errors": 57,
+    "generic-impl: jsonschema::validator::Validate::is_valid": 57,
+    "generic-impl: jsonschema::validator::Validate::validate": 57,
+    "generic-impl: regex_automata::util::prefilter::PrefilterI::is_fast": 1,
+    "generic-impl: reqwest::retry::classify::Classify::classify": 1,
+    "generic-impl: reqwest::retry::scope::Scope::applies_to": 1,
+    "generic-impl: rustls::conn::connection::PlaintextSink::write": 1,
+    "generic-impl: rustls::conn::connection::PlaintextSink::write_vectored": 1,
+    "generic-impl: rustls::crypto::hpke::Hpke::fips": 1,
+    "generic-impl: rustls::crypto::hpke::Hpke::setup_sealer": 1,
+    "generic-impl: rustls::crypto::hpke::Hpke::suite": 1,
+    "generic-impl: rustls::crypto::hpke::HpkeSealer::seal": 1,
+    "generic-impl: schemars::_private::alloc::panicking::PanicPayload::as_str": 1,
+    "generic-impl: schemars::_private::alloc::panicking::PanicPayload::get": 1,
+    "generic-impl: schemars::transform::Transform::_debug_type_name": 2,
+    "generic-impl: serde::de::Expected::fmt": 1,
+    "generic-impl: serde_core::de::Expected::fmt": 1,
+    "generic-impl: sqlx_core::net::socket::Socket::poll_flush": 2,
+    "generic-impl: sqlx_core::net::socket::Socket::poll_read_ready": 2,
+    "generic-impl: sqlx_core::net::socket::Socket::poll_shutdown": 2,
+    "generic-impl: sqlx_core::net::socket::Socket::poll_write_ready": 2,
+    "generic-impl: sqlx_core::net::socket::Socket::try_read": 2,
+    "generic-impl: sqlx_core::net::socket::Socket::try_write": 2,
+    "generic-impl: std::any::Any::type_id": 1,
+    "generic-impl: std::convert::AsRef::as_ref": 178,
+    "generic-impl: std::error::Error::source": 44,
+    "generic-impl: std::fmt::Debug::fmt": 2170,
+    "generic-impl: std::fmt::Display::fmt": 200,
+    "generic-impl: std::fmt::Write::write_char": 12,
+    "generic-impl: std::fmt::Write::write_str": 12,
+    "generic-impl: std::future::Future::poll": 87,
+    "generic-impl: std::io::Read::read": 17,
+    "generic-impl: std::io::Write::write_all": 20,
+    "generic-impl: std::io::Write::write_fmt": 20,
+    "generic-impl: std::io::Write::write_vectored": 20,
+    "generic-impl: std::ops::Fn::call": 3,
+    "generic-impl: std::ops::FnMut::call_mut": 5,
+    "generic-impl: std::ops::FnOnce::call_once": 6,
+    "generic-impl: tower::util::boxed_clone_sync::CloneService::clone_box": 1,
+    "generic-impl: tracing::Subscriber::clone_span": 2,
+    "generic-impl: tracing::Subscriber::current_span": 2,
+    "generic-impl: tracing::Subscriber::enabled": 2,
+    "generic-impl: tracing::Subscriber::enter": 2,
+    "generic-impl: tracing::Subscriber::event": 2,
+    "generic-impl: tracing::Subscriber::event_enabled": 2,
+    "generic-impl: tracing::Subscriber::exit": 2,
+    "generic-impl: tracing::Subscriber::new_span": 2,
+    "generic-impl: tracing::Subscriber::record": 2,
+    "generic-impl: tracing::Subscriber::register_callsite": 2,
+    "generic-impl: tracing::Subscriber::try_close": 2,
+    "generic-impl: tracing::Value::record": 7,
+    "generic-impl: tracing::field::Visit::record_bool": 1,
+    "generic-impl: tracing::field::Visit::record_bytes": 1,
+    "generic-impl: tracing::field::Visit::record_debug": 1,
+    "generic-impl: tracing::field::Visit::record_error": 1,
+    "generic-impl: tracing::field::Visit::record_f64": 1,
+    "generic-impl: tracing::field::Visit::record_i128": 1,
+    "generic-impl: tracing::field::Visit::record_i64": 1,
+    "generic-impl: tracing::field::Visit::record_str": 1,
+    "generic-impl: tracing::field::Visit::record_u128": 1,
+    "generic-impl: tracing::field::Visit::record_u64": 1,
+    "generic-impl: tracing::log::Log::enabled": 1,
+    "generic-impl: tracing::log::Log::log": 1
+  },
   "findings": [
     {
       "file": "<registry>/futures-util-0.3.34/src/async_await/join_mod.rs",
@@ -535,7 +623,7 @@
     },
     {
       "file": "<rust>/library/core/src/option.rs",
-      "message": "call to drop of `{closure@skilj-core/src/db/contexts.rs:348:14: 348:24}` which can panic",
+      "message": "call to drop of `{closure@skilj-core/src/db/contexts.rs}` which can panic",
       "source": "}",
       "count": 1
     },
@@ -847,7 +935,7 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/access_control/mod.rs:1114:5: 1114:82}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/access_control/mod.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(jwks_endpoint = %self.jwks_endpoint))]",
       "count": 1
     },
@@ -2119,56 +2207,20 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:134:1: 134:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:157:1: 157:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:183:1: 183:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:209:1: 209:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
+      "count": 4
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:220:1: 220:68}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs}>` which can panic",
+      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
+      "count": 4
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(kind = change.kind.name()))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:438:1: 438:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:565:1: 565:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:719:1: 719:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:73:1: 73:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
@@ -3271,7 +3323,7 @@
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/approvals.rs:1408:1: 1408:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/approvals.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -5443,13 +5495,13 @@
     },
     {
       "file": "skilj-core/src/db/command_records.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/command_records.rs:118:1: 118:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/command_records.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/command_records.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/command_records.rs:164:1: 164:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/command_records.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -6949,7 +7001,7 @@
     },
     {
       "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/commands.rs:122:1: 128:3}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/commands.rs}>` which can panic",
       "source": ")]",
       "count": 1
     },
@@ -9109,7 +9161,7 @@
     },
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/concurrent_indexes.rs:361:1: 361:41}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/concurrent_indexes.rs}>` which can panic",
       "source": "#[tracing::instrument(skip(pool, stop))]",
       "count": 1
     },
@@ -9727,13 +9779,13 @@
     },
     {
       "file": "skilj-core/src/db/contexts.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs:32:1: 32:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/contexts.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs:353:1: 353:55}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/contexts.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(name = %name))]",
       "count": 1
     },
@@ -11257,7 +11309,7 @@
     },
     {
       "file": "skilj-core/src/db/decision_history.rs",
-      "message": "call to drop of `futures_util::future::JoinAll<{async block@skilj-core/src/db/decision_history.rs:94:81: 94:91}>` which can panic",
+      "message": "call to drop of `futures_util::future::JoinAll<{async block@skilj-core/src/db/decision_history.rs}>` which can panic",
       "source": ".await;",
       "count": 1
     },
@@ -11749,7 +11801,7 @@
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/encryption_keys.rs:761:1: 761:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/encryption_keys.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -12181,6 +12233,12 @@
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
+      "message": "call to associated function `std::boxed::Box::<T>::pin` which can panic",
+      "source": "return Box::pin(fire_system_event( pool, projection_dispatcher, event_dispatcher, broadcaster, event_cache, bounded_context, event_type_name, occurrence_at, now, key_service, ))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/event_types.rs",
       "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
       "source": "let mut resolved = std::collections::HashMap::new();",
       "count": 1
@@ -12271,6 +12329,12 @@
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
+      "message": "call to drop of `std::pin::Pin<std::boxed::Box<{async fn body of db::event_types::fire_system_event()}>>` which can panic",
+      "source": ".await;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/event_types.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": ".get(&(subject_key.to_string(), subject_value.to_string()))",
       "count": 1
@@ -12289,13 +12353,13 @@
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:106:1: 106:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:165:1: 165:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -12310,6 +12374,12 @@
       "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
       "source": "tx.commit().await?;",
       "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/event_types.rs",
+      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::rollback()}` which can panic",
+      "source": "tx.rollback().await?;",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
@@ -12651,6 +12721,12 @@
       "file": "skilj-core/src/db/event_types.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "Ok(rows .into_iter() .map(|row| (row.name.clone(), row.into_domain(bc.clone()))) .collect())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/event_types.rs",
+      "message": "call to method `std::vec::partial_eq::<impl std::cmp::PartialEq<std::vec::Vec<U, A2>> for std::vec::Vec<T, A1>>::ne` which can panic",
+      "source": "if event_type.sensitive_fields != unlocked_event_type.sensitive_fields {",
       "count": 1
     },
     {
@@ -13261,63 +13337,15 @@
     },
     {
       "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:1256:1: 1256:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:1497:1: 1497:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:189:1: 189:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:2034:1: 2034:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:2093:1: 2093:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:2243:1: 2243:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:28:1: 28:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:376:1: 376:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:516:1: 516:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:55:1: 55:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
+      "count": 8
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -15469,7 +15497,7 @@
     },
     {
       "file": "skilj-core/src/db/master_key.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/master_key.rs:1423:1: 1423:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/master_key.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -16903,15 +16931,9 @@
     },
     {
       "file": "skilj-core/src/db/mod.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/mod.rs:316:1: 316:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/mod.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/mod.rs:324:1: 324:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -18991,7 +19013,7 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_consumers.rs:2213:1: 2213:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_consumers.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -20845,7 +20867,7 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_records.rs:823:1: 823:77}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_records.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -21799,15 +21821,9 @@
     },
     {
       "file": "skilj-core/src/db/roles.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:152:1: 152:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:98:1: 98:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
@@ -22519,7 +22535,7 @@
     },
     {
       "file": "skilj-core/src/db/routes.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/routes.rs:290:1: 290:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/routes.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
@@ -24391,87 +24407,9 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:1380:1: 1380:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:1495:1: 1495:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:1670:1: 1670:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:1759:1: 1759:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:2132:1: 2132:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:2161:1: 2161:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:2211:1: 2211:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:2301:1: 2301:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:2794:1: 2794:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3014:1: 3014:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3060:1: 3060:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3126:1: 3126:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3310:1: 3310:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3645:1: 3645:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
+      "count": 14
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -27391,7 +27329,7 @@
     },
     {
       "file": "skilj-core/src/db/tokens.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/tokens.rs:502:1: 502:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/tokens.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
@@ -29359,7 +29297,7 @@
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
-      "message": "call to drop of `{closure@skilj-core/src/db/event_types.rs:429:9: 429:11}` which can panic",
+      "message": "call to drop of `{closure@skilj-core/src/db/event_types.rs}` which can panic",
       "source": "}",
       "count": 1
     },

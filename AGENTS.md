@@ -92,9 +92,9 @@ node scripts/cga/check.mjs
 node --test scripts/cga/check.test.mjs
 ```
 
-The baseline compares finding identities and occurrence counts, so removing one finding cannot offset an unrelated new one. After an intended reduction, run `node scripts/cga/check.mjs --record` and review `scripts/cga/baseline.json`'s diff. Compiler failures fail the check. Tool/config changes require an explicit baseline update.
+The baseline compares finding identities and occurrence counts, so removing one finding cannot offset an unrelated new one. After an intended reduction, run `node scripts/cga/check.mjs --record` and review `scripts/cga/baseline.json`'s diff. Compiler failures and new analysis gaps (code CGA leaves out of the call graph, printed by the compatibility patch) fail the check. Tool/config changes require an explicit baseline update.
 
-Coverage is partial: GraphQL, REST, and other crates are outside the initial baseline. This does not establish that requests cannot panic. See `scripts/cga/README.md` for coverage, setup, artifacts, and the compatibility patch. `[profile.cga]` is release with opt-level 2; normal builds stay on stable.
+Coverage is partial: `dyn Trait` calls reach no impl for a generic type (tracked as analysis gaps), and GraphQL, REST, and other crates are outside the initial baseline. This does not establish that requests cannot panic. See `scripts/cga/README.md` for coverage, setup, artifacts, and the compatibility patch. `[profile.cga]` is release with opt-level 2; normal builds stay on stable.
 
 ## CI checks
 
@@ -116,7 +116,7 @@ The full CI pipeline (see `.github/workflows/ci.yml`; GitHub Actions, docs/archi
 15. `cargo llvm-cov` — on pushes to `main` and manual workflow dispatch, line coverage of the full test run, in the job summary and as an lcov artifact. Informational (`continue-on-error`), no threshold
 16. `cargo mutants` — weekly (`.github/workflows/mutants.yml`), on the access trail and the `*_with_trail` writers against the `access_trail` tests. Surviving mutants are listed in the job summary. Informational
 17. `scripts/check-template-docker.sh` — builds `templates/skilj-template`'s Dockerfile against this workspace and starts the image, for both variants (its own job, needs Docker)
-18. `node scripts/cga/check.mjs` — pinned partial `skilj-core` panic analysis; fails on new findings or analyzer failures. Its Node.js regression tests run in the same job.
+18. `node scripts/cga/check.mjs` — pinned partial `skilj-core` panic analysis; fails on new findings, new analysis gaps, or analyzer failures. Its Node.js regression tests run in the same job.
 19. `node scripts/bench/compare.mjs` — weekly and on manual dispatch (`.github/workflows/benchmarks.yml`), a representative set of the `#[ignore]`d benchmarks on a baseline and a candidate commit, against a durable Postgres with fixed settings. Fails when a run skips, crashes, loses a workload or a sample, or runs non-durable; throughput deltas are informational. See docs/performance.md, "Comparing two commits"
 20. `scripts/check-architecture.sh` — [Atlas](https://github.com/flowerornament/atlas), pinned to a commit, checks the change against `.config/architecture.toml`: the crate graph, files over their size, module names in more than one place, public surface per crate and module-header citations. The numbers there are ratchets: a change that fixes one lowers it in the same diff, and raising one says why. Informational (`continue-on-error`) for now. Atlas expands no macro and evaluates no `#[cfg]`
 

@@ -290,6 +290,10 @@ README.md, "Status and stability").
   provider slots of their own instead of queueing behind the 64 shared with
   readers, and a decision's history unwraps its subjects' keys concurrently
   rather than one round trip after another (audit 2026-11-30).
+- A scheduled event type registered again with other `sensitive_fields` while
+  one of its occurrences was being fired, as a rolling deployment can do, no
+  longer panics the scheduler's tick: the occurrence is fired under the new
+  declaration, with keys for it.
 - A bounded context created under the name of a deleted one no longer
   inherits the deleted context's encryption key (#221). The assignment used
   to be forgotten by the next master-key check; it is now removed in the

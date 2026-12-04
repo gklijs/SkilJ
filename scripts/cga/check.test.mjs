@@ -17,10 +17,11 @@ function fixture(t) {
   return { root, here };
 }
 
-function report(context, { text = 'panic!("example")', line = 10, gaps = '' } = {}) {
+function report(context, { text = 'panic!("example")', line = 10, gaps = '',
+  message = 'a possible panic' } = {}) {
   const messages = [
     { reason: 'compiler-message', message: {
-      level: 'warning', code: { code: 'cga::panics' }, message: 'a possible panic',
+      level: 'warning', code: { code: 'cga::panics' }, message,
       spans: [{ file_name: 'skilj-core/src/example.rs', line_start: line,
         is_primary: true, text: [{ text }] }],
     } },
@@ -35,6 +36,17 @@ const reject = (actual, baseline) => assert.throws(() => compare(actual, baselin
 test('line shifts and indentation do not change finding identity', t => {
   const context = fixture(t);
   compare(report(context), report(context, { text: '   panic!("example")  ', line: 100 }));
+});
+
+test('positions of closures and async blocks do not change finding identity', t => {
+  const context = fixture(t);
+  const at = (file, position) => report(context, {
+    message: `call to drop of \`Pair<{async block@${file}:${position}}, {closure@${file}:${position}}>\``,
+  });
+  compare(at('src/a.rs', '565:1: 565:33'), at('src/a.rs', '70:14: 72:3'));
+  assert.equal(at('src/a.rs', '565:1: 565:33').findings[0].message,
+    'call to drop of `Pair<{async block@src/a.rs}, {closure@src/a.rs}>`');
+  reject(at('src/b.rs', '565:1: 565:33'), at('src/a.rs', '565:1: 565:33'));
 });
 
 test('replacing a finding at the same total fails', t => {
@@ -65,13 +77,14 @@ test('both new and gone findings are listed', t => {
   assert.equal(lines.filter(line => line.startsWith('GONE (1) ')).length, 1);
 });
 
-test('gap markers are counted per kind and target', t => {
+test('gap markers count distinct impls per kind and method', t => {
   const context = fixture(t);
   const gaps = 'cga-gap:unresolved-vtable:Tr::m | <impl Tr for S>\n' +
     'warning: unrelated\ncga-gap:unresolved-vtable:Tr::m | <impl Tr for S>\n' +
+    'cga-gap:unresolved-vtable:Tr::m | <impl Tr for T>\n' +
     'cga-gap:unnormalized-body:a::b\n';
   assert.deepEqual(report(context, { gaps }).analysis_gaps,
-    { 'unnormalized-body: a::b': 1, 'unresolved-vtable: Tr::m | <impl Tr for S>': 2 });
+    { 'unnormalized-body: a::b': 1, 'unresolved-vtable: Tr::m': 2 });
 });
 
 test('unknown gap markers are rejected', t => {
