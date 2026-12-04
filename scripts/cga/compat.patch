@@ -32,7 +32,7 @@ index 4d909eb..0643f5f 100644
              // TODO Unclear why we encounter these in monomorphized code, probably a bug somewhere.
              if impl_trait_ty.has_non_region_infer() || impl_trait_ty.has_non_region_param() {
 +                eprintln!(
-+                    "cga-gap:generic-impl:{} for {}",
++                    "cga-gap:generic-impl:{} | {}",
 +                    tcx.def_path_str(virtual_instance.def_id()),
 +                    tcx.def_path_str(*impl_def_id)
 +                );
@@ -44,7 +44,7 @@ index 4d909eb..0643f5f 100644
                  Ok(None) => {
                      warn!("Failed to resolve dyn vtable call {virtual_instance:#?} for {impl_def_id:#?} with {trait_args:#?}");
 +                    eprintln!(
-+                        "cga-gap:unresolved-vtable:{} for {}",
++                        "cga-gap:unresolved-vtable:{} | {}",
 +                        tcx.def_path_str(virtual_instance.def_id()),
 +                        tcx.def_path_str(*impl_def_id)
 +                    );
