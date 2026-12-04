@@ -1,142 +1,13 @@
 {
-  "schema": 1,
+  "schema": 2,
   "tool": {
-    "revision": "2fc63108f0b674fe7a178191ffa15647a18879f1",
+    "revision": "55677e8698d984ca5bfff3b584151dd932c4a4e8",
     "nightly": "nightly-2026-10-18",
     "target": "x86_64-unknown-linux-gnu",
     "package": "skilj-core",
-    "patch_sha256": "b771644542d9176e189cb0006ff956c615a788a31ab3077579cf8e25d9cb1be8",
+    "patch_sha256": "d18de43aa26f9063b2789e492a82e944c8004e4ee1c73d59eb17e25402f173e4",
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
     "lock_sha256": "6581ee38df32ff6a9b548b8c67fb772338e8d0d1f71407ac96a71bbd47949d81"
-  },
-  "skipped_generic_targets": {
-    "<jsonschema::keywords::additional_items::AdditionalItemsBooleanValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::additional_items::AdditionalItemsBooleanValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::additional_properties::AdditionalPropertiesFalseValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::additional_properties::AdditionalPropertiesFalseValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::boolean::FalseValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::boolean::FalseValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::const_::ConstArrayValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::const_::ConstArrayValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::const_::ConstBooleanValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::const_::ConstBooleanValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::const_::ConstNullValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::const_::ConstNullValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::const_::ConstNumberValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::const_::ConstNumberValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::const_::ConstObjectValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::const_::ConstObjectValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::const_::ConstStringValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::const_::ConstStringValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::content::ContentEncodingAnnotationValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::content::ContentEncodingAnnotationValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::content::ContentEncodingValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::content::ContentEncodingValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::content::ContentMediaTypeAndEncodingValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::content::ContentMediaTypeAndEncodingValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::content::ContentMediaTypeAnnotationValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::content::ContentMediaTypeAnnotationValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::content::ContentMediaTypeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::content::ContentMediaTypeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::content::ContentSchemaAnnotationValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::content::ContentSchemaAnnotationValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::enum_::EnumValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::enum_::EnumValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::enum_::SingleValueEnumValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::enum_::SingleValueEnumValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::AnnotationOnlyFormatValidator as jsonschema::validator::Validate<F>>::collect_errors": 1,
-    "<jsonschema::keywords::format::AnnotationOnlyFormatValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::AnnotationOnlyFormatValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::CustomFormatValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::CustomFormatValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::DateTimeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::DateTimeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::DateValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::DateValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::DurationValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::DurationValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::EmailValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::EmailValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::HostnameValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::HostnameValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::HostnameValidatorDraft4 as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::HostnameValidatorDraft4 as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::IpV4Validator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::IpV4Validator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::IpV6Validator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::IpV6Validator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::IriReferenceValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::IriReferenceValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::IriValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::IriValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::JsonPointerValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::JsonPointerValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::RegexValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::RegexValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::RelativeJsonPointerValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::RelativeJsonPointerValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::TimeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::TimeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::UriReferenceValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::UriReferenceValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::UriTemplateValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::UriTemplateValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::UriValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::UriValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::format::UuidValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::format::UuidValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::legacy::type_draft_4::IntegerTypeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::legacy::type_draft_4::IntegerTypeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::legacy::type_draft_4::MultipleTypesValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::legacy::type_draft_4::MultipleTypesValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::max_items::MaxItemsValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::max_items::MaxItemsValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::max_length::MaxLengthValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::max_length::MaxLengthValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::max_properties::MaxPropertiesValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::max_properties::MaxPropertiesValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::min_items::MinItemsValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::min_items::MinItemsValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::min_length::LengthRangeValidator as jsonschema::validator::Validate<F>>::collect_errors": 1,
-    "<jsonschema::keywords::min_length::LengthRangeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::min_length::LengthRangeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::min_length::MinLengthValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::min_length::MinLengthValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::min_properties::MinPropertiesValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::min_properties::MinPropertiesValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::multiple_of::MultipleOfFloatValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::multiple_of::MultipleOfFloatValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::multiple_of::MultipleOfIntegerValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::multiple_of::MultipleOfIntegerValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::pattern::AlternationPatternValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::pattern::AlternationPatternValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::pattern::ExactPatternValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::pattern::ExactPatternValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::pattern::NoWhitespacePatternValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::pattern::NoWhitespacePatternValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::pattern::PrefixPatternValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::pattern::PrefixPatternValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::property_names::PropertyNamesBooleanValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::property_names::PropertyNamesBooleanValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::type_::ArrayTypeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::type_::ArrayTypeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::type_::BooleanTypeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::type_::BooleanTypeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::type_::IntegerTypeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::type_::IntegerTypeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::type_::MultipleTypesValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::type_::MultipleTypesValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::type_::NullTypeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::type_::NullTypeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::type_::NumberTypeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::type_::NumberTypeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::type_::ObjectTypeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::type_::ObjectTypeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::type_::StringTypeValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::type_::StringTypeValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "<jsonschema::keywords::unique_items::UniqueItemsValidator as jsonschema::validator::Validate<F>>::is_valid": 1,
-    "<jsonschema::keywords::unique_items::UniqueItemsValidator as jsonschema::validator::Validate<F>>::validate": 1,
-    "jsonschema::validator::Validate::collect_errors": 60
   },
   "findings": [
     {
@@ -323,7 +194,7 @@
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 148
+      "count": 154
     },
     {
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
@@ -597,7 +468,7 @@
     },
     {
       "file": "<rust>/library/core/src/iter/adapters/peekable.rs",
-      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
+      "message": "call to method `<std::iter::Filter<I, P> as std::iter::Iterator>::next` which can panic",
       "source": "None => self.iter.next(),",
       "count": 1
     },
@@ -657,7 +528,7 @@
     },
     {
       "file": "<rust>/library/core/src/option.rs",
-      "message": "call to drop of `encryption::Error` which can panic",
+      "message": "call to drop of `event_store::Error` which can panic",
       "source": "}",
       "count": 1
     },
@@ -693,7 +564,7 @@
     },
     {
       "file": "<rust>/library/core/src/result.rs",
-      "message": "call to drop of `std::result::Result<std::option::Option<i64>, error::Error>` which can panic",
+      "message": "call to drop of `std::result::Result<serde_json::Value, serde_json::Error>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -939,12 +810,6 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
-      "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to drop of `std::result::Result<jsonwebtoken::DecodingKey, jsonwebtoken::errors::Error>` which can panic",
       "source": "};",
       "count": 1
@@ -953,6 +818,12 @@
       "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "#[derive(Debug, Clone, PartialEq, Eq)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "}",
       "count": 1
     },
     {
@@ -2277,13 +2148,13 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:356:1: 356:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:438:1: 438:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:438:1: 438:33}>` which can panic",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/access.rs:565:1: 565:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
@@ -2325,7 +2196,7 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::string::String, jiff_sqlx::Timestamp), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::string::String, jiff_sqlx::Timestamp), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -3089,13 +2960,7 @@
       "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `approvals::CommandProposal` which can panic",
       "source": "}",
-      "count": 4
-    },
-    {
-      "file": "skilj-core/src/db/approvals.rs",
-      "message": "call to drop of `db::approvals::ApprovalRouting` which can panic",
-      "source": "}",
-      "count": 1
+      "count": 5
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
@@ -3255,18 +3120,6 @@
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
-      "message": "call to drop of `std::collections::HashMap<(std::string::String, std::string::String), std::option::Option<encryption::DataKey>>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/approvals.rs",
-      "message": "call to drop of `std::option::Option<(std::string::String,)>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `std::option::Option<access_control::Role>` which can panic",
       "source": "}",
       "count": 1
@@ -3365,7 +3218,13 @@
       "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 8
+      "count": 7
+    },
+    {
+      "file": "skilj-core/src/db/approvals.rs",
+      "message": "call to drop of `std::vec::IntoIter<(std::string::String, std::string::String)>` which can panic",
+      "source": "}",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
@@ -3377,13 +3236,13 @@
       "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `std::vec::Vec<&str>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `std::vec::Vec<(std::string::String, std::string::String)>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
@@ -6459,12 +6318,6 @@
     },
     {
       "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `db::commands::CommandBatchLeaderTx` which can panic",
-      "source": ") -> crate::error::Result<Vec<BatchedCommandResult>> { let CommandBatchLeaderTx { mut tx, bounded_context_name, locked_highest, sync_projections, payload_limits, generation, } = leader_tx; let payload_limits = payload_limits.apply(projection_dispatcher.payload_limits()); COMMAND_BATCH_SIZE.record( batch.len() as u64, &[KeyValue::new( \"bounded_context\", bounded_context_name.clone(), )], ); // A plain log line alongside the histogram above - purely so a load // test can grep achieved batch sizes straight out of server logs // without standing up an OTLP receiver, per // docs/load-test-report-2026-09-18*.md's own \"skipped OTel/Grafana\" // reasoning. The histogram is the lasting instrument; this is the // zero-infra way to read it for one investigation. tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch.len(), \"command batch committed\" ); let batch_len = batch.len(); // docs/architecture.md §196: decided and written as a set first, in a // savepoint. Anything failing there - a statement, or a sync // projection refusing an event - rolls the savepoint back and the // batch is replayed one command at a time, each in its own savepoint, // which isolates the failure to its command as before. let mut savepoint = AsSetSavepoint::default(); let as_set = match write_command_batch_as_set( &mut tx, &mut savepoint, dispatcher, projection_dispatcher, key_service, &batch, locked_highest, &sync_projections, &generation, slow, &payload_limits, ) .await { Ok(written) => Some(written), Err(e) => { tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch_len, error = %e, \"command batch not written as a set - replaying it one command at a time\" ); if savepoint.open { sqlx::query(sqlx::AssertSqlSafe(format!( \"ROLLBACK TO SAVEPOINT {AS_SET_SAVEPOINT}\" ))) .execute(&mut *tx) .await?; } None } }; let (results, timing) = match as_set { Some(written) => written, None => { commit_command_batch_per_command( &mut tx, dispatcher, projection_dispatcher, key_service, &bounded_context_name, locked_highest, &sync_projections, &generation, batch, slow, &payload_limits, ) .await? } }; let commit_started = std::time::Instant::now(); tx.commit() .await .map_err(crate::error::Error::from_commit)?; let commit_elapsed = commit_started.elapsed(); tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch_len, as_set = timing.as_set, decide_us = timing.decide.as_micros(), sequence_us = timing.sequence.as_micros(), persist_us = timing.persist.as_micros(), commit_us = commit_elapsed.as_micros(), \"command batch phase timing\" ); Ok(results) }",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `db::commands::SubmitCommandOutcome` which can panic",
       "source": "}",
       "count": 1
@@ -6556,13 +6409,13 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `shared::CommandDecision` which can panic",
-      "source": "final_decision = match &snapshot {",
+      "source": ") -> crate::error::Result<SubmitCommandOutcome> { let bounded_context_name = command_type.bounded_context.name.clone(); // issue #32: a pre-lock warm-up for the common, no-DCB-conflict // path - mirrors `create_and_insert_external_event`/ // `create_and_insert_direct_event`'s own \"resolve encryption keys // before opening the transaction\" shape, extended here to event-type // lookups too. See `warm_up_event_types_and_encryption_keys`'s own // doc comment for why this is always safe, never just an // optimisation this function's own correctness depends on. let (event_types_by_name, resolved, generation) = warm_up_event_types_and_encryption_keys( pool, &bounded_context_name, command_type, payload, &initial_decision, key_service, ) .await?; let mut tx = pool.begin().await?; // Keys warmed up above belong to the bounded context's lifetime they // were read in: refused before the lock if it was deleted, or created // again, since (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (locked_highest, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // Fetched once for the whole submission, not once per event ( // issue #32) - and only now, after the lock above is already held, // which is what keeps this read race-free against // `promote_projection_rebuild` (see // `insert_event_and_update_sync_projections_in_tx`'s own doc comment). let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; let outcome = submit_one_command_in_tx( &mut tx, dispatcher, projection_dispatcher, command_type, payload, client_id, correlation_id, causation_id, bounded_context_events, consistency_tags, matching_events, initial_decision, key_service, now, snapshot, snapshot_states, idempotency_key, locked_highest, &sync_projections, &[], event_types_by_name, resolved, generation.as_ref(), covered_through, context, &payload_limits, ) .await?; tx.commit() .await .map_err(crate::error::Error::from_commit)?; broadcast_appended_events(pool, broadcaster, event_cache, &outcome).await; Ok(outcome) }",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `shared::CommandDecision` which can panic",
-      "source": "}",
+      "source": "final_decision = match &snapshot {",
       "count": 1
     },
     {
@@ -6581,7 +6434,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -6707,7 +6560,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::collections::HashMap<std::string::String, event_store::EventType>` which can panic",
       "source": "}",
-      "count": 3
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -6731,6 +6584,12 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::option::Option<(event_store::EncryptionKey, i64, encryption::DataKey)>` which can panic",
       "source": "resolved.insert(subject, provisioned);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands.rs",
+      "message": "call to drop of `std::option::Option<db::contexts::ContextGeneration>` which can panic",
+      "source": "}",
       "count": 1
     },
     {
@@ -6881,7 +6740,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 12
+      "count": 11
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -6971,7 +6830,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::vec::Vec<db::commands::BatchedCommand>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7089,8 +6948,8 @@
     },
     {
       "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/commands.rs:1944:1: 1944:67}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(batch_size = batch.len()))]",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/commands.rs:122:1: 128:3}>` which can panic",
+      "source": ")]",
       "count": 1
     },
     {
@@ -9203,12 +9062,18 @@
       "file": "skilj-core/src/db/concurrent_indexes.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 4
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
       "message": "call to drop of `std::sync::MutexGuard<'_, std::collections::HashSet<(std::string::String, std::string::String)>>` which can panic",
       "source": ".insert((bounded_context.to_string(), name.to_string()));",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/concurrent_indexes.rs",
+      "message": "call to drop of `std::vec::IntoIter<std::string::String>` which can panic",
+      "source": "}",
       "count": 1
     },
     {
@@ -9917,7 +9782,13 @@
       "file": "skilj-core/src/db/contexts.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 3
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/contexts.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/contexts.rs",
@@ -11909,7 +11780,13 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 2
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
@@ -11921,13 +11798,7 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::encryption_keys::EncryptionKeyRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::encryption_keys::EncryptionKeyRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
@@ -12417,19 +12288,13 @@
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:106:1: 106:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/event_types.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:165:1: 165:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/event_types.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:286:1: 286:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/event_types.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/event_types.rs:309:1: 309:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -13401,12 +13266,6 @@
     },
     {
       "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:1440:1: 1440:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:1497:1: 1497:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
@@ -13444,12 +13303,6 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:376:1: 376:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/events.rs:491:1: 491:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
@@ -15615,20 +15468,8 @@
     },
     {
       "file": "skilj-core/src/db/master_key.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/master_key.rs:139:1: 139:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/master_key.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/master_key.rs:1423:1: 1423:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/master_key.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/master_key.rs:26:1: 26:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
@@ -17020,6 +16861,12 @@
     {
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `sqlx::pool::PoolOptions<sqlx::Postgres>` which can panic",
+      "source": ") -> Result<Pool, sqlx::Error> { let mut connect_options: sqlx::postgres::PgConnectOptions = database_url.parse()?; if let Some(capacity) = statement_cache_capacity { connect_options = connect_options.statement_cache_capacity(capacity); } options.connect_with(connect_options).await }",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `sqlx::pool::PoolOptions<sqlx::Postgres>` which can panic",
       "source": ".connect_with(connect_options.options([(\"default_transaction_read_only\", \"on\")]))",
       "count": 1
     },
@@ -17033,7 +16880,7 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `sqlx::pool::PoolOptions<sqlx::Postgres>` which can panic",
       "source": "}",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -17056,6 +16903,12 @@
     {
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/mod.rs:316:1: 316:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/mod.rs:324:1: 324:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
@@ -18863,7 +18716,7 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `projections::Projection` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -19025,7 +18878,7 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 4
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -19137,8 +18990,8 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_consumers.rs:1879:1: 1879:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_consumers.rs:2213:1: 2213:77}>` which can panic",
+      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
     {
@@ -20903,7 +20756,13 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `db::projection_records::ProjectionRow` which can panic",
       "source": "}",
-      "count": 2
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `event_store::BoundedContext` which can panic",
+      "source": "}",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -20985,20 +20844,8 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_records.rs:759:1: 759:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_records.rs:823:1: 823:77}>` which can panic",
       "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/projection_records.rs:97:1: 97:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
       "count": 1
     },
     {
@@ -21951,12 +21798,6 @@
     },
     {
       "file": "skilj-core/src/db/roles.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:116:1: 116:33}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs:152:1: 152:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
@@ -22521,12 +22362,6 @@
     },
     {
       "file": "skilj-core/src/db/routes.rs",
-      "message": "call to drop of `std::option::Option<db::routes::ParkedDelivery>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/routes.rs",
       "message": "call to drop of `std::option::Option<db::routes::ParkedDeliveryCursor>` which can panic",
       "source": "after = Some(ParkedDeliveryCursor::of(last));",
       "count": 1
@@ -22631,7 +22466,7 @@
       "file": "skilj-core/src/db/routes.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 14
+      "count": 15
     },
     {
       "file": "skilj-core/src/db/routes.rs",
@@ -22767,7 +22602,7 @@
     },
     {
       "file": "skilj-core/src/db/routes.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::routes::ParkedDeliveryRow, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::routes::ParkedDeliveryRow, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -24621,6 +24456,12 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3126:1: 3126:33}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs:3310:1: 3310:33}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 1
@@ -24665,13 +24506,13 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 68
+      "count": 67
     },
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
-      "count": 59
+      "count": 60
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -26331,6 +26172,12 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
+      "message": "call to method `std::ops::Fn::call` which can panic",
+      "source": ".map(|v| wrap(v))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `std::option::Option::<T>::filter` which can panic",
       "source": "(version, fingerprint.filter(|_| comparable))",
       "count": 1
@@ -26616,12 +26463,6 @@
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
       "count": 9
-    },
-    {
-      "file": "skilj-core/src/db/secret_records.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/secret_records.rs:472:1: 472:77}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
-      "count": 1
     },
     {
       "file": "skilj-core/src/db/secret_records.rs",
@@ -27545,7 +27386,7 @@
       "file": "skilj-core/src/db/tokens.rs",
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
-      "count": 9
+      "count": 10
     },
     {
       "file": "skilj-core/src/db/tokens.rs",
@@ -29289,6 +29130,12 @@
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
+      "message": "call to closure `db::event_types::fire_system_event::{closure#0}::{closure#0}::{closure#1}` which can panic",
+      "source": "let (key, data_key) = resolve_key(&sf.subject_key, &subject_value);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to drop of `blind::BlindIndex` which can panic",
       "source": "}",
       "count": 1
@@ -29868,12 +29715,6 @@
       "message": "call to method `std::iter::Iterator::zip` which can panic",
       "source": "query_selection(query, events) .into_iter() .zip(events)",
       "count": 2
-    },
-    {
-      "file": "skilj-core/src/event_store/mod.rs",
-      "message": "call to method `std::ops::function::impls::<impl std::ops::Fn<A> for &F>::call` which can panic",
-      "source": "let (key, data_key) = resolve_key(&sf.subject_key, &subject_value);",
-      "count": 1
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",

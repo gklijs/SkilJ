@@ -271,3 +271,18 @@ indexing or unsafe code outside tests. Tool, configuration, dependency snapshot
 and the skipped generic targets are unchanged. Postgres tests cover the batch
 and deadline behavior; they do not establish panic freedom.
 
+
+Pinning CGA's fix for generic dynamic dispatch (upstream issue #6, `55677e8`)
+drops the workaround that skipped those calls: the 186 skipped generic targets
+are gone, and the baseline re-records from CI's log after review: 33 identities
+new (38 occurrences), 37 gone (37), 7,005 to 7,006 potential panic occurrences.
+CGA reports a call site once, with one example path, so code it now resolves
+mostly shows as another example on the same lines: a drop of a different value
+at the same closing brace or `.await?`, or a `tracing::instrument` wrapper at
+another line. Two are more precise: the `resolve_key` call in
+`event_store/mod.rs` now names the closure it calls instead of the blanket
+`Fn` impl for `&F`, and the `wrap` closure in `db/schema.rs` is reached
+through `Fn::call`. The one new kind of path is `LevelFilter::current` in
+`tracing`'s level checks (6 occurrences). These remain potential panics; the
+change adds no code to SkilJ. Configuration and the dependency snapshot are
+unchanged; the baseline schema becomes 2, without the skipped-target field.
