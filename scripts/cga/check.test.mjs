@@ -67,11 +67,11 @@ test('both new and gone findings are listed', t => {
 
 test('gap markers are counted per kind and target', t => {
   const context = fixture(t);
-  const gaps = 'cga-gap:unresolved-vtable:Tr::m for <impl Tr for S>\n' +
-    'warning: unrelated\ncga-gap:unresolved-vtable:Tr::m for <impl Tr for S>\n' +
+  const gaps = 'cga-gap:unresolved-vtable:Tr::m | <impl Tr for S>\n' +
+    'warning: unrelated\ncga-gap:unresolved-vtable:Tr::m | <impl Tr for S>\n' +
     'cga-gap:unnormalized-body:a::b\n';
   assert.deepEqual(report(context, { gaps }).analysis_gaps,
-    { 'unnormalized-body: a::b': 1, 'unresolved-vtable: Tr::m for <impl Tr for S>': 2 });
+    { 'unnormalized-body: a::b': 1, 'unresolved-vtable: Tr::m | <impl Tr for S>': 2 });
 });
 
 test('unknown gap markers are rejected', t => {
@@ -81,12 +81,12 @@ test('unknown gap markers are rejected', t => {
 
 test('new analysis gaps fail', t => {
   const context = fixture(t);
-  reject(report(context, { gaps: 'cga-gap:generic-impl:Tr::m for <impl<T> Tr for T>\n' }), report(context));
+  reject(report(context, { gaps: 'cga-gap:generic-impl:Tr::m | <impl<T> Tr for T>\n' }), report(context));
 });
 
 test('removed analysis gaps require baseline update', t => {
   const context = fixture(t);
-  reject(report(context), report(context, { gaps: 'cga-gap:generic-impl:Tr::m for <impl<T> Tr for T>\n' }));
+  reject(report(context), report(context, { gaps: 'cga-gap:generic-impl:Tr::m | <impl<T> Tr for T>\n' }));
 });
 
 test('a baseline of another schema requires re-recording', t => {
