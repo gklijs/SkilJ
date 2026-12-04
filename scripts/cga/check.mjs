@@ -87,11 +87,16 @@ function compareTuple(a, b) {
   return 0;
 }
 
+// What compat.patch prints, one line each time CGA leaves code out of the
+// call graph: an impl whose self type is still generic (filtered upstream),
+// a vtable candidate that doesn't resolve, a MIR body that doesn't normalize.
+const GAP = /^cga-gap:(generic-impl|unresolved-vtable|unnormalized-body):(.+)$/u;
+
 function increment(counts, key) {
   counts.set(key, (counts.get(key) ?? 0) + 1);
 }
 
-export function findings(stdout, returncode, { root = ROOT, here = HERE } = {}) {
+export function findings(stdout, stderr, returncode, { root = ROOT, here = HERE } = {}) {
   if (returncode !== 0) {
     throw new Error(`CGA failed (exit ${returncode}); inspect target/cga-report/stderr.log`);
   }
@@ -119,6 +124,13 @@ export function findings(stdout, returncode, { root = ROOT, here = HERE } = {}) 
   if (!completed || !coreBuilt) {
     throw new Error('CGA did not finish building skilj-core; refusing an empty/partial baseline');
   }
+  const gaps = new Map();
+  for (const line of stderr.split(/\r?\n/)) {
+    if (!line.startsWith('cga-gap:')) continue;
+    const match = GAP.exec(line.trim());
+    if (!match) throw new Error(`unrecognized CGA gap marker: ${line}`);
+    increment(gaps, `${match[1]}: ${match[2]}`);
+  }
   const entries = [...counts].map(([key, count]) => [JSON.parse(key), count]);
   entries.sort(([a], [b]) => compareTuple(a, b));
   return {
@@ -129,6 +141,7 @@ export function findings(stdout, returncode, { root = ROOT, here = HERE } = {}) 
       config_sha256: digest(join(root, 'cga.toml')),
       lock_sha256: digest(join(root, 'Cargo.lock')),
     },
+    analysis_gaps: Object.fromEntries([...gaps].sort(([a], [b]) => compareText(a, b))),
     findings: entries.map(([[file, message, source], count]) => ({ file, message, source, count })),
   };
 }
@@ -145,6 +158,15 @@ function findingCounts(report) {
   return result;
 }
 
+function gapCounts(report) {
+  const gaps = report.analysis_gaps;
+  if (!gaps || typeof gaps !== 'object' || Array.isArray(gaps)) throw new Error('baseline has no analysis_gaps');
+  for (const count of Object.values(gaps)) {
+    if (!Number.isSafeInteger(count) || count <= 0) throw new Error('invalid baseline analysis gap');
+  }
+  return new Map(Object.entries(gaps));
+}
+
 function difference(left, right) {
   return [...left].filter(([key, count]) => count > (right.get(key) ?? 0))
     .map(([key, count]) => [key, count - (right.get(key) ?? 0)]);
@@ -155,6 +177,8 @@ export function compare(actual, baseline, log = console.error) {
   const accepted = findingCounts(baseline);
   const added = difference(current, accepted);
   const removed = difference(accepted, current);
+  const newGaps = difference(gapCounts(actual), gapCounts(baseline));
+  const goneGaps = difference(gapCounts(baseline), gapCounts(actual));
   // Every difference is listed, gone ones too: a baseline update reviewed
   // from CI's log needs both sides.
   for (const [key, count] of added) {
@@ -165,16 +189,18 @@ export function compare(actual, baseline, log = console.error) {
     const [path, message, source] = JSON.parse(key);
     log(`GONE (${count}) ${path}: ${message}\n  ${source}`);
   }
+  for (const [gap, count] of newGaps) log(`NEW gap (${count}) ${gap}`);
+  for (const [gap, count] of goneGaps) log(`GONE gap (${count}) ${gap}`);
   // Checked after listing: a tool update's baseline can then be reviewed
   // from CI's log as well.
   if (actual.schema !== baseline.schema || !isDeepStrictEqual(actual.tool, baseline.tool)) {
     throw new Error('CGA tool/config changed; review and re-record the baseline');
   }
-  if (added.length) {
-    throw new Error('new potential panics; fix them or explicitly review a baseline update');
+  if (added.length || newGaps.length) {
+    throw new Error('new potential panics or analysis gaps; fix them or explicitly review a baseline update');
   }
-  if (removed.length) {
-    throw new Error('findings decreased; run --record and review the smaller baseline');
+  if (removed.length || goneGaps.length) {
+    throw new Error('findings/analysis gaps decreased; run --record and review the smaller baseline');
   }
 }
 
@@ -219,7 +245,8 @@ export function main(args = process.argv.slice(2)) {
     closeSync(stderr);
   }
   if (result.error) throw result.error;
-  const actual = findings(readFileSync(join(output, 'stdout.jsonl'), 'utf8'), result.status);
+  const actual = findings(readFileSync(join(output, 'stdout.jsonl'), 'utf8'),
+    readFileSync(join(output, 'stderr.log'), 'utf8'), result.status);
   const encoded = `${JSON.stringify(actual, null, 2)}\n`;
   writeFileSync(join(output, 'findings.json'), encoded);
   const baseline = join(HERE, 'baseline.json');
@@ -227,7 +254,8 @@ export function main(args = process.argv.slice(2)) {
     writeFileSync(snapshot, readFileSync(lock));
     writeFileSync(baseline, encoded);
   } else compare(actual, JSON.parse(readFileSync(baseline, 'utf8')));
-  console.log(`CGA: ${actual.findings.reduce((sum, f) => sum + f.count, 0)} potential panics. ` +
+  console.log(`CGA: ${actual.findings.reduce((sum, f) => sum + f.count, 0)} potential panics; ` +
+    `${Object.values(actual.analysis_gaps).reduce((a, b) => a + b, 0)} analysis gaps. ` +
     'Partial skilj-core coverage; see scripts/cga/README.md.');
 }
 

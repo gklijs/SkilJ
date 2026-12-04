@@ -17,7 +17,7 @@ function fixture(t) {
   return { root, here };
 }
 
-function report(context, { text = 'panic!("example")', line = 10 } = {}) {
+function report(context, { text = 'panic!("example")', line = 10, gaps = '' } = {}) {
   const messages = [
     { reason: 'compiler-message', message: {
       level: 'warning', code: { code: 'cga::panics' }, message: 'a possible panic',
@@ -27,7 +27,7 @@ function report(context, { text = 'panic!("example")', line = 10 } = {}) {
     { reason: 'compiler-artifact', target: { name: 'skilj_core' } },
     { reason: 'build-finished', success: true },
   ];
-  return findings(messages.map(m => JSON.stringify(m)).join('\n'), 0, context);
+  return findings(messages.map(m => JSON.stringify(m)).join('\n'), gaps, 0, context);
 }
 
 const reject = (actual, baseline) => assert.throws(() => compare(actual, baseline, () => {}));
@@ -65,6 +65,30 @@ test('both new and gone findings are listed', t => {
   assert.equal(lines.filter(line => line.startsWith('GONE (1) ')).length, 1);
 });
 
+test('gap markers are counted per kind and target', t => {
+  const context = fixture(t);
+  const gaps = 'cga-gap:unresolved-vtable:Tr::m for <impl Tr for S>\n' +
+    'warning: unrelated\ncga-gap:unresolved-vtable:Tr::m for <impl Tr for S>\n' +
+    'cga-gap:unnormalized-body:a::b\n';
+  assert.deepEqual(report(context, { gaps }).analysis_gaps,
+    { 'unnormalized-body: a::b': 1, 'unresolved-vtable: Tr::m for <impl Tr for S>': 2 });
+});
+
+test('unknown gap markers are rejected', t => {
+  const context = fixture(t);
+  assert.throws(() => report(context, { gaps: 'cga-gap:something-else:x\n' }), /unrecognized/);
+});
+
+test('new analysis gaps fail', t => {
+  const context = fixture(t);
+  reject(report(context, { gaps: 'cga-gap:generic-impl:Tr::m for <impl<T> Tr for T>\n' }), report(context));
+});
+
+test('removed analysis gaps require baseline update', t => {
+  const context = fixture(t);
+  reject(report(context), report(context, { gaps: 'cga-gap:generic-impl:Tr::m for <impl<T> Tr for T>\n' }));
+});
+
 test('a baseline of another schema requires re-recording', t => {
   const context = fixture(t);
   const baseline = { ...report(context), schema: 1, skipped_generic_targets: {} };
@@ -92,14 +116,14 @@ test('crashes and incomplete logs cannot be recorded', t => {
   const context = fixture(t);
   for (const [stdout, status] of [['', 0], ['', 101], ['{"reason":"build-finished","success":false}', 0],
     ['{"reason":"build-finished","success":true}', 0], ['unexpected output', 0], ['', null]]) {
-    assert.throws(() => findings(stdout, status, context));
+    assert.throws(() => findings(stdout, '', status, context));
   }
 });
 
 test('error diagnostics cannot be recorded', t => {
   const context = fixture(t);
   const message = { reason: 'compiler-message', message: { level: 'error' } };
-  assert.throws(() => findings(JSON.stringify(message), 0, context));
+  assert.throws(() => findings(JSON.stringify(message), '', 0, context));
 });
 
 test('cached binaries still require compiler and LLVM runtime installation', t => {
