@@ -11,27 +11,8 @@ index 951c001..b495445 100644
 +style = "deny"
 +# Keep this standalone tool checkout outside the host project workspace.
 +[workspace]
-diff --git a/cga_analysis/src/dyn_object.rs b/cga_analysis/src/dyn_object.rs
-index c74978e..ef17e3b 100644
---- a/cga_analysis/src/dyn_object.rs
-+++ b/cga_analysis/src/dyn_object.rs
-@@ -49,7 +49,13 @@ pub(crate) fn dyn_object_call_to_impl_methods<'tcx>(
-             );
- 
-             if let Ok(instance_opt) = Instance::try_resolve(tcx, typing_env, virtual_def_id, trait_args) {
--                instance_opt
-+                instance_opt.filter(|instance| {
-+                    let generic = instance.args.has_non_region_param() || instance.args.has_non_region_infer();
-+                    if generic {
-+                        eprintln!("cga-skipped-generic:{}", tcx.def_path_str(instance.def_id()));
-+                    }
-+                    !generic
-+                })
-             } else {
-                 None
-             }
 diff --git a/cga_analysis/src/lib.rs b/cga_analysis/src/lib.rs
-index 4b11fbe..4056440 100644
+index 3c9915f..efc411b 100644
 --- a/cga_analysis/src/lib.rs
 +++ b/cga_analysis/src/lib.rs
 @@ -44,7 +44,7 @@ use rustc_span::Span;
