@@ -83,9 +83,9 @@ the same reason `skilj-tui`/`skilj-inspector` need no entry).
    versions, after setting your own `Cargo.lock` aside: `cp
    scripts/cga/workspace.lock Cargo.lock && cargo update
    --workspace` (only the workspace members' versions may change), then
-   `node scripts/cga/check.mjs --record`. The totals of findings and
-   skipped generic targets should stay as they were; 0.4.0 moved findings
-   between ten files and kept 6449 and 186.
+   `node scripts/cga/check.mjs --record`. The total of findings should
+   stay as it was; 0.4.0 moved findings between ten files and kept its
+   6449.
 
 ### Doing this with `cargo-release`
 

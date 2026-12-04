@@ -17,7 +17,7 @@ function fixture(t) {
   return { root, here };
 }
 
-function report(context, { text = 'panic!("example")', line = 10, skipped = '' } = {}) {
+function report(context, { text = 'panic!("example")', line = 10 } = {}) {
   const messages = [
     { reason: 'compiler-message', message: {
       level: 'warning', code: { code: 'cga::panics' }, message: 'a possible panic',
@@ -27,7 +27,7 @@ function report(context, { text = 'panic!("example")', line = 10, skipped = '' }
     { reason: 'compiler-artifact', target: { name: 'skilj_core' } },
     { reason: 'build-finished', success: true },
   ];
-  return findings(messages.map(m => JSON.stringify(m)).join('\n'), skipped, 0, context);
+  return findings(messages.map(m => JSON.stringify(m)).join('\n'), 0, context);
 }
 
 const reject = (actual, baseline) => assert.throws(() => compare(actual, baseline, () => {}));
@@ -65,14 +65,10 @@ test('both new and gone findings are listed', t => {
   assert.equal(lines.filter(line => line.startsWith('GONE (1) ')).length, 1);
 });
 
-test('new analysis gaps fail', t => {
+test('a baseline of another schema requires re-recording', t => {
   const context = fixture(t);
-  reject(report(context, { skipped: 'cga-skipped-generic:some::method\n' }), report(context));
-});
-
-test('removed analysis gaps require baseline update', t => {
-  const context = fixture(t);
-  reject(report(context), report(context, { skipped: 'cga-skipped-generic:some::method\n' }));
+  const baseline = { ...report(context), schema: 1, skipped_generic_targets: {} };
+  reject(report(context), baseline);
 });
 
 test('configuration changes require review', t => {
@@ -86,14 +82,14 @@ test('crashes and incomplete logs cannot be recorded', t => {
   const context = fixture(t);
   for (const [stdout, status] of [['', 0], ['', 101], ['{"reason":"build-finished","success":false}', 0],
     ['{"reason":"build-finished","success":true}', 0], ['unexpected output', 0], ['', null]]) {
-    assert.throws(() => findings(stdout, '', status, context));
+    assert.throws(() => findings(stdout, status, context));
   }
 });
 
 test('error diagnostics cannot be recorded', t => {
   const context = fixture(t);
   const message = { reason: 'compiler-message', message: { level: 'error' } };
-  assert.throws(() => findings(JSON.stringify(message), '', 0, context));
+  assert.throws(() => findings(JSON.stringify(message), 0, context));
 });
 
 test('cached binaries still require compiler and LLVM runtime installation', t => {

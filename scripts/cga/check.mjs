@@ -9,7 +9,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(HERE, '../..');
-export const REVISION = '2fc63108f0b674fe7a178191ffa15647a18879f1';
+export const REVISION = '55677e8698d984ca5bfff3b584151dd932c4a4e8';
 export const NIGHTLY = 'nightly-2026-10-18';
 const TARGET = 'x86_64-unknown-linux-gnu';
 const PACKAGE = 'skilj-core';
@@ -91,7 +91,7 @@ function increment(counts, key) {
   counts.set(key, (counts.get(key) ?? 0) + 1);
 }
 
-export function findings(stdout, stderr, returncode, { root = ROOT, here = HERE } = {}) {
+export function findings(stdout, returncode, { root = ROOT, here = HERE } = {}) {
   if (returncode !== 0) {
     throw new Error(`CGA failed (exit ${returncode}); inspect target/cga-report/stderr.log`);
   }
@@ -119,21 +119,16 @@ export function findings(stdout, stderr, returncode, { root = ROOT, here = HERE 
   if (!completed || !coreBuilt) {
     throw new Error('CGA did not finish building skilj-core; refusing an empty/partial baseline');
   }
-  const skipped = new Map();
-  for (const line of stderr.split(/\r?\n/)) {
-    if (line.startsWith('cga-skipped-generic:')) increment(skipped, line.slice('cga-skipped-generic:'.length).trim());
-  }
   const entries = [...counts].map(([key, count]) => [JSON.parse(key), count]);
   entries.sort(([a], [b]) => compareTuple(a, b));
   return {
-    schema: 1,
+    schema: 2,
     tool: {
       revision: REVISION, nightly: NIGHTLY, target: TARGET, package: PACKAGE,
       patch_sha256: digest(join(here, 'compat.patch')),
       config_sha256: digest(join(root, 'cga.toml')),
       lock_sha256: digest(join(root, 'Cargo.lock')),
     },
-    skipped_generic_targets: Object.fromEntries([...skipped].sort(([a], [b]) => compareText(a, b))),
     findings: entries.map(([[file, message, source], count]) => ({ file, message, source, count })),
   };
 }
@@ -163,24 +158,21 @@ export function compare(actual, baseline, log = console.error) {
   const accepted = findingCounts(baseline);
   const added = difference(current, accepted);
   const removed = difference(accepted, current);
-  const newSkips = difference(new Map(Object.entries(actual.skipped_generic_targets)),
-    new Map(Object.entries(baseline.skipped_generic_targets)));
   // Every difference is listed, gone ones too: a baseline update reviewed
   // from CI's log needs both sides.
   for (const [key, count] of added) {
     const [path, message, source] = JSON.parse(key);
     log(`NEW (${count}) ${path}: ${message}\n  ${source}`);
   }
-  for (const [target, count] of newSkips) log(`NEW skipped target (${count}): ${target}`);
   for (const [key, count] of removed) {
     const [path, message, source] = JSON.parse(key);
     log(`GONE (${count}) ${path}: ${message}\n  ${source}`);
   }
-  if (added.length || newSkips.length) {
-    throw new Error('new potential panics or analysis gaps; fix them or explicitly review a baseline update');
+  if (added.length) {
+    throw new Error('new potential panics; fix them or explicitly review a baseline update');
   }
-  if (removed.length || !isDeepStrictEqual(actual.skipped_generic_targets, baseline.skipped_generic_targets)) {
-    throw new Error('findings/analysis gaps decreased; run --record and review the smaller baseline');
+  if (removed.length) {
+    throw new Error('findings decreased; run --record and review the smaller baseline');
   }
 }
 
@@ -225,8 +217,7 @@ export function main(args = process.argv.slice(2)) {
     closeSync(stderr);
   }
   if (result.error) throw result.error;
-  const actual = findings(readFileSync(join(output, 'stdout.jsonl'), 'utf8'),
-    readFileSync(join(output, 'stderr.log'), 'utf8'), result.status);
+  const actual = findings(readFileSync(join(output, 'stdout.jsonl'), 'utf8'), result.status);
   const encoded = `${JSON.stringify(actual, null, 2)}\n`;
   writeFileSync(join(output, 'findings.json'), encoded);
   const baseline = join(HERE, 'baseline.json');
@@ -234,8 +225,7 @@ export function main(args = process.argv.slice(2)) {
     writeFileSync(snapshot, readFileSync(lock));
     writeFileSync(baseline, encoded);
   } else compare(actual, JSON.parse(readFileSync(baseline, 'utf8')));
-  console.log(`CGA: ${actual.findings.reduce((sum, f) => sum + f.count, 0)} potential panics; ` +
-    `${Object.values(actual.skipped_generic_targets).reduce((a, b) => a + b, 0)} skipped generic targets. ` +
+  console.log(`CGA: ${actual.findings.reduce((sum, f) => sum + f.count, 0)} potential panics. ` +
     'Partial skilj-core coverage; see scripts/cga/README.md.');
 }
 

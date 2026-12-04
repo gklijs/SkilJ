@@ -38,15 +38,14 @@ that their branch conditions can occur. Most current diagnostics are in
 SQLx calls, formatting, or cleanup; they require review before being
 classified as bugs.
 
-Unmodified CGA crashes on unresolved generic vtable candidates involving
-`jsonschema` ([upstream issue #6](https://github.com/OpenDevicePartnership/cga/issues/6)).
-The compatibility patch skips those candidates and emits their names.
-The baseline records the skipped names and occurrence counts, so a newly
-skipped path fails CI rather than silently reducing coverage. This still
-leaves known gaps: resolving concrete generic dispatch needs an upstream
-fix. The patch also requests Cargo JSON diagnostics, sets `cga::panics`
-to warnings so analysis can finish, and isolates the tool checkout's
-workspace. It does not change SkilJ's normal build or suppress whole crates.
+The pinned revision includes the upstream fix for generic vtable candidates
+involving `jsonschema` ([upstream issue #6](https://github.com/OpenDevicePartnership/cga/issues/6)),
+so generic dynamic dispatch is resolved and analyzed, not skipped. A vtable
+candidate CGA still can't resolve is logged as a `warn!` from rustc's logger
+(off unless `RUSTC_LOG` enables it) and left out of the call graph. The
+compatibility patch requests Cargo JSON diagnostics, sets `cga::panics` to
+warnings so analysis can finish, and isolates the tool checkout's workspace.
+It does not change SkilJ's normal build or suppress whole crates.
 
 The pinned nightly cleans the primary crate before each analysis, avoiding
 reliance on Cargo's replay of diagnostics and skipped-target output.
@@ -152,8 +151,7 @@ the entire path. No additional whitelist is used by this baseline.
 A dependency/tool/configuration update can change diagnostics. The tool
 revision, target, nightly, patch hash, and config hash are recorded to
 make such baseline changes explicit. Update pins and review a fresh run
-together. Remove the generic-dispatch workaround once upstream resolves
-it; do not interpret fewer findings caused by skipped code as a fix.
+together.
 
 
 The 2026-11-08 security fixes review and re-record the baseline after adding

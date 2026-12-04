@@ -103,8 +103,7 @@ stage survives source-only changes, while the final image is still smoke-tested.
 The blocking `check-cga` job compares potential panic paths in `skilj-core`
 with a checked-in per-finding baseline. Run `node scripts/cga/check.mjs`;
 after a deliberate reduction, use `--record` and review the baseline diff.
-The tool is pinned and patched around an upstream generic-dispatch crash.
-Skipped targets are tracked too. Coverage is partial and excludes the
+The tool is pinned, with a small compatibility patch. Coverage is partial and excludes the
 GraphQL/REST server; see [the CGA guide](scripts/cga/README.md).
 
 ## What the tests do and don't verify
