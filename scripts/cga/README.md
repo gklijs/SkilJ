@@ -40,15 +40,31 @@ classified as bugs.
 
 The pinned revision includes the upstream fix for generic vtable candidates
 involving `jsonschema` ([upstream issue #6](https://github.com/OpenDevicePartnership/cga/issues/6)),
-so generic dynamic dispatch is resolved and analyzed, not skipped. A vtable
-candidate CGA still can't resolve is logged as a `warn!` from rustc's logger
-(off unless `RUSTC_LOG` enables it) and left out of the call graph. The
-compatibility patch requests Cargo JSON diagnostics, sets `cga::panics` to
-warnings so analysis can finish, and isolates the tool checkout's workspace.
-It does not change SkilJ's normal build or suppress whole crates.
+so it no longer crashes there. CGA still leaves code out of the call graph in
+three places, and the compatibility patch prints a `cga-gap:` line, with
+compiler path names, for each:
+
+- `generic-impl`: a `dyn Trait` call reaches only impls whose self type is
+  concrete. An impl for a generic type, such as `Instrumented<T>`'s `Future`
+  impl or any of `jsonschema`'s validators, is filtered out upstream without
+  a message. Almost every gap is this kind.
+- `unresolved-vtable`: a candidate impl that `Instance::try_resolve` can't
+  resolve.
+- `unnormalized-body`: a MIR body that doesn't normalize; the whole body is
+  skipped.
+
+The baseline's `analysis_gaps` holds, per kind and trait method, the number of
+distinct impls left out (always 1 for an `unnormalized-body`);
+`target/cga-report/stderr.log` names the impls. A higher count fails the check
+and a lower one needs a re-record, so less coverage isn't read as fewer
+findings. One impl replacing another under the same method goes unnoticed.
+
+The patch also requests Cargo JSON diagnostics, sets `cga::panics` to warnings
+so analysis can finish, and isolates the tool checkout's workspace. It does
+not change SkilJ's normal build or suppress whole crates.
 
 The pinned nightly cleans the primary crate before each analysis, avoiding
-reliance on Cargo's replay of diagnostics and skipped-target output.
+reliance on Cargo's replay of diagnostics and gap output.
 Dependencies remain cached. A compiler/analyzer failure, invalid JSON, or a missing
 successful `skilj_core` artifact/build completion fails the check, even
 with `--record`. Logs and the current findings are in `target/cga-report`
@@ -131,7 +147,8 @@ additional analyzed code, not a reduction in potential panics.
 
 `baseline.json` records a multiset of `(file, diagnostic, normalized source
 span)`, rather than just a maximum count. Line numbers and indentation
-are excluded: moving code does not create findings. A new finding cannot
+are excluded, also where rustc names a closure or async block by its position:
+moving code within a file does not create findings. A new finding cannot
 be offset by removing an unrelated one. Additional occurrences of an
 existing finding also fail. Identical diagnostics on identical source
 spans in the same file share an identity and are counted together.
@@ -273,16 +290,19 @@ and deadline behavior; they do not establish panic freedom.
 
 
 Pinning CGA's fix for generic dynamic dispatch (upstream issue #6, `55677e8`)
-drops the workaround that skipped those calls: the 186 skipped generic targets
-are gone, and the baseline re-records from CI's log after review: 33 identities
-new (38 occurrences), 37 gone (37), 7,005 to 7,006 potential panic occurrences.
-CGA reports a call site once, with one example path, so code it now resolves
-mostly shows as another example on the same lines: a drop of a different value
-at the same closing brace or `.await?`, or a `tracing::instrument` wrapper at
-another line. Two are more precise: the `resolve_key` call in
-`event_store/mod.rs` now names the closure it calls instead of the blanket
-`Fn` impl for `&F`, and the `wrap` closure in `db/schema.rs` is reached
-through `Fn::call`. The one new kind of path is `LevelFilter::current` in
-`tracing`'s level checks (6 occurrences). These remain potential panics; the
-change adds no code to SkilJ. Configuration and the dependency snapshot are
-unchanged; the baseline schema becomes 2, without the skipped-target field.
+replaces the 186 skipped generic targets with analysis gaps (schema 2),
+recorded from CI's log: 33 finding identities new, 37 gone, 7,005 to 7,006
+occurrences. Mostly CGA, which reports a call site once, now shows another
+example path for it; the one new kind of path is `tracing`'s
+`LevelFilter::current` (6 occurrences). SkilJ's code, the configuration and the
+dependency snapshot are unchanged. All gaps are `generic-impl`, most of them
+`Debug`, `Display`, `Future` and `Stream` impls on generic wrappers. They
+include `jsonschema`'s 57 validators: the upstream fix stopped the crash, but
+schema validation is still not analyzed.
+
+Reviewing the example paths found one real panic: `fire_system_event` looked up
+keys for the event type as first read, then encrypted with the row it locked, so
+a registration in between reached an `expect`. The retry that fixes it adds 4
+occurrences, 7,010 in total: its comparison, rollback, boxed future and their
+drops. Closure and async block positions are no longer part of an identity,
+which merges 29 identities and changes no count.

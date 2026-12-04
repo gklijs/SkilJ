@@ -90,7 +90,14 @@ function compareTuple(a, b) {
 // What compat.patch prints, one line each time CGA leaves code out of the
 // call graph: an impl whose self type is still generic (filtered upstream),
 // a vtable candidate that doesn't resolve, a MIR body that doesn't normalize.
-const GAP = /^cga-gap:(generic-impl|unresolved-vtable|unnormalized-body):(.+)$/u;
+// The first two end in ` | <impl>`; the baseline counts those impls per trait
+// method, and the report's stderr.log names them.
+const GAP = /^cga-gap:(generic-impl|unresolved-vtable|unnormalized-body):(.+?)(?: \| (.+))?$/u;
+
+// rustc names a closure or async block by its position, as in
+// `{async block@src/db/access.rs:565:1: 565:33}`. Only the file is kept, so
+// moving code doesn't change a finding's identity.
+const withoutPositions = message => message.replace(/(@[^{}]*?\.rs):\d+:\d+: \d+:\d+/gu, '$1');
 
 function increment(counts, key) {
   counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -117,7 +124,7 @@ export function findings(stdout, stderr, returncode, { root = ROOT, here = HERE 
       for (const span of spans) {
         const source = span.text.map(t => t.text).join(' ').trim().replace(/\s+/gu, ' ');
         if (!source) throw new Error('CGA finding has no source text');
-        increment(counts, JSON.stringify([fileName(span.file_name, root), diagnostic.message, source]));
+        increment(counts, JSON.stringify([fileName(span.file_name, root), withoutPositions(diagnostic.message), source]));
       }
     }
   }
@@ -129,7 +136,10 @@ export function findings(stdout, stderr, returncode, { root = ROOT, here = HERE 
     if (!line.startsWith('cga-gap:')) continue;
     const match = GAP.exec(line.trim());
     if (!match) throw new Error(`unrecognized CGA gap marker: ${line}`);
-    increment(gaps, `${match[1]}: ${match[2]}`);
+    const [, kind, path, impl = ''] = match;
+    const key = `${kind}: ${path}`;
+    if (!gaps.has(key)) gaps.set(key, new Set());
+    gaps.get(key).add(impl);
   }
   const entries = [...counts].map(([key, count]) => [JSON.parse(key), count]);
   entries.sort(([a], [b]) => compareTuple(a, b));
@@ -141,7 +151,8 @@ export function findings(stdout, stderr, returncode, { root = ROOT, here = HERE 
       config_sha256: digest(join(root, 'cga.toml')),
       lock_sha256: digest(join(root, 'Cargo.lock')),
     },
-    analysis_gaps: Object.fromEntries([...gaps].sort(([a], [b]) => compareText(a, b))),
+    analysis_gaps: Object.fromEntries([...gaps].sort(([a], [b]) => compareText(a, b))
+      .map(([key, impls]) => [key, impls.size])),
     findings: entries.map(([[file, message, source], count]) => ({ file, message, source, count })),
   };
 }

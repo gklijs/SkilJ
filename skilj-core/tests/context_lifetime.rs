@@ -634,6 +634,73 @@ fn a_scheduled_occurrence_prepared_for_a_deleted_context_is_not_fired() {
     });
 }
 
+/// The event type registered again with another sensitive-field declaration
+/// while the occurrence's keys are resolved, as a rolling deployment does:
+/// the occurrence is fired under the new declaration, with a key for it.
+#[test]
+fn a_scheduled_occurrence_follows_a_sensitive_field_change_during_its_key_lookup() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let inner = InMemoryKeyProvider::new();
+        let gated = Gated::new(inner.clone(), false);
+        let bc = BoundedContext {
+            name: format!("lifetime_{}", generate_token_id()),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        let position = Timestamp::from_second(test_now().as_second() - 10).unwrap();
+        let (mut et, _) = seed(&pool, &bc, position).await;
+        db::get_or_create_encryption_key(
+            &pool,
+            &bc.name,
+            "customer",
+            "c1",
+            &KeyService::new(inner),
+        )
+        .await
+        .unwrap();
+        let task = {
+            let (pool, bc, keys) = (
+                pool.clone(),
+                bc.name.clone(),
+                KeyService::new(gated.clone()),
+            );
+            tokio::spawn(async move {
+                db::fire_system_event(
+                    &pool,
+                    &NoProjections,
+                    &Scheduled,
+                    &EventBroadcaster::new(16),
+                    &EventCache::new(100),
+                    &bc,
+                    "CardCharged",
+                    position + jiff::SignedDuration::from_secs(1),
+                    test_now(),
+                    Some(&keys),
+                )
+                .await
+            })
+        };
+        gated.reached().await;
+        et.sensitive_fields = vec![SensitiveField::new("card", "cardholder", "customer_id")];
+        db::upsert_event_type(&pool, &et).await.unwrap();
+        gated.gate.add_permits(1);
+        let event = task.await.unwrap().unwrap().expect("fired");
+        assert!(!event.payload.contains("4111"), "{}", event.payload);
+        let subjects: Vec<_> = event
+            .encryption_keys
+            .iter()
+            .map(|k| &k.subject_key)
+            .collect();
+        assert_eq!(subjects, ["cardholder"]);
+        assert_eq!(rows(&pool, &bc.name, "events").await, 1);
+    });
+}
+
 /// A secret's key is wrapped inside its own transaction, which holds the
 /// bounded context's row: the deletion waits for it, and the context
 /// created afterwards has no secret.
