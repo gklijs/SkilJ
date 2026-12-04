@@ -9,6 +9,7 @@
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
     "lock_sha256": "6581ee38df32ff6a9b548b8c67fb772338e8d0d1f71407ac96a71bbd47949d81"
   },
+  "analysis_gaps": {},
   "findings": [
     {
       "file": "<registry>/futures-util-0.3.34/src/async_await/join_mod.rs",

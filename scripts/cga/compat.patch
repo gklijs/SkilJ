@@ -11,6 +11,46 @@ index 951c001..b495445 100644
 +style = "deny"
 +# Keep this standalone tool checkout outside the host project workspace.
 +[workspace]
+diff --git a/cga_analysis/src/analysis.rs b/cga_analysis/src/analysis.rs
+index cf15e10..024ae53 100644
+--- a/cga_analysis/src/analysis.rs
++++ b/cga_analysis/src/analysis.rs
+@@ -225,6 +225,7 @@ impl<'tcx> AnalysisState<'tcx> {
+             EarlyBinder::bind(self.tcx, body.clone()),
+         ) else {
+             warn!("Failed to normalize MIR body of {instance:?}, skipping");
++            eprintln!("cga-gap:unnormalized-body:{}", self.tcx.def_path_str(instance.def_id()));
+             return;
+         };
+ 
+diff --git a/cga_analysis/src/dyn_object.rs b/cga_analysis/src/dyn_object.rs
+index 4d909eb..0643f5f 100644
+--- a/cga_analysis/src/dyn_object.rs
++++ b/cga_analysis/src/dyn_object.rs
+@@ -31,6 +31,11 @@ pub(crate) fn dyn_object_call_to_impl_methods<'tcx>(
+             // Filter out uninstantiated impls with generic parameters.
+             // TODO Unclear why we encounter these in monomorphized code, probably a bug somewhere.
+             if impl_trait_ty.has_non_region_infer() || impl_trait_ty.has_non_region_param() {
++                eprintln!(
++                    "cga-gap:generic-impl:{} for {}",
++                    tcx.def_path_str(virtual_instance.def_id()),
++                    tcx.def_path_str(*impl_def_id)
++                );
+                 return None;
+             }
+ 
+@@ -53,6 +58,11 @@ pub(crate) fn dyn_object_call_to_impl_methods<'tcx>(
+                 Ok(Some(instance)) => Some(instance),
+                 Ok(None) => {
+                     warn!("Failed to resolve dyn vtable call {virtual_instance:#?} for {impl_def_id:#?} with {trait_args:#?}");
++                    eprintln!(
++                        "cga-gap:unresolved-vtable:{} for {}",
++                        tcx.def_path_str(virtual_instance.def_id()),
++                        tcx.def_path_str(*impl_def_id)
++                    );
+                     None
+                 }
+                 Err(err) => err.raise_fatal(),
 diff --git a/cga_analysis/src/lib.rs b/cga_analysis/src/lib.rs
 index 3c9915f..efc411b 100644
 --- a/cga_analysis/src/lib.rs
