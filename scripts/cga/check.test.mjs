@@ -78,6 +78,16 @@ test('configuration changes require review', t => {
   reject(actual, report(context));
 });
 
+test('differences are listed when the tool changed too', t => {
+  const context = fixture(t);
+  const actual = report(context, { text: 'panic!("new")' });
+  actual.tool.revision = 'different';
+  const lines = [];
+  assert.throws(() => compare(actual, report(context), line => lines.push(line)), /tool\/config changed/);
+  assert.equal(lines.filter(line => line.startsWith('NEW (1) ')).length, 1);
+  assert.equal(lines.filter(line => line.startsWith('GONE (1) ')).length, 1);
+});
+
 test('crashes and incomplete logs cannot be recorded', t => {
   const context = fixture(t);
   for (const [stdout, status] of [['', 0], ['', 101], ['{"reason":"build-finished","success":false}', 0],
