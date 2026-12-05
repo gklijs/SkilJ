@@ -1,0 +1,275 @@
+# Index of architecture.md
+
+Generated from [architecture.md](architecture.md) by `node scripts/architecture-index.mjs --write`;
+do not edit it by hand. One line per top-level section, in document order:
+its number, linked to the section, and its title.
+
+Find the section here, then read only that section, never the whole file
+(it is over a megabyte). From the repository root, for section 205:
+
+```sh
+awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
+```
+
+- [§1](architecture.md#plugin-api-decide-project) The plugin API: `decide()` and `project()`
+- [§2](architecture.md#ecosystem-choices) Ecosystem choices
+- [§3](architecture.md#crate-module-structure) Crate and module structure
+- [§4](architecture.md#error-handling) Error handling
+- [§5](architecture.md#graphql-wire-contract) The GraphQL wire contract
+- [§6](architecture.md#idp-trust-configuration) IdP trust configuration
+- [§7](architecture.md#rest-wire-contract) The REST wire contract
+- [§8](architecture.md#open-for-a-future-pass) Open for a future pass
+- [§9](architecture.md#next-steps) Next steps
+- [§10](architecture.md#dcb-alignment) Dynamic Consistency Boundary (DCB) alignment
+- [§10b](architecture.md#otel-tracing-logging-metrics) OpenTelemetry tracing, logging, and metrics
+- [§11](architecture.md#skilj-tui-console) `skilj-tui` - a Ratatui operator console
+- [§12](architecture.md#cross-instance-push-completeness) Cross-instance push completeness (issue #2)
+- [§13](architecture.md#self-describing-graphql-surface) Self-describing GraphQL surface: `eventTypes`/`commandTypes` (issue #6, "5a")
+- [§14](architecture.md#skilj-inspector) `skilj-inspector` - a standalone read-only Postgres console (issue #6, "5b")
+- [§15](architecture.md#skilj-tui-debugging-enhancements) `skilj-tui` debugging enhancements (issue #7)
+- [§16](architecture.md#declarative-bounded-context-codegen-prototype) Declarative bounded-context format + codegen: a prototype, not a build (issue #5)
+- [§17](architecture.md#event-command-codegen-real) Event/command codegen, for real: the narrower cut (issue #5)
+- [§18](architecture.md#ultra-review-fixes) Ultra-review fixes: an access-control leak, a duplicate-delivery bug, and two nits
+- [§19](architecture.md#optional-snapshotting-matching-events) Optional snapshotting for `matching_events`: a discussion, not a build
+- [§20](architecture.md#four-new-filter-operators) Four new filter operators: geo, color, IP subnet, and generic `in`
+- [§21](architecture.md#optional-idempotency-key-submission) Optional idempotency key for command submission (issue #12)
+- [§22](architecture.md#background-polling-startup-scaling) Background-polling and startup scaling (issue #15)
+- [§23](architecture.md#cross-tenant-projection-read-fix-owner-tag) Cross-tenant projection read fix: owner-tag scoping on `RoleAccessMapping`
+- [§24](architecture.md#cross-tenant-read-fix-raw-events) Cross-tenant read fix, part two: raw events (`FetchEvents`, `QueryEvents`/`CountEvents`/`InspectEvent`, `EventSubscription`)
+- [§25](architecture.md#cross-tenant-read-fix-command-query) Cross-tenant read fix, part three: `CommandQuery`/`FetchCommands`
+- [§26](architecture.md#admin-read-back-owner-tag-key) Closing the admin read-back gap on `owner_tag_key`
+- [§27](architecture.md#cross-tenant-read-fix-snapshot-inspection) Cross-tenant read fix, part five: `SnapshotInspection`
+- [§28](architecture.md#cross-tenant-read-fix-create-bounded-context-template) Cross-tenant read fix, part six: `CreateBoundedContextFromTemplate`'s always-unscoped grant
+- [§29](architecture.md#hardening-list-role-access-mappings) Hardening: `list_role_access_mappings` no longer panics on a concurrent bounded-context deletion
+- [§30](architecture.md#cross-tenant-write-fix-owner-tag-scoping) Cross-tenant write fix: owner-tag scoping on `SubmitCommand`/`TriggerCommand`/`CreateExternalEvent`/`CreateDirectEvent`
+- [§31](architecture.md#private-fields-third-protection) Private fields: a third field-level protection, alongside `sensitive_fields` and the owner-tag `scope` series
+- [§32](architecture.md#projection-query-team-gate) Closing `ProjectionQuery`'s own team gate (issue #17)
+- [§33](architecture.md#payload-upcasting) Payload upcasting (issue #14): every option, and the one built
+- [§34](architecture.md#skilj-temporal-plan) `skilj-temporal`: a plan, partially built (long-running/cross-system processes)
+- [§35](architecture.md#connection-pool-sizing) Configurable connection pool sizing
+- [§36](architecture.md#cross-context-route) `CrossContextRoute`: crossing bounded contexts without an external system
+- [§37](architecture.md#idempotency-keys-client-id-scoping) `idempotency_keys` gets `client_id`-scoped: a real cross-tenant collision, live since 0.0.2
+- [§38](architecture.md#message-broker-bridges-investigation) Message-broker bridges (Kafka/Solace/etc.): investigation, not yet built
+- [§39](architecture.md#external-message-dedup-create-external-event) Built into skilj instead: external-message dedup on `CreateExternalEvent`
+- [§40](architecture.md#skilj-kafka-bridge) `skilj-kafka`: a bridge to Kafka, both directions
+- [§41](architecture.md#skilj-amqp-bridge) `skilj-amqp`: a bridge to any AMQP 1.0 broker (Solace/Azure Service Bus/Artemis)
+- [§42](architecture.md#skilj-nats-bridge) `skilj-nats`: a bridge to NATS JetStream
+- [§43](architecture.md#new-subscriber-replay-fix) Stopping a new subscriber from replaying all of history
+- [§44](architecture.md#correlation-causation-ids) Correlation/causation ids on commands and events (issue #18)
+- [§45](architecture.md#given-when-then-test-fixture) A given/when/then test fixture for decide()/project() (issue #19)
+- [§46](architecture.md#native-deadlines) A native one-shot, per-entity deadline/timer (issue #20)
+- [§47](architecture.md#parked-deliveries) Dead-letter/parking for failed event/message handler delivery (issue #21)
+- [§48](architecture.md#atomic-transactions-multiple-commands) Investigation: atomic transactions spanning multiple command types (issue #22)
+- [§49](architecture.md#projection-subscription) A GraphQL subscription for Projections: `projectionUpdates` (issue #23)
+- [§50](architecture.md#segmented-parallel-investigation) Investigation: segmented/parallel event processing for horizontal scale-out (issue #25)
+- [§51](architecture.md#segmented-parallel-built) Segmented/parallel event processing, built (issue #25, part two)
+- [§52](architecture.md#parallelism-scoping-snapshot) Scoping parallelism beyond Projection catch-up, and building the Snapshot half
+- [§53](architecture.md#bridge-double-publish-gap) Closing the Kafka/AMQP/NATS bridges' double-publish gap: `ReadCursor.checked_out_at`
+- [§54](architecture.md#bridge-partitioning) Bridge partitioning: skilj-kafka/skilj-amqp/skilj-nats, on top of §53
+- [§55](architecture.md#cancel-deadline-race) Closing the `CancelDeadline` fire-vs-cancel race
+- [§56](architecture.md#parked-delivery-duplication-race) Closing the parked-delivery duplication race in `catch_up_cross_context_route`
+- [§57](architecture.md#submit-command-lock-hold) Shortening `submit_command`'s own lock hold (issue #32)
+- [§58](architecture.md#group-commit-batching) Group-commit batching for `submit_command` (issue #32, round two)
+- [§59](architecture.md#group-commit-hang-regression) Fixing §58's own permanent-hang regression, and closing the cross-instance routing investigation alongside it (issues #36, #35)
+- [§60](architecture.md#batch-round-trips) Shrinking a batch's own per-command round trips further (issue #32, round three)
+- [§61](architecture.md#batch-measurement-gap) Closing §60's own measurement gap, a real load-test surprise about `skilj-helpdesk`'s own tenancy shape, and one more round-trip cut (issue #32, round four)
+- [§62](architecture.md#batch-redispatch-ceiling) Finding and fixing the real ceiling: a redispatch check's own row-materialization cost (issue #32, round four, continued)
+- [§63](architecture.md#group-commit-review-fixes) Code-review fixes for the group-commit batcher (post-0.0.7 review)
+- [§64](architecture.md#parked-deliveries-hardening) Hardening `POST /v1/parked-deliveries` (§47 follow-up)
+- [§65](architecture.md#jwks-cold-cache-double-redrive) Two concurrency bugs: JWKS cold-cache 401s and double-redriven parked deliveries
+- [§66](architecture.md#test-harness-cleanup) Test harness: the embedded Postgres (and broker containers) never stopped
+- [§67](architecture.md#ci-silent-skip-guard) CI's silent-skip guard never fired
+- [§68](architecture.md#projection-type-collision) Colliding or invalid projection type names in `ProjectionQuery`
+- [§69](architecture.md#bounded-event-reads) Bounded event reads (`config.max_events_per_read`)
+- [§70](architecture.md#pageable-fetch-commands) Bounded, pageable `fetchCommands`
+- [§71](architecture.md#bounded-history-reads) No request or background path loads a whole history any more
+- [§72](architecture.md#graphql-body-cap) Per-request bounds on `/graphql`
+- [§73](architecture.md#websocket-body-cap) The websocket endpoint shares the body cap
+- [§74](architecture.md#subscriptions-per-websocket) Subscriptions per websocket connection
+- [§75](architecture.md#acknowledgements-serialized) Acknowledgements serialized with consume
+- [§76](architecture.md#reregistration-scheduler) Re-registration no longer rewinds the scheduler
+- [§77](architecture.md#codegen-spec-validation) `skilj-codegen` validates a spec before emitting it
+- [§78](architecture.md#retry-backoff-panic) `RetryPolicy` backoff can't panic or collapse to zero
+- [§79](architecture.md#zero-sized-event-cache) A zero-sized event cache is off, not "everything is empty"
+- [§80](architecture.md#plugin-panic-background-task) A panic in plugin code no longer ends a background task
+- [§81](architecture.md#jwt-audience-required) JWT audience is required
+- [§82](architecture.md#bounded-http-requests) Every outbound HTTP request is bounded
+- [§83](architecture.md#cross-instance-connection-drop) A dropped cross-instance connection is noticed, not hidden
+- [§84](architecture.md#subscription-missed-span) Resuming a subscription delivers the missed span
+- [§85](architecture.md#subscription-select-before-read) Subscriptions select before they read the database
+- [§86](architecture.md#parked-deliveries-pagination) Bounded, stable pages for `parkedDeliveries`
+- [§87](architecture.md#idempotency-key-expiry) Idempotency keys expire (`idempotency_key_retention`)
+- [§88](architecture.md#wait-for-sequence-expensive) `waitForSequence` can't be used to make a query expensive
+- [§89](architecture.md#event-cache-holes) The event cache never serves a hole or a duplicate
+- [§90](architecture.md#live-subscription-ordering) Live subscriptions deliver in sequence order
+- [§91](architecture.md#forget-subject-parked-deliveries) `forgetSubject` also erases parked deliveries
+- [§92](architecture.md#scoped-admin-scope-escape) A scoped admin can't mint or revoke its way out of its scope
+- [§93](architecture.md#database-error-logging) Database error text stays in the server log
+- [§94](architecture.md#key-retention-startup) Key retention waits out startup
+- [§95](architecture.md#event-cache-lifecycle) The event cache can't outlive the bounded context it cached
+- [§96](architecture.md#archived-internal-submissions) Archived means archived for internal submissions too
+- [§97](architecture.md#kafka-commit-unreported) `skilj-kafka` never commits past an unreported message
+- [§98](architecture.md#amqp-release-unreported) `skilj-amqp` releases a message it couldn't report
+- [§99](architecture.md#temporal-retry-leased-events) `skilj-temporal` retries what it was served instead of waiting out the lease
+- [§100](architecture.md#nats-retry-keeps-message-claimed) `skilj-nats` keeps a message claimed while it retries it
+- [§101](architecture.md#older-version-start-after-newer) An older version can still start after a newer one registered
+- [§102](architecture.md#startup-never-removes-protections) Startup never removes a type's protections
+- [§103](architecture.md#projection-startup-can-tell) The same for projections - and what startup can't tell
+- [§104](architecture.md#application-version-registrations) An application version on registrations
+- [§105](architecture.md#template-built-in-ci) The template is built in CI
+- [§106](architecture.md#tui-live-feed-reconnect) `skilj-tui`'s live feed reconnects and resumes
+- [§107](architecture.md#encryption-key-erasure-survival) Provisioning an encryption key survives a concurrent erasure
+- [§108](architecture.md#tag-filtered-reads-chunked) Tag-filtered reads are chunked too
+- [§109](architecture.md#bootstrap-secret-first-claim) The bootstrap secret ends at its first claim
+- [§110](architecture.md#auth-role-lookup) Authentication looks up one Role, not the table
+- [§111](architecture.md#jwt-nbf-check) A JWT isn't accepted before its `nbf`
+- [§112](architecture.md#rest-read-cursors) REST read cursors pass over what they examined
+- [§113](architecture.md#sync-projection-history) A new sync projection is registered without losing history
+- [§114](architecture.md#command-batch-leader) A command batch outlives its leader's client
+- [§115](architecture.md#deadline-retry-parked) A failing deadline is retried, then parked
+- [§116](architecture.md#lock-wait-second-connection) Nothing holding a lock waits for a second pooled connection
+- [§117](architecture.md#command-registration-routes-retries) The rest: commands, registration, routes and retries
+- [§118](architecture.md#rejection-matching-events) A rejection's `matchingEvents` is served like `queryEvents`
+- [§119](architecture.md#parked-request-scoping) Parked requests are masked and owner-scoped
+- [§120](architecture.md#inspect-event-originating-command) `inspectEvent` renders the originating command too
+- [§121](architecture.md#is-like-linear-memory) `IS_LIKE` in linear memory, with a bounded pattern
+- [§122](architecture.md#bounded-filter-counts) Bounded filter counts, filter values and query tags
+- [§123](architecture.md#skilj-shutdown) `Skilj::shutdown`
+- [§124](architecture.md#reader-grants) Reads load only the reader's own grants
+- [§125](architecture.md#event-read-origins-batch) Event reads resolve origins in one batch
+- [§126](architecture.md#command-grant-listings-batch) Command and grant listings batch their lookups too
+- [§127](architecture.md#compiled-schema-cache) Compiled payload schemas are cached
+- [§128](architecture.md#rest-token-resolution) REST token resolution reads the token once
+- [§129](architecture.md#bridge-stop) The bridges' run loops can be stopped
+- [§130](architecture.md#cancel-waits-schedule) A cancel waits for its schedule
+- [§131](architecture.md#fire-waits-cancels) A fire waits for its cancels
+- [§132](architecture.md#forget-subject-deadlines) `forgetSubject` resolves pending deadlines too
+- [§133](architecture.md#gone-cancel-source) A gone cancel source doesn't stop deadlines firing
+- [§134](architecture.md#idempotency-key-bounds) Idempotency keys are bounded
+- [§135](architecture.md#websocket-credential-expiry) A websocket closes when its credential expires
+- [§136](architecture.md#websocket-unauth-closed) Websockets that never authenticate, or whose peer is gone, are closed
+- [§137](architecture.md#137-skilj-tui-refreshes-an-expired-token-with---token-command) skilj-tui refreshes an expired token with `--token-command`
+- [§138](architecture.md#caller-scoped-schema) Each caller is served only its own bounded contexts' schema
+- [§139](architecture.md#superadmin-fields-check) Superadmin-only fields check the caller first
+- [§140](architecture.md#rest-reads-refuse) REST event reads refuse before loading events
+- [§141](architecture.md#event-creation-requires) Event creation checks its `requires` before touching the database
+- [§142](architecture.md#token-id-meaningless) A token id alone says nothing about its token
+- [§143](architecture.md#repeated-type-lookup) A repeated type name is looked up once
+- [§144](architecture.md#malformed-message-parked) The bridges park a malformed message at once, and keep what it said
+- [§145](architecture.md#projection-duplicate-event-type) A projection can't consume one event type twice
+- [§146](architecture.md#test-races-first-tick) Two test races on a background task's first tick
+- [§147](architecture.md#temporal-give-up-failing) `skilj-temporal` can give up on an event that keeps failing
+- [§148](architecture.md#subscription-sequence-uncommitted) A subscription can't start from a sequence nobody committed
+- [§149](architecture.md#bounded-context-recreate) Deleting and recreating a bounded context under the same name
+- [§150](architecture.md#fire-once-backlog) `fire_once` no longer stalls on a backlog longer than one tick's walk
+- [§151](architecture.md#rebuild-catchup-lock) A rebuild's catch-up re-checks its position under lock
+- [§152](architecture.md#snapshot-version-bump) A snapshot row reset by a version bump is refolded from its whole history
+- [§153](architecture.md#parked-scan-rules-once) Parked-delivery scans look each target's rules up once
+- [§154](architecture.md#subscription-grant-per-batch) Subscriptions read the grant once per batch, not once per event
+- [§155](architecture.md#forgotten-subject-key-lookup) A forgotten subject's missing key is looked up once per page
+- [§156](architecture.md#async-fold-lock-order) An async fold locks the projection row before its state rows
+- [§157](architecture.md#context-deleted-mid-walk) A bounded context deleted mid-walk is skipped
+- [§158](architecture.md#schema-patch-locks) Startup's schema patches lock only what they change
+- [§159](architecture.md#v0-0-1-upgrade) A bounded context from v0.0.1 upgrades to the current schema
+- [§160](architecture.md#projection-declarer-only) A projection is only advanced by an instance that declares it
+- [§161](architecture.md#another-instance-parked) Work another instance can do isn't parked by one that can't
+- [§162](architecture.md#resolved-deadline-no-payload) A resolved deadline keeps no payload
+- [§163](architecture.md#deadline-retention-deletion) Resolved deadlines are deleted after a retention
+- [§164](architecture.md#cancel-rollout-deadline) A cancel added mid rolling deploy can miss a deadline (documented, not fixed)
+- [§165](architecture.md#skilj-bridge-shared) `skilj-bridge`: the skilj side the broker bridges share
+- [§166](architecture.md#ci-postgres-service) CI runs the tests against a real Postgres, not the embedded fallback
+- [§167](architecture.md#per-binary-test-databases) Every test binary gets its own database, not the one `DATABASE_URL` names
+- [§168](architecture.md#projection-type-name-collision-order) Which of two colliding projections is served was a coin flip
+- [§169](architecture.md#kafka-outbound-one-event-at-a-time) `skilj-kafka` produces and acknowledges one event at a time
+- [§170](architecture.md#kafgres-ideas-not-adopted) Ideas from kafgres that don't fit SkilJ
+- [§171](architecture.md#bridge-outbound-ack-per-run) The bridges acknowledge once per contiguous run, from one shared loop
+- [§172](architecture.md#inbound-throughput-investigation) Inbound throughput: measured, and no batch endpoint yet
+- [§173](architecture.md#parked-external-event-redrive-cursor) A retried parked external event no longer reuses the bridge's dedupe cursor
+- [§174](architecture.md#kafka-inbound-per-partition-concurrency) `skilj-kafka` dispatches inbound partitions concurrently
+- [§175](architecture.md#external-message-keys) External events from NATS and AMQP are deduplicated per message, not by watermark
+- [§176](architecture.md#database-epoch) Positions from before a failover are refused, and the event cache drops what the failover lost
+- [§177](architecture.md#advertised-vs-enforced) What the self-describing surface advertises, checked against where it's enforced
+- [§178](architecture.md#command-recheck-position) A command's re-check under the lock starts where its read ended
+- [§179](architecture.md#179-a-conformance-transcript-across-graphql-and-rest) A conformance transcript across GraphQL and REST
+- [§180](architecture.md#180-cached-events-are-served-with-their-types-current-registration) Cached events are served with their type's current registration
+- [§181](architecture.md#promoted-rebuild-notifies) A promoted rebuild refreshes every instance's GraphQL schema
+- [§182](architecture.md#182-async-projection-catch-up-folds-a-chunk-of-events-per-transaction) Async projection catch-up folds a chunk of events per transaction
+- [§183](architecture.md#what-the-tests-cover) What the test suite does and doesn't verify
+- [§184](architecture.md#coresident-cost) What a co-resident application loses, measured
+- [§185](architecture.md#command-dry-run) Command dry-run: what would this command decide right now?
+- [§186](architecture.md#pool-sizing) Pool sizing: a documented budget, not a core count
+- [§187](architecture.md#187-event-cache-tag-reads-measured-two-fixes-no-index) Event cache tag reads: measured, two fixes, no index
+- [§188](architecture.md#188-event-cache-tag-reads-after-a-snapshots-position) Event cache tag reads after a snapshot's position
+- [§189](architecture.md#189-the-registrations-stamp-is-a-counter-not-a-hash) The registrations stamp is a counter, not a hash
+- [§190](architecture.md#190-read-replicas-not-now-and-what-a-design-would-need) Read replicas: not now, and what a design would need
+- [§191](architecture.md#191-generated-code-is-checked-in-as-a-copy-and-buildrs-stays) Generated code is checked in as a copy, and `build.rs` stays
+- [§192](architecture.md#192-deployment-settings-lingerms-measured-random_page_cost-checked) Deployment settings: `linger.ms`, measured; `random_page_cost`, checked
+- [§193](architecture.md#193-the-statement-cache-measured-per-bounded-context-a-knob-and-a-warning) The statement cache: measured per bounded context, a knob and a warning
+- [§194](architecture.md#graphql-federation) GraphQL federation: a subgraph of published bounded contexts, tenants later
+- [§195](architecture.md#review-since-0-0-9) Review of the changes since 0.0.9
+- [§196](architecture.md#batch-write-path) The command batch's time under the lock
+- [§197](architecture.md#chunked-snapshot-catch-up) Snapshot catch-up folds a chunk of events per transaction
+- [§198](architecture.md#consistency-query) A command's consistency query: types, tags and latest-only
+- [§199](architecture.md#before-the-release) Checks and fixes before the release
+- [§200](architecture.md#consistency-query-review) Fixes from reviewing §197 and §198
+- [§201](architecture.md#no-history) A command that needs no history
+- [§202](architecture.md#snapshot-items) Snapshots as query items
+- [§203](architecture.md#203-warnings-when-a-command-is-slow-to-read-or-to-decide) Warnings when a command is slow to read or to decide
+- [§204](architecture.md#204-startup-always-brings-a-bounded-context-up-to-date) Startup always brings a bounded context up to date
+- [§205](architecture.md#blind-tags) Blind tags: uniqueness on personal data
+- [§206](architecture.md#blind-tags-codegen) Blind tags in `.skilj.toml`, and the API checked against its use cases
+- [§207](architecture.md#blind-tag-lookup) Looking a blind tag up by its plaintext
+- [§208](architecture.md#blind-index-key-fingerprint) The blind-index key is checked at startup
+- [§209](architecture.md#blind-index-key-rotation) Rotating the blind-index key
+- [§210](architecture.md#tag-reads-without-gin) Tag reads go through `event_tags`; the GIN index on `events.tags` is dropped
+- [§211](architecture.md#211-secrets-rotatable-credentials-an-adapter-fetches-never-a-normal-read) Secrets: rotatable credentials an adapter fetches, never a normal read
+- [§212](architecture.md#deadline-recurrence) Per-entity recurrence for deadlines, with a missed-run policy (issue #95)
+- [§213](architecture.md#deadline-firing-time-and-expiry) The firing time, and a deadline's expiry, handed to `decide()` (issue #97)
+- [§214](architecture.md#command-approval) Generic command approval (issue #98)
+- [§215](architecture.md#external-workers-private-fields) External workers and private fields (issue #99)
+- [§216](architecture.md#local-mode) Local mode: a supported embedded Postgres (issue #100)
+- [§217](architecture.md#compat-promise) Preparing the 0.1 compatibility promise
+- [§218](architecture.md#proposals-paging) Bounded pages for `commandProposals`
+- [§219](architecture.md#non-exhaustive-enums) Every public enum of the library crates is `#[non_exhaustive]`
+- [§220](architecture.md#hidden-internals) `skilj-core`'s internal modules are `#[doc(hidden)]`
+- [§221](architecture.md#forgotten-proposals) `forgetSubject` forgets pending command proposals too
+- [§222](architecture.md#github-actions) CI moves from Woodpecker on Codeberg to GitHub Actions
+- [§223](architecture.md#ci-broker-suites-and-job-split) CI runs the broker suites, and splits clippy from the tests
+- [§224](architecture.md#local-mode-postgres-pin) Local mode pins Postgres 18.6.0
+- [§225](architecture.md#local-mode-cant-start) Local mode says why it can't start
+- [§226](architecture.md#local-mode-fsync) Local mode runs with fsync on
+- [§227](architecture.md#batch-submission) Ordered batch submission for commands and external events
+- [§228](architecture.md#capabilities) Capabilities replace the `Role.name` team gate (issue #17)
+- [§229](architecture.md#access-trail) The access trail: who held what, as events in the admin context
+- [§230](architecture.md#master-key-providers) Master keys in a key provider, per bounded context, rotated in place
+- [§231](architecture.md#spec-rebuild-review) Decisions from the spec rebuild review (issue #148)
+- [§232](architecture.md#interned-tags) Interned event tags and used-tag discovery (issue #158)
+- [§233](architecture.md#per-field-grants) A private-field grant may name one field (issue #155)
+- [§234](architecture.md#kafka-without-libcurl) skilj-kafka builds without a system libcurl
+- [§235](architecture.md#retractions) Retractions and corrections (issue #133)
+- [§236](architecture.md#doubt) Doubt (issue #133)
+- [§237](architecture.md#as-of-reads) As-of reads
+- [§238](architecture.md#payload-limits) Payload size limits (issue #132)
+- [§239](architecture.md#blob-references) Blob references (issue #132)
+- [§240](architecture.md#security-audit-fixes) Security audit fixes: query work, key expiry, schema authority and provenance
+- [§241](architecture.md#241-sqlx-client-connection-buffers-issue-169) SQLx client connection buffers (issue #169)
+- [§242](architecture.md#242-authorized-event-selection-and-sql-counts-issue-173) Authorized event selection and SQL counts (issue #173)
+- [§243](architecture.md#243-event-modeling-hcl-a-naming-convention-and-an-import) Event Modeling HCL: a naming convention and an import
+- [§244](architecture.md#244-postgresql-compatibility-boundaries-issue-187) PostgreSQL compatibility boundaries (issue #187)
+- [§245](architecture.md#245-the-tag-trigger-probes-the-dictionary-instead-of-scanning-it) The tag trigger probes the dictionary instead of scanning it
+- [§246](architecture.md#246-moving-data-keys-to-another-key-in-batches-issue-176) Moving data keys to another key in batches (issue #176)
+- [§247](architecture.md#247-data-keys-a-moved-bounded-context-left-behind-no-longer-hold-up-a-retirement-or-a-deletion) Data keys a moved bounded context left behind no longer hold up a retirement or a deletion
+- [§248](architecture.md#248-agent-guidance-one-copy-shipped-in-the-crate-checked-against-the-code-issue-185) Agent guidance: one copy, shipped in the crate, checked against the code (issue #185)
+- [§249](architecture.md#upgrade-preflight-design) Upgrade preflight: a mutation inventory and a design (issue #188)
+- [§250](architecture.md#250-single-key-provider-calls-as-batches-of-one-a-refused-batch-is-no-verdict-issue-176) Single key-provider calls as batches of one; a refused batch is no verdict (issue #176)
+- [§251](architecture.md#251-a-command-type-lookup-no-longer-deadlocks-with-deleting-its-bounded-context-issue-204) A command-type lookup no longer deadlocks with deleting its bounded context (issue #204)
+- [§252](architecture.md#252-starting-a-project-from-a-coding-agent-the-skilj-plugin-issue-211) Starting a project from a coding agent: the skilj plugin (issue #211)
+- [§253](architecture.md#253-importing-from-any-event-modeling-tool-and-rules-in-allium-issue-211) Importing from any Event Modeling tool, and rules in Allium (issue #211)
+- [§254](architecture.md#254-chrono--jiff) chrono → jiff
+- [§255](architecture.md#255-ordering-filters-for-every-datetime-format-schemars-derives) Ordering filters for every date/time format schemars derives
+- [§256](architecture.md#concurrent-indexes) Startup builds indexes on traffic tables concurrently (issue #218)
+- [§257](architecture.md#257-every-guide-exercised-by-an-evaluation-task-and-a-record-of-every-run-issue-223) Every guide exercised by an evaluation task, and a record of every run (issue #223)
+- [§258](architecture.md#258-stable-codes-hints-and-guide-pointers-issue-224) Stable codes, hints and guide pointers (issue #224)
+- [§259](architecture.md#259-doctor-whether-the-types-will-work-before-a-server-starts-issue-225) Doctor: whether the types will work, before a server starts (issue #225)
+- [§260](architecture.md#260-the-templates-wallet-from-a-skiljtoml-and-guides-that-start-there-issue-226) The template's wallet from a `.skilj.toml`, and guides that start there (issue #226)
+- [§261](architecture.md#architecture-index) An index of the sections, and an llms.txt (issue #228)

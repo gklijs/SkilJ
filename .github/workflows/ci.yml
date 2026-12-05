@@ -43,15 +43,21 @@ jobs:
           node-version: 22
       - run: >-
           node --test scripts/ci.test.mjs scripts/agent-guides/check.test.mjs scripts/bench/compare.test.mjs
-          scripts/agent-guides/eval/summarize.test.mjs
+          scripts/agent-guides/eval/summarize.test.mjs scripts/architecture-index.test.mjs
       # The import-model task's comparison of a .skilj.toml with the import.
       - uses: dtolnay/rust-toolchain@stable
       - run: python3 -m unittest scripts/agent-guides/eval/test_compare_import.py
       # Validates every "§N" citation of docs/architecture.md's own section
       # headings (a past renumbering silently broke ~600 of them).
       - run: scripts/check-section-refs.sh
+      # docs/architecture-index.md is generated from docs/architecture.md's
+      # headings (docs/architecture.md §261); after adding, removing or
+      # retitling a section, regenerate it with
+      # `node scripts/architecture-index.mjs --write`.
+      - run: node scripts/architecture-index.mjs --check
       # skilj/agent-guides still describes the traits, names and paths this
-      # workspace has (docs/architecture.md §248).
+      # workspace has (docs/architecture.md §248), and the links of llms.txt
+      # and docs/architecture-index.md resolve (§261).
       - run: node scripts/agent-guides/check.mjs
       # docs/agent-guidance.md's scoreboard is what the committed records
       # in scripts/agent-guides/eval/results/ give.

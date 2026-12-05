@@ -42,7 +42,10 @@ Report vulnerabilities through the [security policy](../SECURITY.md).
 coverage limits. The [behavioral specification](../specs/skilj.allium)
 defines the contract; the [architecture history](architecture.md) records
 implementation decisions and why they changed. You do not need to read that
-history in order to build an application.
+history in order to build an application. To find one of its sections, use
+the [architecture index](architecture-index.md), which lists every section's
+number and title, one per line. For agents, [llms.txt](../llms.txt) maps
+this documentation.
 
 Architecture sections retain their numbers and anchors for existing links.
 Read early proposals as history: §1.3's initial macro choice was revised in

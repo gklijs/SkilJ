@@ -6,7 +6,9 @@
 //            `name` equal to its directory and a `description`, linked from
 //            .claude/skills and .agents/skills, and listed in README.md and
 //            in the template's AGENTS.md, which is checked like a guide
-//   links    every relative markdown link, and its #anchor, resolves
+//   links    every relative markdown link, and its #anchor, resolves; in
+//            llms.txt and docs/architecture-index.md too, which get only
+//            this check
 //   paths    every repository path a guide names exists
 //   traits   a `pub trait X { .. }` block lists exactly the items X has
 //   names    every Rust path, snake_case, CamelCase or camelCase name a
@@ -101,6 +103,9 @@ export const SKILJ_TOML_SPEC = 'skilj-codegen/src/spec.rs';
 export const DOMAINS = ['rust', 'toml'];
 export const CODEGEN_CODES = 'skilj-codegen/src/codes.rs';
 export const CORE_GUIDANCE = 'skilj-core/src/error.rs';
+// The maps of the documentation, held to the links check only
+// (docs/architecture.md §261); architecture-index.mjs generates the second.
+export const LINKED = ['llms.txt', 'docs/architecture-index.md'];
 
 const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
   entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
@@ -1005,6 +1010,27 @@ export function checkCodes({ root, files, documents, guides, nonCodeNames, illus
   return problems;
 }
 
+/**
+ * Every relative markdown link of a document's prose, and its #anchor, that
+ * doesn't resolve. `path` is the document's file, `at` how it is named in
+ * a problem; `prose` defaults to the prose lines of `text`.
+ */
+export function linkProblems({ root, path, at, text, prose = splitMarkdown(text).prose }) {
+  const problems = [];
+  for (const { line, text: content } of prose) {
+    for (const [, target] of content.matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (/^[a-z]+:/.test(target)) continue;
+      const [file, anchor] = target.split('#');
+      const resolved = file ? resolve(dirname(path), file) : path;
+      if (!existsSync(resolved)) problems.push(`${at}:${line}: link to ${target}, which doesn't exist`);
+      else if (anchor && !anchors(readFileSync(resolved, 'utf8')).has(anchor)) {
+        problems.push(`${at}:${line}: link to ${target}, but ${relative(root, resolved)} has no such heading`);
+      }
+    }
+  }
+  return problems;
+}
+
 const readList = path => new Set(readFileSync(path, 'utf8').split('\n')
   .map(line => line.replace(/#.*$/, '').trim()).filter(Boolean));
 
@@ -1087,17 +1113,8 @@ export function check({ root = ROOT, files = tracked(root), words = corpus(root,
     const { prose, blocks } = splitMarkdown(text);
     if (spec) problems.push(...checkSkiljToml({ at, text, spec }));
 
+    problems.push(...linkProblems({ root, path, at, prose }));
     for (const { line, text: content } of prose) {
-      // links
-      for (const [, target] of content.matchAll(/\]\(([^)\s]+)\)/g)) {
-        if (/^[a-z]+:/.test(target)) continue;
-        const [file, anchor] = target.split('#');
-        const resolved = file ? resolve(dirname(path), file) : path;
-        if (!existsSync(resolved)) problems.push(`${at}:${line}: link to ${target}, which doesn't exist`);
-        else if (anchor && !anchors(readFileSync(resolved, 'utf8')).has(anchor)) {
-          problems.push(`${at}:${line}: link to ${target}, but ${relative(root, resolved)} has no such heading`);
-        }
-      }
       // paths: of the repository, or of a project generated from the template
       for (const [named] of content.replace(/\]\([^)]*\)/g, ']').matchAll(
         /(?<![\w./-])(?:skilj[a-z-]*|docs|templates|scripts|specs|src|tests)\/[\w./-]*\w\.(?:rs|md|toml|hcl|sh|mjs|allium)\b/g)) {
@@ -1146,6 +1163,13 @@ export function check({ root = ROOT, files = tracked(root), words = corpus(root,
     }
   }
   problems.push(...checkCodes({ root, files, documents, guides, nonCodeNames, illustrative }));
+
+  // links, and nothing else, of the files that map the documentation
+  for (const at of LINKED) {
+    const path = join(root, at);
+    if (!existsSync(path)) problems.push(`${at}: missing`);
+    else problems.push(...linkProblems({ root, path, at, text: readFileSync(path, 'utf8') }));
+  }
   return problems;
 }
 
