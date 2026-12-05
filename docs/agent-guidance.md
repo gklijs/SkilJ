@@ -153,7 +153,8 @@ template's `AGENTS.md` with the workspace:
   name that only an example of the guide's own uses is listed in
   `scripts/agent-guides/illustrative-names.txt`.
 - Every repository path and every relative link resolves, and every
-  `§N` names a section (`scripts/check-section-refs.sh`).
+  `§N` names a section (`scripts/check-section-refs.sh`). The relative
+  links of `llms.txt` and `docs/architecture-index.md` are checked too.
 - Every guide is linked from both skill directories and listed in the
   guides' `README.md` and in the template's `AGENTS.md`.
 - `.skilj.toml` keys: in a guide's ` ```toml ` block that is a

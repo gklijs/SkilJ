@@ -1,0 +1,42 @@
+# SkilJ
+
+> A Rust library for event-sourced applications on Postgres 15-18, with dynamic consistency boundaries and GraphQL and REST surfaces.
+
+You define a domain as events (facts that happened) and commands (requests to make something happen), and skilj stores them, checks each command's consistency against the events it reads, and serves them over GraphQL and REST. An agent building an application with skilj should start with the guides in skilj/agent-guides, which ship inside the `skilj` crate. Every link below is relative to this file's location, the repository root: in a checkout, or at `https://raw.githubusercontent.com/gklijs/SkilJ/<tag>/` for the release you use.
+
+## Start here
+
+- [Documentation guide](docs/index.md): the map of the docs by task; read it first to pick one.
+- [Guides for coding agents](skilj/agent-guides/README.md): which guide an agent building an application reads for its task.
+- [README](README.md): what skilj is, its crates, status and stability.
+
+## Build an application
+
+- [Build and test a wallet](docs/wallet-tutorial.md): the first application, from the template; run it, then change a rule.
+- [Check two entities in one decision](docs/courses-dcb.md): when one command's rule spans two entities (a dynamic consistency boundary).
+- [Designing with Event Modeling HCL](docs/event-modeling-hcl.md): when the model is written as `.em.hcl` files.
+- [Bring your modeling tool](docs/modeling-tools.md): when the model comes from an Event Modeling tool, imported into a `.skilj.toml`.
+- [Validate and preview a skilj model](docs/codegen-cli.md): checking a `.skilj.toml` and seeing the Rust it generates.
+- [Guidance for coding agents](docs/agent-guidance.md): how agents find the guides, follow the skilj version, and how the guides are kept right.
+- [Authorization flows](docs/authorization.md): how a caller is allowed in, per surface; read it before exposing an application.
+- [Reading events over REST](docs/rest-event-reading.md): a machine caller reading a token's event stream, and which way to read it.
+- [Large payloads](docs/large-payloads.md): when a payload nears the size limit, or holds a document or file.
+- [Pairing skilj with Temporal](docs/temporal-integration.md): long-running, multi-step processes driven by Temporal around skilj.
+
+## Operate
+
+- [Operate a SkilJ application](docs/deployment.md): deploying, upgrading and rolling back.
+- [Performance and tuning](docs/performance.md): measured limits, tuning and comparing two commits.
+- [Environment troubleshooting](docs/troubleshooting.md): local or CI failures of the environment, not of skilj.
+- [PostgreSQL compatibility](docs/postgres-compatibility.md): which Postgres majors are supported and how that is tested.
+
+## Contribute
+
+- [AGENTS.md](AGENTS.md): building, testing and linting skilj itself.
+- [CONTRIBUTING](CONTRIBUTING.md): the feedback loop, the checks, and what the tests do and don't verify.
+- [Behavioural specification](specs/skilj.allium): what skilj guarantees; the source of truth for behaviour.
+
+## Optional
+
+- [Architecture index](docs/architecture-index.md): one line per section of the architecture history; find a §N here, then read only that section.
+- [Architecture history](docs/architecture.md): why each implementation decision was made; over a megabyte, so never load it whole.

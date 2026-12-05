@@ -62,6 +62,10 @@ changing the skilj version. Without the links, an agent that reads
       awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p'
   ```
 
+  To find a section, every number and title is listed one per line in
+  `docs/architecture-index.md`:
+  `curl -s https://raw.githubusercontent.com/gklijs/SkilJ/v<version>/docs/architecture-index.md`.
+
 - **`src/wallet.rs` and `tests/wallet_fixture.rs`** are the worked example
   in a project generated from skilj-template: an event, a command and a
   projection, and tests for the last two. A project generated with

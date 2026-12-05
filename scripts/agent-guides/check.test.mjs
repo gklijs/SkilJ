@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { anchors, check, claimedMethods, claimedNames, CODE_TABLE, CODEGEN_CODES, codeTable,
+import { anchors, check, LINKED, linkProblems, claimedMethods, claimedNames, CODE_TABLE, CODEGEN_CODES, codeTable,
   CORE_GUIDANCE, corpus, frontmatter, functions, GUIDES, maskRust, namedCodes, producers,
   renderDomain, ROOT, SKILJ_TOML_SPEC, skiljTomlSpec, splitMarkdown, TEMPLATE, traitItems } from './check.mjs';
 
@@ -49,6 +49,9 @@ function repository(t, { skill, source = TRAIT, extra = {}, codes = table(), fro
     [`${GUIDES}/thing/SKILL.md`]: `---\nname: thing\ndescription: >\n  When to read it.${frontmatterExtra}\n---\n\n${skill}`,
     [`${TEMPLATE}/AGENTS.md`]: 'Read `thing/SKILL.md`.\n',
     [CODE_TABLE]: codes,
+    'llms.txt': '# Thing\n\n- [Guides](skilj/agent-guides/README.md): when to read them.\n',
+    'docs/architecture.md': '<a id="one"></a>\n## 1. One\n',
+    'docs/architecture-index.md': '- [§1](architecture.md#one) One\n',
     ...extra,
   };
   for (const [file, text] of Object.entries(files)) {
@@ -96,6 +99,34 @@ test('a name, a method, a path and a link that no longer exist are each reported
   assert.match(problems, /`\.old_call\(\)` is a method no crate declares/);
   assert.match(problems, /names skilj-core\/src\/gone\.rs/);
   assert.match(problems, /link to gone\.md#x/);
+});
+
+test('the links of llms.txt and the architecture index are checked, and nothing else in them', t => {
+  const llms = '# Thing\n\nUse `OldThing`.\n\n- [Gone](docs/gone.md): never.\n' +
+    '- [Index](docs/architecture-index.md#nowhere): a heading it lacks.\n';
+  const index = '# Index\n\n- [§1](architecture.md#one) One\n- [§2](architecture.md#two) Two\n';
+  const problems = repository(t, { skill: GOOD, extra: { 'llms.txt': llms, 'docs/architecture-index.md': index } })
+    .problems();
+  assert.deepEqual(problems, [
+    "llms.txt:5: link to docs/gone.md, which doesn't exist",
+    'llms.txt:6: link to docs/architecture-index.md#nowhere, but docs/architecture-index.md has no such heading',
+    'docs/architecture-index.md:4: link to architecture.md#two, but docs/architecture.md has no such heading',
+  ]);
+});
+
+test('a missing llms.txt or architecture index is reported', t => {
+  const { root, problems } = repository(t, { skill: GOOD });
+  for (const file of LINKED) rmSync(join(root, file));
+  assert.deepEqual(problems(), ['llms.txt: missing', 'docs/architecture-index.md: missing']);
+});
+
+test('linkProblems: prose only, external links skipped, a bare #anchor is the file itself', t => {
+  const root = mkdtempSync(join(tmpdir(), 'skilj-links-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const text = '# Top\n\n[up](#top) [web](https://example.com/x) [no](#none)\n\n```md\n[skip](gone.md)\n```\n';
+  writeFileSync(join(root, 'a.md'), text);
+  assert.deepEqual(linkProblems({ root, path: join(root, 'a.md'), at: 'a.md', text }),
+    ['a.md:3: link to #none, but a.md has no such heading']);
 });
 
 test('a call in a Rust example has to exist; a standard one does not', t => {
