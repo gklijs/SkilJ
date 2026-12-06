@@ -31,6 +31,14 @@ opentelemetry-appender-tracing.workspace = true
 # Role credential out of the box. See that file's own doc comment.
 jsonwebtoken.workspace = true
 
+# jemalloc as the server's global allocator: glibc's malloc slows down
+# badly when a value is freed on another thread than the one that
+# allocated it, which Tokio's work stealing does all the time
+# (docs/performance.md, "The global allocator"). jemalloc doesn't build
+# for MSVC, which keeps the system allocator.
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator.workspace = true
+
 [build-dependencies]
 # issue #5's narrower cut (docs/architecture.md §17) -
 # banking.rs's own event/command shape is generated from

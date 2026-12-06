@@ -151,6 +151,13 @@ README.md, "Status and stability").
 
 ### Changed
 
+- skilj-demo's server and the template's server use jemalloc
+  (`tikv-jemallocator`) as their global allocator, except on MSVC. glibc's
+  and musl's malloc slow down when Tokio frees a value on a different
+  worker thread from the one that allocated it. The libraries still set
+  no allocator; docs/performance.md, "The global allocator", says why an
+  application serving skilj should set one, and how. The template's
+  Dockerfile installs `make`, which jemalloc's build needs.
 - `skilj_core::db::forget_assignments_of_deleted_contexts` is deprecated and
   does nothing: the database removes an assignment with its bounded context.
 - Breaking for code that builds command batches itself:

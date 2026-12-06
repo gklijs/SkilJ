@@ -10,8 +10,9 @@ FROM rust:1-alpine AS chef
 # (`ring`, `aws-lc-rs` via sqlx and jsonwebtoken) natively during
 # `cargo build` - no cross-compiler needed, unlike cross-compiling the
 # musl target from a glibc-based image (which would need a separate
-# `x86_64-linux-musl-gcc`).
-RUN apk add --no-cache musl-dev ca-certificates
+# `x86_64-linux-musl-gcc`). `make` builds jemalloc, the server's global
+# allocator (src/bin/server.rs), which replaces musl's own malloc.
+RUN apk add --no-cache musl-dev make ca-certificates
 # A pinned build tool; dependency cooking and the final build use the same
 # Rust image and feature set. Source-only changes reuse the cooked layer.
 RUN cargo install cargo-chef --locked --version 0.1.78
@@ -31,7 +32,10 @@ RUN cargo build --release --no-default-features --bin server
 
 # No `--target`: on Alpine the host target already is
 # `<arch>-unknown-linux-musl`, so the same file builds for amd64 and arm64
-# (and under `docker buildx --platform`). That target statically links by
+# (and under `docker buildx --platform`). jemalloc takes the build
+# machine's page size: for an arm64 host with 16 or 64 KiB pages, build with
+# `ENV JEMALLOC_SYS_WITH_LG_PAGE=16` in the builder stage (skilj's
+# docs/performance.md, "The global allocator"). That target statically links by
 # default (its `crt-static` default) - the actual precondition for
 # `scratch` working at all. Verify with `ldd target/release/server` if in
 # doubt - it should say "not a dynamic executable".

@@ -26,6 +26,19 @@ use skilj::Skilj;
 
 const COMMAND_TYPES: &[&str] = &["Deposit", "Withdraw"];
 
+// jemalloc rather than the system allocator. Tokio's work-stealing
+// scheduler moves tasks between worker threads, so a request's payload,
+// events and responses are often freed on another thread than the one
+// that allocated them. glibc's malloc (and musl's) handles that poorly:
+// the freeing and allocating threads contend for the owning arena's lock,
+// and a CPU profile shows only part of the wait. jemalloc serves small
+// allocations from per-size slabs with thread caches and holds up far
+// better (skilj's docs/performance.md,
+// "The global allocator").
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 // A `main` returning `Result` prints its error with `Debug`; this prints
 // the message instead, which for local mode says what to install or set.
 #[tokio::main]

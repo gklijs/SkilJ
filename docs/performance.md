@@ -606,6 +606,65 @@ before the next (docs/architecture.md §169), so:
   rdkafka's `zstd` feature in your own `Cargo.toml`; without it, creating
   the producer fails.
 
+### The global allocator
+
+skilj's libraries never set a `#[global_allocator]`: that choice belongs to
+the binary. skilj-demo's server and the template's server set jemalloc
+([`tikv-jemallocator`](https://crates.io/crates/tikv-jemallocator)), except
+on MSVC, where it doesn't build. An application that serves skilj from its
+own binary should do the same:
+
+```toml
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator = "0.8"
+```
+
+```rust
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+```
+
+The reason is cross-thread freeing. Tokio's work-stealing scheduler moves
+tasks between worker threads, so a request body, its decoded payload, the
+events read for its consistency check and its response are often freed on
+a different thread from the one that allocated them. glibc's malloc keeps
+only a small thread cache (7 entries per size class). Steady cross-thread
+traffic overflows that cache on the freeing thread and empties it on the
+allocating thread. Both threads then fall through to the owning arena and
+contend for its lock, and glibc also coalesces freed chunks while it holds
+that lock. musl's malloc, which the template's `FROM scratch` image links,
+does no better. jemalloc and mimalloc serve small allocations from slabs of
+fixed-size slots, with per-thread caches, so they have nothing to coalesce.
+
+Dial9 reported this for an allocation-heavy Tokio service
+([*If you use Tokio, you should override the default allocator*](https://dial9-rs.github.io/blog/allocator-contention-in-a-tokio-service/),
+2026-12-03). With values allocated on one thread and dropped on another,
+glibc handled about 2.5× fewer requests per second than jemalloc or
+mimalloc. Switching the service to jemalloc halved its median serialization
+latency and cut its p99 by about 40%. Those numbers are theirs. Nobody has
+measured skilj with each allocator yet. A command's path is JSON decoding,
+schema validation and building `serde_json::Value` trees, so it makes many
+small allocations of the same kind.
+
+Choosing jemalloc over mimalloc is arbitrary: in the post the two are
+within about 10% of each other. Before switching an existing deployment,
+check a CPU flame graph for the share of samples with
+`malloc|free|realloc|calloc` on the stack. The share understates the cost,
+because a thread waiting on an arena lock is descheduled and doesn't
+appear in a CPU profile. If you can't change the allocator, raising
+glibc's thread cache with `GLIBC_TUNABLES=glibc.malloc.tcache_count=...` is
+an untested alternative.
+
+jemalloc fixes the page size when it is built: it takes that of the
+machine that builds it. A binary built where pages are 4 KiB, as on most
+x86-64 and arm64 machines and under `docker buildx` emulation, refuses to
+start on a kernel with larger pages, such as an arm64 one with 16 KiB or
+64 KiB pages, printing `<jemalloc>: Unsupported system page size`. Building
+with `JEMALLOC_SYS_WITH_LG_PAGE=16` in the environment makes a binary that
+runs on 4, 16 and 64 KiB pages, at some memory cost on the smaller ones.
+The template's Dockerfile doesn't set it.
+
 ## Observing it
 
 - OpenTelemetry histogram `skilj.command_batch.size` (per bounded context) - the
