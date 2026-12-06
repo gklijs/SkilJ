@@ -74,6 +74,9 @@ app = Path("Cargo.toml")
 # The toml variant's skilj-codegen build-dependency too.
 contents = re.sub(r'(?m)^(skilj(?:-core|-test-fixture|-codegen)?) = "[^"\n]+"$',
                   r'\1 = { path = "skilj-workspace/\1" }', app.read_text())
+# A requirement with features, as the template's `skilj` (`mcp`) has.
+contents = re.sub(r'(?m)^(skilj(?:-core|-test-fixture|-codegen)?) = \{ version = "[^"\n]+",',
+                  r'\1 = { path = "skilj-workspace/\1",', contents)
 app.write_text(contents + "\n" + workspace)
 manifest.unlink()
 PYTHON

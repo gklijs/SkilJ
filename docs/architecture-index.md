@@ -273,3 +273,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§259](architecture.md#259-doctor-whether-the-types-will-work-before-a-server-starts-issue-225) Doctor: whether the types will work, before a server starts (issue #225)
 - [§260](architecture.md#260-the-templates-wallet-from-a-skiljtoml-and-guides-that-start-there-issue-226) The template's wallet from a `.skilj.toml`, and guides that start there (issue #226)
 - [§261](architecture.md#architecture-index) An index of the sections, and an llms.txt (issue #228)
+- [§262](architecture.md#mcp-server) A read-only MCP server for debugging a running app (issue #227)

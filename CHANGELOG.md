@@ -183,6 +183,32 @@ README.md, "Status and stability").
 
 ### Added
 
+- Read-only MCP servers for debugging a running application (#227,
+  docs/architecture.md §262), for local and development databases, never
+  production. A new crate, `skilj-mcp`, holds the protocol (MCP over
+  stdio), the tools that need only the database and the redaction
+  (`[redacted: sensitive]`, `[redacted: private]`; no payload is
+  decrypted; a rejection's reason and error messages are shown as the
+  application wrote them). A tool that panics answers an error and the
+  server keeps serving. `skilj-inspector mcp` serves
+  `list_bounded_contexts`, `describe_bounded_context`, `read_events` and
+  `command_history` (the newest `limit` matching events, default 50, with
+  `total` and `truncated`) with the default query of the stored tag
+  mappings. skilj's new `mcp` feature adds
+  `skilj::mcp::run(args, bounded_contexts, register, configure)`, which an
+  application runs from its own binary as it runs the doctor: the same
+  tools, `command_history` with the registered `consistency_query()`,
+  `replay_command` (the decision replayed with `dry_run_command`, writing
+  nothing; refused when a sensitive field is involved) and
+  `reconciliation_state` (the doctor's findings, a preview of what startup
+  would do). `--local` connects to a running local-mode server, found with
+  the new `skilj::local::running_database_url`. Every connection is
+  read-only. The template and skilj-demo have `src/bin/mcp.rs`, and the
+  template's README says how to add it to Claude Code and Codex. In
+  `skilj-core`: `db::read_command_history` (the read half of
+  `resolve_command_submission`), `db::list_recent_events_matching`,
+  `db::redact_database_password` (doctor's password redaction, moved) and
+  a public `event_store::payload_field_value_mut`.
 - The template's wallet from a `.skilj.toml` (#226, docs/architecture.md
   §260): `cargo generate ... --define domain=toml` generates
   `templates/skilj-template` with the wallet's event and command types

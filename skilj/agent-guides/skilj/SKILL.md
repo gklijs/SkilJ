@@ -299,6 +299,20 @@ it; `skilj/src/error_codes.md` lists every code. For a `.skilj.toml`,
 `skilj-codegen check --diagnostic-format json` gives each problem a code,
 and the same hint and guide.
 
+When a command is rejected and the reason doesn't say why, and the
+project has its `mcp` binary configured as an MCP server (the template's
+`src/bin/mcp.rs`, `skilj::mcp::run`; its README says how), ask it rather
+than guessing or writing SQL. It reads only and never decrypts:
+`command_history` shows which events `decide()` read for a payload, with
+the command type's own `consistency_query()`; `replay_command` replays the
+decision on them and answers accepted or rejected with the reason and
+kind, writing nothing (it refuses when a sensitive field is involved);
+`reconciliation_state` shows the registrations startup would skip
+(`skipped_no_access`) or refuse (`schema_incompatible`); `read_events`
+reads a bounded context's recent events by type and tags. For a database
+without the application's code, `skilj-inspector mcp` serves the reads
+that need none, with the default query in place of `consistency_query()`.
+
 ## What this skill does not cover
 
 Creating a bounded context itself (`AddBoundedContext`, superadmin/

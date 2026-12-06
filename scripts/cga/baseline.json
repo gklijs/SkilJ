@@ -7,7 +7,7 @@
     "package": "skilj-core",
     "patch_sha256": "a2a9a69a0a0866757f9ced557e1219c508eedf8e4087a10ef5755fc7acd34645",
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
-    "lock_sha256": "6581ee38df32ff6a9b548b8c67fb772338e8d0d1f71407ac96a71bbd47949d81"
+    "lock_sha256": "94cb64c84e98f6f3ff01c8d5d57a507344922b410a25776347a8360981c92342"
   },
   "analysis_gaps": {
     "generic-impl: bytes::buf::buf_mut::BufMut::advance_mut": 4,
@@ -60,8 +60,8 @@
     "generic-impl: std::any::Any::type_id": 1,
     "generic-impl: std::convert::AsRef::as_ref": 178,
     "generic-impl: std::error::Error::source": 44,
-    "generic-impl: std::fmt::Debug::fmt": 2170,
-    "generic-impl: std::fmt::Display::fmt": 200,
+    "generic-impl: std::fmt::Debug::fmt": 2169,
+    "generic-impl: std::fmt::Display::fmt": 199,
     "generic-impl: std::fmt::Write::write_char": 12,
     "generic-impl: std::fmt::Write::write_str": 12,
     "generic-impl: std::future::Future::poll": 87,
@@ -283,7 +283,7 @@
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 154
+      "count": 155
     },
     {
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
@@ -983,12 +983,6 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
-      "message": "call to method `<reqwest::Url as std::clone::Clone>::clone` which can panic",
-      "source": ".get(self.jwks_endpoint.clone())",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to method `<std::option::Option<T> as std::clone::Clone>::clone` which can panic",
       "source": "jwk.common.key_id.clone(),",
       "count": 1
@@ -1009,6 +1003,12 @@
       "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to method `<std::time::SystemTime as std::ops::Add<std::time::Duration>>::add` which can panic",
       "source": "let valid_until = std::time::UNIX_EPOCH + std::time::Duration::from_secs(exp.clamp(0.0, u32::MAX as f64) as u64) + std::time::Duration::from_secs(validation.leeway);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to method `<url::Url as std::clone::Clone>::clone` which can panic",
+      "source": ".get(self.jwks_endpoint.clone())",
       "count": 1
     },
     {
@@ -5356,6 +5356,60 @@
       "count": 1
     },
     {
+      "file": "skilj-core/src/db/command_history.rs",
+      "message": "call to associated function `std::time::Instant::now` which can panic",
+      "source": "let read_started = std::time::Instant::now();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_history.rs",
+      "message": "call to drop of `blind::BlindIndex` which can panic",
+      "source": ")?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_history.rs",
+      "message": "call to drop of `std::vec::Vec<event_store::Event>` which can panic",
+      "source": "} else if consistency_query.is_empty() {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_history.rs",
+      "message": "call to drop of `std::vec::Vec<plugin::SnapshotState>` which can panic",
+      "source": "snapshot_states = states;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_history.rs",
+      "message": "call to drop of `std::vec::Vec<plugin::SnapshotState>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_history.rs",
+      "message": "call to drop of `std::vec::Vec<shared::QueryItem>` which can panic",
+      "source": ");",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_history.rs",
+      "message": "call to method `<std::string::String as std::clone::Clone>::clone` which can panic",
+      "source": "let bounded_context_name = command_type.bounded_context.name.clone();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_history.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "let default_tags: Vec<_> = consistency_tags .iter() .filter(|tag| tag.value.is_some()) .cloned() .collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_history.rs",
+      "message": "call to method `std::time::Instant::elapsed` which can panic",
+      "source": "let read_time = read_started.elapsed();",
+      "count": 1
+    },
+    {
       "file": "skilj-core/src/db/command_records.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"INSERT INTO {schema}.command_encryption_keys (command_id, encryption_key_id) \\",
@@ -6276,12 +6330,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to associated function `std::time::Instant::now` which can panic",
-      "source": "let read_started = std::time::Instant::now();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to associated function `std::time::Instant::now` which can panic",
       "source": "let redecide_started = std::time::Instant::now();",
       "count": 1
     },
@@ -6361,7 +6409,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `blind::BlindIndex` which can panic",
       "source": ")?;",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -6793,7 +6841,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 11
+      "count": 12
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -6889,13 +6937,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::vec::Vec<event_store::Event>` which can panic",
       "source": "}",
-      "count": 3
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `std::vec::Vec<event_store::Event>` which can panic",
-      "source": "} else if consistency_query.is_empty() {",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -6924,12 +6966,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::vec::Vec<plugin::SnapshotState>` which can panic",
-      "source": "snapshot_states = states;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `std::vec::Vec<plugin::SnapshotState>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -6943,7 +6979,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::vec::Vec<shared::QueryItem>` which can panic",
       "source": ");",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -8478,12 +8514,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let default_tags: Vec<_> = consistency_tags .iter() .filter(|tag| tag.value.is_some()) .cloned() .collect();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "let events: Vec<&Event> = events.iter().map(|(event, _)| *event).collect();",
       "count": 1
     },
@@ -8659,12 +8689,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `std::time::Instant::elapsed` which can panic",
       "source": "let decide_time = decide_started.elapsed();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::time::Instant::elapsed` which can panic",
-      "source": "let read_time = read_started.elapsed();",
       "count": 1
     },
     {
@@ -21745,6 +21769,132 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
       "source": "projections.push(Projection { bounded_context: bc.clone(), name: row.name, schema: row.schema, schema_version: row.schema_version, consumed_event_types: consumed, sync: row.sync, caught_up_to: row.caught_up_to, owner_tag_key: row.owner_tag_key, requires_capability: row.requires_capability, });",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\" AND EXISTS (SELECT 1 FROM {schema}.events r \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT {columns} FROM {schema}.events \\",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, db::events::EventRowAnyType, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(serde_json::to_string(rest).expect(\"Tag serialisation is infallible\"))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to drop of `tracing::Span` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to drop of `{async block@sqlx::Pool<sqlx::Postgres>::acquire::{closure#0}}` which can panic",
+      "source": "events_from_rows(&mut *pool.acquire().await?, &bc, rows, None).await",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::events::EventRowAnyType, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to function `serde_json::to_string` which can panic",
+      "source": ".bind(serde_json::to_string(rest).expect(\"Tag serialisation is infallible\"))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.events \\ WHERE (cardinality($1::text[]) = 0 OR event_type_name = ANY($1::text[])) \\ ORDER BY sequence DESC LIMIT $2\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.events \\ WHERE sequence = ANY(ARRAY({select})) \\ AND (cardinality($3::text[]) = 0 OR event_type_name = ANY($3::text[])) \\ ORDER BY sequence DESC LIMIT $5::bigint\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
+      "source": "\"$3::text[]\".to_string()",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
+      "source": "Some((TagOrder::Newest, \"$5::bigint\".to_string())),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `<sqlx::pool::PoolConnection<DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "events_from_rows(&mut *pool.acquire().await?, &bc, rows, None).await",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.events \\ WHERE (cardinality($1::text[]) = 0 OR event_type_name = ANY($1::text[])) \\ ORDER BY sequence DESC LIMIT $2\" ))) .bind(event_types)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.events \\ WHERE (cardinality($1::text[]) = 0 OR event_type_name = ANY($1::text[])) \\ ORDER BY sequence DESC LIMIT $2\" ))) .bind(event_types) .bind(limit)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.events \\ WHERE sequence = ANY(ARRAY({select})) \\ AND (cardinality($3::text[]) = 0 OR event_type_name = ANY($3::text[])) \\ ORDER BY sequence DESC LIMIT $5::bigint\" ))) .bind(&first.key)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.events \\ WHERE sequence = ANY(ARRAY({select})) \\ AND (cardinality($3::text[]) = 0 OR event_type_name = ANY($3::text[])) \\ ORDER BY sequence DESC LIMIT $5::bigint\" ))) .bind(&first.key) .bind(&first.value)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.events \\ WHERE sequence = ANY(ARRAY({select})) \\ AND (cardinality($3::text[]) = 0 OR event_type_name = ANY($3::text[])) \\ ORDER BY sequence DESC LIMIT $5::bigint\" ))) .bind(&first.key) .bind(&first.value) .bind(event_types)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.events \\ WHERE sequence = ANY(ARRAY({select})) \\ AND (cardinality($3::text[]) = 0 OR event_type_name = ANY($3::text[])) \\ ORDER BY sequence DESC LIMIT $5::bigint\" ))) .bind(&first.key) .bind(&first.value) .bind(event_types) .bind(serde_json::to_string(rest).expect(\"Tag serialisation is infallible\"))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {columns} FROM {schema}.events \\ WHERE sequence = ANY(ARRAY({select})) \\ AND (cardinality($3::text[]) = 0 OR event_type_name = ANY($3::text[])) \\ ORDER BY sequence DESC LIMIT $5::bigint\" ))) .bind(&first.key) .bind(&first.value) .bind(event_types) .bind(serde_json::to_string(rest).expect(\"Tag serialisation is infallible\")) .bind(limit)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/recent_events.rs",
+      "message": "call to method `std::result::Result::<T, E>::expect` which can panic",
+      "source": ".bind(serde_json::to_string(rest).expect(\"Tag serialisation is infallible\"))",
       "count": 1
     },
     {

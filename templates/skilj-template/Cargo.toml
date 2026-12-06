@@ -3,7 +3,8 @@ name = "{{project-name}}"
 version = "0.4.0"
 edition = "2021"
 # `cargo run` starts the server; `cargo run --bin doctor` checks the
-# application before it starts.
+# application before it starts; `cargo run --bin mcp -- --local` is the
+# read-only MCP server an agent debugs it with.
 default-run = "server"
 
 [features]
@@ -14,7 +15,8 @@ default = ["local"]
 local = ["skilj/local"]
 
 [dependencies]
-skilj = "0.5.0"
+# `mcp`: src/bin/mcp.rs. Its `--local` also needs `local`, above.
+skilj = { version = "0.5.0", features = ["mcp"] }
 skilj-core = "0.5.0"
 # Shows what skilj logs, such as a registration startup skipped.
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -45,3 +47,7 @@ path = "src/bin/server.rs"
 [[bin]]
 name = "doctor"
 path = "src/bin/doctor.rs"
+
+[[bin]]
+name = "mcp"
+path = "src/bin/mcp.rs"

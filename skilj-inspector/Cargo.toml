@@ -6,12 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "../README.md"
-description = "A read-only terminal console that reads a skilj database directly, for browsing events, types and projection state when the server isn't running."
+description = "A read-only terminal console that reads a skilj database directly, for browsing events, types and projection state when the server isn't running; `skilj-inspector mcp` serves the same reads to an agent over MCP. For local and development databases, never production."
 keywords = ["event-sourcing", "tui", "ratatui", "postgres", "skilj"]
 categories = ["command-line-utilities", "database"]
 
 [dependencies]
 skilj-core.workspace = true
+skilj-mcp.workspace = true
 tokio.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true

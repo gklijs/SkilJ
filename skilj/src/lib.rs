@@ -403,6 +403,8 @@ async fn contain_panic(
 pub use inventory;
 mod config_refusals;
 use config_refusals::*;
+mod dispatcher;
+use dispatcher::Dispatcher;
 /// Seeding a development database with an admin role and command tokens
 /// (docs/architecture.md §220) - see `dev`'s own module docs.
 pub mod dev;
@@ -414,6 +416,10 @@ pub mod error_codes {}
 /// `local` feature. See `local`'s own module docs.
 #[cfg(feature = "local")]
 pub mod local;
+/// The application's own read-only MCP server for debugging it
+/// (docs/architecture.md §262), behind the `mcp` feature.
+#[cfg(feature = "mcp")]
+pub mod mcp;
 mod type_decisions;
 pub use skilj_core::access_control::{IdpConfig, SigningAlgorithm};
 pub use skilj_core::blind::{normalize, BlindIndexKey};
@@ -684,145 +690,6 @@ pub struct Skilj {
     blind_index: skilj_core::blind::BlindIndex,
     /// The background loops `.build()` started, for [`Skilj::shutdown`].
     background: Background,
-}
-
-/// `CommandDispatcher`'s own implementer - a thin wrapper around the
-/// registry `Skilj` holds, kept as its own type rather than implementing
-/// the trait on `Skilj` directly so `rest_router()` can produce an
-/// `Arc<dyn CommandDispatcher>` cheaply (cloning the `Arc<HashMap<...>>`
-/// alone) without requiring an `Arc<Skilj>`.
-struct Dispatcher {
-    key_service: Option<KeyService>,
-    command_types: Arc<HashMap<(String, String), RegisteredCommandType>>,
-    template_cache: skilj_core::template_cache::TemplateCache,
-    /// What a command type's snapshot items fold with
-    /// (docs/architecture.md §202).
-    snapshots: SnapshotDispatcherImpl,
-    /// What blind tags are hashed with (docs/architecture.md §205).
-    blind_index: skilj_core::blind::BlindIndex,
-}
-
-impl CommandDispatcher for Dispatcher {
-    fn key_service(&self) -> Option<&KeyService> {
-        self.key_service.as_ref()
-    }
-
-    fn blind_index(&self) -> skilj_core::blind::BlindIndex {
-        self.blind_index.clone()
-    }
-
-    fn dispatch(
-        &self,
-        bounded_context: &str,
-        command_type: &str,
-        payload: &str,
-        matching_events: &[Event],
-    ) -> Option<skilj_core::error::Result<CommandDecision>> {
-        let bounded_context = self
-            .template_cache
-            .effective_bounded_context(bounded_context);
-        let registered = self
-            .command_types
-            .get(&(bounded_context, command_type.to_string()))?;
-        Some((registered.decide)(
-            payload,
-            matching_events,
-            &[],
-            &skilj_core::plugin::DecisionContext::at(jiff::Timestamp::now()),
-        ))
-    }
-
-    fn dispatch_with(
-        &self,
-        bounded_context: &str,
-        command_type: &str,
-        payload: &str,
-        matching_events: &[Event],
-        snapshots: &[skilj_core::plugin::SnapshotState],
-        context: &skilj_core::plugin::DecisionContext,
-    ) -> Option<skilj_core::error::Result<CommandDecision>> {
-        let bounded_context = self
-            .template_cache
-            .effective_bounded_context(bounded_context);
-        let registered = self
-            .command_types
-            .get(&(bounded_context, command_type.to_string()))?;
-        Some((registered.decide)(
-            payload,
-            matching_events,
-            snapshots,
-            context,
-        ))
-    }
-
-    fn snapshots(&self) -> Option<&dyn skilj_core::plugin::SnapshotDispatcher> {
-        Some(&self.snapshots)
-    }
-
-    fn required_role(
-        &self,
-        bounded_context: &str,
-        command_type: &str,
-    ) -> Option<Option<&'static str>> {
-        let bounded_context = self
-            .template_cache
-            .effective_bounded_context(bounded_context);
-        let registered = self
-            .command_types
-            .get(&(bounded_context, command_type.to_string()))?;
-        Some(registered.required_role)
-    }
-
-    fn snapshot_name(
-        &self,
-        bounded_context: &str,
-        command_type: &str,
-    ) -> Option<Option<&'static str>> {
-        let bounded_context = self
-            .template_cache
-            .effective_bounded_context(bounded_context);
-        let registered = self
-            .command_types
-            .get(&(bounded_context, command_type.to_string()))?;
-        Some(registered.snapshot_name)
-    }
-
-    fn consistency_query(
-        &self,
-        bounded_context: &str,
-        command_type: &str,
-    ) -> Option<Vec<skilj_core::shared::QueryItemMapping>> {
-        let bounded_context = self
-            .template_cache
-            .effective_bounded_context(bounded_context);
-        let registered = self
-            .command_types
-            .get(&(bounded_context, command_type.to_string()))?;
-        Some(registered.consistency_query.clone())
-    }
-
-    fn dispatch_from_snapshot(
-        &self,
-        bounded_context: &str,
-        command_type: &str,
-        payload: &str,
-        snapshot_state_json: &str,
-        events_since_snapshot: &[Event],
-        context: &skilj_core::plugin::DecisionContext,
-    ) -> Option<skilj_core::error::Result<CommandDecision>> {
-        let bounded_context = self
-            .template_cache
-            .effective_bounded_context(bounded_context);
-        let registered = self
-            .command_types
-            .get(&(bounded_context, command_type.to_string()))?;
-        Some((registered.decide_from_snapshot)(
-            payload,
-            snapshot_state_json,
-            events_since_snapshot,
-            context,
-        ))
-    }
 }
 
 /// `ProjectionDispatcher`'s own implementer - same shape and reasoning
@@ -1253,16 +1120,13 @@ impl Skilj {
     /// cloning the `Arc<HashMap<...>>` alone, the same reasoning
     /// `Dispatcher`'s own doc comment gives.
     pub fn command_dispatcher(&self) -> Arc<dyn CommandDispatcher> {
-        Arc::new(Dispatcher {
-            key_service: self.key_service.clone(),
-            command_types: self.command_types.clone(),
-            template_cache: self.template_cache.clone(),
-            snapshots: SnapshotDispatcherImpl {
-                snapshots: self.snapshots.clone(),
-                template_cache: self.template_cache.clone(),
-            },
-            blind_index: self.blind_index.clone(),
-        })
+        Arc::new(Dispatcher::new(
+            self.command_types.clone(),
+            self.snapshots.clone(),
+            self.blind_index.clone(),
+            self.template_cache.clone(),
+            self.key_service.clone(),
+        ))
     }
 
     /// The type-erased `ProjectionDispatcher` this `Skilj` hands
@@ -4193,17 +4057,12 @@ impl SkiljBuilder {
                 refuse(&mut report, "encryption_keys", err);
             }
         }
-        let blind_index = match &self.blind_index_key {
-            Some(key) => skilj_core::blind::BlindIndex::new(
-                key.clone(),
-                self.blind_tags
-                    .iter()
-                    .map(|((bc, tag_key), b)| (bc.clone(), tag_key.clone(), b.normalize)),
-            )
-            .with_previous_keys(self.previous_blind_index_keys.iter().cloned())
-            .with_templates(template_cache.clone()),
-            None => skilj_core::blind::BlindIndex::default(),
-        };
+        let blind_index = dispatcher::blind_index(
+            self.blind_index_key.as_ref(),
+            &self.blind_tags,
+            &self.previous_blind_index_keys,
+            &template_cache,
+        );
         let pending_rotations = match check_stored_blind_tags(
             pool,
             &self.blind_tags,
@@ -4489,17 +4348,12 @@ impl SkiljBuilder {
         let template_cache = skilj_core::template_cache::TemplateCache::new();
         let payload_limits = self.payload_limits;
         template_cache.refresh(&pool).await?;
-        let blind_index = match &self.blind_index_key {
-            Some(key) => skilj_core::blind::BlindIndex::new(
-                key.clone(),
-                self.blind_tags
-                    .iter()
-                    .map(|((bc, tag_key), b)| (bc.clone(), tag_key.clone(), b.normalize)),
-            )
-            .with_previous_keys(self.previous_blind_index_keys.iter().cloned())
-            .with_templates(template_cache.clone()),
-            None => skilj_core::blind::BlindIndex::default(),
-        };
+        let blind_index = dispatcher::blind_index(
+            self.blind_index_key.as_ref(),
+            &self.blind_tags,
+            &self.previous_blind_index_keys,
+            &template_cache,
+        );
 
         let identity_provider = self.identity_provider.map(|config| {
             Arc::new(IdentityProvider {
@@ -4723,16 +4577,13 @@ impl SkiljBuilder {
                         config: ip.config.clone(),
                         cache: Arc::clone(&ip.cache),
                     }),
-                dispatcher: Arc::new(Dispatcher {
-                    key_service: key_service.clone(),
-                    command_types: command_types.clone(),
-                    template_cache: template_cache.clone(),
-                    snapshots: SnapshotDispatcherImpl {
-                        snapshots: snapshots.clone(),
-                        template_cache: template_cache.clone(),
-                    },
-                    blind_index: blind_index.clone(),
-                }),
+                dispatcher: Arc::new(Dispatcher::new(
+                    command_types.clone(),
+                    snapshots.clone(),
+                    blind_index.clone(),
+                    template_cache.clone(),
+                    key_service.clone(),
+                )),
                 projection_dispatcher: Arc::new(ProjectionDispatcherImpl {
                     projections: projections.clone(),
                     template_cache: template_cache.clone(),

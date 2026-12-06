@@ -10,9 +10,10 @@
 //! pattern, and its name in `BOUNDED_CONTEXTS`; `register()` picks all of
 //! them up automatically, the same way it already picks up `wallet`.
 //!
-//! `src/bin/server.rs` and `src/bin/doctor.rs` both build the application
-//! from `register()` and `configure()`, so `cargo run --bin doctor`
-//! checks exactly what the server starts with.
+//! `src/bin/server.rs`, `src/bin/doctor.rs` and `src/bin/mcp.rs` all build
+//! the application from `register()` and `configure()`, so `cargo run --bin
+//! doctor` checks exactly what the server starts with, and the MCP server
+//! reads with the same types.
 
 pub mod wallet;
 
@@ -30,11 +31,12 @@ pub fn register(builder: skilj::SkiljBuilder) -> skilj::SkiljBuilder {
 
 /// Everything the builder needs besides the registered types - a key
 /// provider, a blind index key, an identity provider - added to a builder
-/// `register()` has filled. The server and `cargo run --bin doctor` both
-/// call it, with a `setup` saying where they run.
+/// `register()` has filled. The server, `cargo run --bin doctor` and the
+/// MCP server (`src/bin/mcp.rs`) call it, with a `setup` saying where they
+/// run.
 ///
-/// Doctor writes nothing, so a key read from a file must not create the
-/// file there: with `setup.create_key_files` false, open it with
+/// Doctor and the MCP server write nothing, so a key read from a file must
+/// not create the file there: with `setup.create_key_files` false, open it with
 /// `KeyFileProvider::open_without_creating`, and make a missing blind
 /// index key in memory only. Key files go next to local mode's data
 /// (`setup.local_data_dir`), for example:

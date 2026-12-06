@@ -967,3 +967,73 @@ fn doctor_local_ends_on_a_second_interrupt_while_it_waits_its_turn() {
     assert_eq!(status.code(), Some(130), "{stderr}");
     assert!(stderr.contains("interrupted twice"), "{stderr}");
 }
+
+/// `skilj::local::running_database_url`, the MCP server's `--local`
+/// (docs/architecture.md §262): nothing before a server runs, a URL that
+/// connects while one does, nothing once it stopped - and it starts,
+/// stops and creates nothing itself.
+#[test]
+fn the_running_servers_url_is_found_only_while_it_runs() {
+    let scratch = Scratch::new();
+    runtime().block_on(async {
+        let data_dir = scratch.data_dir("running");
+        let config = config(&data_dir, "skilj_running_test", false);
+        assert_eq!(skilj::local::running_database_url(&config).unwrap(), None);
+        assert!(!data_dir.exists(), "nothing is created");
+
+        let postgres = skilj::local::LocalPostgres::start(config.clone())
+            .await
+            .expect("the embedded Postgres starts");
+        let url = skilj::local::running_database_url(&config)
+            .unwrap()
+            .expect("the running server is found");
+        let pool = skilj_core::db::connect_read_only(
+            &url,
+            skilj_core::db::PgPoolOptions::new().max_connections(1),
+            None,
+        )
+        .await
+        .expect("its URL connects");
+        let read_only: String = sqlx::query_scalar("SHOW default_transaction_read_only")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read_only, "on");
+        pool.close().await;
+        postgres.shutdown().await.expect("it stops");
+        assert_eq!(skilj::local::running_database_url(&config).unwrap(), None);
+    });
+}
+
+/// `mcp --local` with no local-mode server running refuses with a message
+/// saying how to start one, and exits 2 (docs/architecture.md §262).
+#[cfg(feature = "mcp")]
+#[test]
+fn mcp_local_refuses_when_no_server_runs() {
+    let scratch = Scratch::new();
+    runtime().block_on(async {
+        let data_dir = scratch.data_dir("mcp");
+        let vars: std::collections::HashMap<&str, String> =
+            [("SKILJ_LOCAL_DATA_DIR", data_dir.display().to_string())].into();
+        let (client, server) = tokio::io::duplex(1024);
+        let (server_read, server_write) = tokio::io::split(server);
+        drop(client);
+        let mut err = Vec::new();
+        let status = skilj::mcp::run_with(
+            ["--local".to_string()],
+            |name| vars.get(name).map(std::ffi::OsString::from),
+            &["wallet"],
+            no_types,
+            no_configuration,
+            tokio::io::BufReader::new(server_read),
+            server_write,
+            &mut err,
+        )
+        .await;
+        let err = String::from_utf8(err).unwrap();
+        assert_eq!(status, 2, "{err}");
+        assert!(err.contains("isn't running"), "{err}");
+        assert!(err.contains("cargo run"), "{err}");
+        assert!(!data_dir.exists(), "nothing is created");
+    });
+}

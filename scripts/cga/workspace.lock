@@ -5330,6 +5330,7 @@ dependencies = [
  "skilj-core",
  "skilj-graphql",
  "skilj-macros",
+ "skilj-mcp",
  "skilj-rest",
  "skilj-retry",
  "skilj-test-fixture",
@@ -5342,7 +5343,6 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
- "url",
 ]
 
 [[package]]
@@ -5437,6 +5437,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "zeroize",
 ]
 
@@ -5499,6 +5500,7 @@ dependencies = [
  "ratatui",
  "serde_json",
  "skilj-core",
+ "skilj-mcp",
  "skilj-test-support",
  "tokio",
 ]
@@ -5528,6 +5530,16 @@ version = "0.5.0"
 dependencies = [
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "skilj-mcp"
+version = "0.5.0"
+dependencies = [
+ "futures-util",
+ "serde_json",
+ "skilj-core",
+ "tokio",
 ]
 
 [[package]]

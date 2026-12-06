@@ -10,7 +10,7 @@ ci_test_targets() {
     case "$group" in
         all) test_args=(--workspace) ;;
         libraries) test_args=(--workspace --exclude skilj) ;;
-        business) test_args=(-p skilj --features local --test graphql_business_surfaces) ;;
+        business) test_args=(-p skilj --features local,mcp --test graphql_business_surfaces) ;;
         postgres)
             # Focused major-version compatibility coverage, additional to the
             # exhaustive shards above. Whole binaries retain their DB isolation.
@@ -23,9 +23,10 @@ ci_test_targets() {
                 --test blind_tags)
             ;;
         app)
-            # The full workspace enables skilj/local through skilj-demo. Keep
-            # that feature in this shard so local-mode tests are not lost.
-            test_args=(-p skilj --features local --lib --bins --examples)
+            # The full workspace enables skilj/local and skilj/mcp through
+            # skilj-demo. Keep those features in this shard so the local-mode
+            # and MCP tests are not lost.
+            test_args=(-p skilj --features local,mcp --lib --bins --examples)
             for test_file in "$HERE"/../skilj/tests/*.rs "$HERE"/../skilj/tests/*/main.rs; do
                 [[ -f "$test_file" ]] || continue
                 if [[ "${test_file##*/}" == main.rs ]]; then

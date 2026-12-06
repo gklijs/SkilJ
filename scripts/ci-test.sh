@@ -157,7 +157,7 @@ ${CI_CARGO_TEST:-cargo test} "${test_args[@]}" --no-fail-fast -- --nocapture >"$
 if $test_app_docs; then
   # Preserve doctests for skilj, which the app shard's explicit targets omit.
   # shellcheck disable=SC2086
-  ${CI_CARGO_TEST:-cargo test} -p skilj --features local --doc --no-fail-fast -- --nocapture >>"$log_output" 2>&1 || test_exit=$?
+  ${CI_CARGO_TEST:-cargo test} -p skilj --features local,mcp --doc --no-fail-fast -- --nocapture >>"$log_output" 2>&1 || test_exit=$?
 fi
 cat "$log_output"
 

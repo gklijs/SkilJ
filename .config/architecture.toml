@@ -27,7 +27,7 @@ authority = [
 core = [
   "skilj", "skilj-core", "skilj-graphql", "skilj-rest", "skilj-macros", "skilj-retry",
   "skilj-codegen", "skilj-bridge", "skilj-kafka", "skilj-amqp", "skilj-nats",
-  "skilj-temporal", "skilj-blob-s3",
+  "skilj-temporal", "skilj-blob-s3", "skilj-mcp",
 ]
 
 # No stored size limits: the check reports each crate that grew, and by how
@@ -40,7 +40,8 @@ approve_growth = true
 # what the public API means. Today: skilj 148, skilj-core 1096,
 # skilj-graphql 254, skilj-bridge 44, skilj-codegen 38, skilj-nats 22,
 # skilj-kafka 21, skilj-amqp 20, skilj-rest 14, skilj-retry 14,
-# skilj-temporal 13, skilj-blob-s3 3, skilj-macros 3.
+# skilj-temporal 13, skilj-blob-s3 3, skilj-macros 3; skilj-mcp, new
+# (issue #227), about 70.
 [surface]
 skilj = 175
 skilj-core = 1200
@@ -55,13 +56,14 @@ skilj-amqp = 30
 skilj-nats = 30
 skilj-temporal = 25
 skilj-blob-s3 = 10
+skilj-mcp = 90
 
 # Which workspace crates each crate may depend on (normal dependencies;
 # dev-dependencies aren't judged). An allowance a crate doesn't use is
 # refused too, so this is exactly today's graph. A new crate needs a row.
 [crate_graph]
 rule = [
-  { name = "skilj", allowed = ["skilj-core", "skilj-graphql", "skilj-rest", "skilj-macros", "skilj-retry"], law = "the facade over core and the two API surfaces" },
+  { name = "skilj", allowed = ["skilj-core", "skilj-graphql", "skilj-rest", "skilj-macros", "skilj-retry", "skilj-mcp"], law = "the facade over core and the two API surfaces, and the MCP server behind its `mcp` feature" },
   { name = "skilj-core", allowed = ["skilj-macros", "skilj-retry"], law = "the domain engine has no web dependency (docs/architecture.md)" },
   { name = "skilj-graphql", allowed = ["skilj-core", "skilj-macros"], law = "an application on skilj-core + skilj-graphql never pulls in REST" },
   { name = "skilj-rest", allowed = ["skilj-core"], law = "REST is a surface over skilj-core alone" },
@@ -76,7 +78,8 @@ rule = [
   { name = "skilj-retry", allowed = [] },
   { name = "skilj-test-fixture", allowed = ["skilj-core"] },
   { name = "skilj-test-support", allowed = [] },
-  { name = "skilj-inspector", allowed = ["skilj-core"] },
+  { name = "skilj-inspector", allowed = ["skilj-core", "skilj-mcp"] },
+  { name = "skilj-mcp", allowed = ["skilj-core"], law = "the MCP servers read through skilj-core alone; the application's types come from skilj (docs/architecture.md §262)" },
   { name = "skilj-tui", allowed = [], law = "the TUI talks to skilj over the network" },
 ]
 # Nothing may depend on the example application.
@@ -86,7 +89,7 @@ terminal = ["skilj-demo"]
 population = [
   "skilj", "skilj-core", "skilj-graphql", "skilj-rest", "skilj-macros", "skilj-retry",
   "skilj-codegen", "skilj-bridge", "skilj-kafka", "skilj-amqp", "skilj-nats",
-  "skilj-temporal", "skilj-blob-s3",
+  "skilj-temporal", "skilj-blob-s3", "skilj-mcp",
 ]
 # Lines of code: an entry file (one that declares modules, like lib.rs)
 # reads as a table of contents, so it stays short; any other file stays
@@ -100,18 +103,18 @@ header_uncited = { skilj-codegen = 1 }
 # Files over the limits today. Each may only shrink; a split file's pieces
 # each have to fit the limit.
 entry = [
-  { path = "skilj/src/lib.rs", lines = 4586 },
+  { path = "skilj/src/lib.rs", lines = 4455 },
   { path = "skilj-graphql/src/lib.rs", lines = 342 },
   { path = "skilj-graphql/src/resolvers/mod.rs", lines = 308 },
   { path = "skilj-codegen/src/main.rs", lines = 324 },
   # An entry file since `sequence_pool` was split from it; below the size it
   # had before that split.
-  { path = "skilj-core/src/db/commands.rs", lines = 2679 },
+  { path = "skilj-core/src/db/commands.rs", lines = 2635 },
 ]
 file = [
-  { path = "skilj/src/lib.rs", lines = 4586 },
+  { path = "skilj/src/lib.rs", lines = 4455 },
   { path = "skilj-core/src/event_store/mod.rs", lines = 3411 },
-  { path = "skilj-core/src/db/commands.rs", lines = 2679 },
+  { path = "skilj-core/src/db/commands.rs", lines = 2635 },
   { path = "skilj-core/src/db/events.rs", lines = 2195 },
   { path = "skilj-core/src/db/schema.rs", lines = 2018 },
 ]

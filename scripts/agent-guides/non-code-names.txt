@@ -85,3 +85,10 @@ user_id
 
 # Words about names.
 snake_case
+
+# The MCP servers' tool names (docs/architecture.md §262), pub consts in
+# skilj-mcp/src/tools.rs.
+command_history
+read_events
+reconciliation_state
+replay_command

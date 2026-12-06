@@ -347,10 +347,11 @@ jobs:
       # promise names, and the internal ones a patch release must not
       # break either. `--workspace` skips `publish = false` crates
       # (skilj-demo, skilj-test-support) and binary-only ones (skilj-tui,
-      # skilj-inspector), and a new crate is skipped until it has a
-      # release to compare with. skilj-kafka is why this job installs
+      # skilj-inspector). A crate not yet on crates.io has no baseline and
+      # fails the whole job, so it is excluded until its first release:
+      # skilj-mcp (issue #227) for now. skilj-kafka is why this job installs
       # cmake: building its baseline compiles librdkafka.
-      - run: cargo semver-checks --workspace
+      - run: cargo semver-checks --workspace --exclude skilj-mcp
 
   machete:
     runs-on: ubuntu-24.04
@@ -428,6 +429,10 @@ jobs:
       # skilj-kafka's TLS (on by default, issue #124) and zstd build: the bundled
       # OpenSSL and libzstd are the ones with build requirements of their own.
       - run: cargo check -p skilj-kafka --features zstd
+      # skilj's `mcp` feature without `local` (docs/architecture.md §262):
+      # `mcp --local` is then a usage error. Compiled here, not linted - the
+      # clippy run above has no --all-features.
+      - run: cargo check -p skilj --features mcp
       # Broken intra-doc links and public docs linking to private items
       # don't fail a build, and docs.rs renders them as dead text.
       - run: cargo doc --workspace --no-deps

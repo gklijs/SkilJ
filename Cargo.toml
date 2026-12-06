@@ -9,6 +9,7 @@ members = [
     "skilj-demo",
     "skilj-tui",
     "skilj-inspector",
+    "skilj-mcp",
     "skilj-blob-s3",
     "skilj-codegen",
     "skilj-retry",
@@ -44,6 +45,11 @@ members = [
 #                 skilj-graphql itself isn't running, so it depends on
 #                 skilj-core directly rather than staying a wire client -
 #                 the opposite trade-off from skilj-tui, made on purpose.
+# skilj-mcp     - the read-only MCP servers (stdio) for debugging a running
+#                 application (§262): the protocol loop, the tools that
+#                 need only the database, redaction. skilj-inspector serves
+#                 them as `skilj-inspector mcp`; skilj's `mcp` feature adds
+#                 the tools that need the application's own types.
 # skilj-codegen - build.rs codegen for skilj's own declarative
 #                 bounded-context format (§17, issue #5's
 #                 narrower cut): a .skilj.toml's event/command shapes ->
@@ -210,6 +216,7 @@ skilj-test-fixture = { path = "skilj-test-fixture", version = "0.5.0" }
 skilj-retry = { path = "skilj-retry", version = "0.5.0" }
 skilj-bridge = { path = "skilj-bridge", version = "0.5.0" }
 skilj-blob-s3 = { path = "skilj-blob-s3", version = "0.5.0" }
+skilj-mcp = { path = "skilj-mcp", version = "0.5.0" }
 
 # Only for Call Graph Analyzer (`cargo cga check --profile cga`, see
 # AGENTS.md). Release semantics (no overflow checks, no debug

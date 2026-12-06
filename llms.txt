@@ -22,6 +22,7 @@ You define a domain as events (facts that happened) and commands (requests to ma
 - [Reading events over REST](docs/rest-event-reading.md): a machine caller reading a token's event stream, and which way to read it.
 - [Large payloads](docs/large-payloads.md): when a payload nears the size limit, or holds a document or file.
 - [Pairing skilj with Temporal](docs/temporal-integration.md): long-running, multi-step processes driven by Temporal around skilj.
+- [Debugging with an agent](templates/skilj-template/README.md#debugging-with-an-agent): a read-only MCP server that shows which events a rejected command was decided on, replays the decision and previews reconciliation; for local and development databases only.
 
 ## Operate
 
