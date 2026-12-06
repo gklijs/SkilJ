@@ -150,4 +150,6 @@ never granted access to your `reconciliation_role` registers nothing on
 any deploy, every time; skilj only logs a warning per skipped
 registration (`code=skipped_no_access`). Check `report.skipped_no_access`
 (returned from `.build()`) rather than assuming a clean `Ok` means
-everything registered - see `registration.md`.
+everything registered - see `registration.md`. With the project's `mcp` server configured,
+its `reconciliation_state` tool lists every registration startup would
+skip this way, with the bounded context it is in.

@@ -1,0 +1,20 @@
+[package]
+name = "skilj-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../README.md"
+description = "Read-only MCP servers (stdio) for debugging a running skilj application: its bounded contexts, events and command histories. Used by skilj-inspector and skilj's `mcp` feature; for local and development databases, never production."
+keywords = ["event-sourcing", "mcp", "postgres", "debugging", "skilj"]
+categories = ["database", "development-tools::debugging"]
+
+[dependencies]
+skilj-core.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

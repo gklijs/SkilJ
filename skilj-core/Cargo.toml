@@ -56,6 +56,10 @@ skilj-retry.workspace = true
 # own warm-up concurrency test below, which is what first pulled this
 # crate in.
 futures-util.workspace = true
+# docs/architecture.md §259, §262: `db::redact_database_password` reads a
+# database URL as SQLx does (`url::Url`, already in the tree through sqlx),
+# to keep its password out of every message doctor and the MCP servers give.
+url = "2.5"
 
 [dev-dependencies]
 skilj-test-support = { path = "../skilj-test-support" }

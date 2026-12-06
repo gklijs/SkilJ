@@ -7,9 +7,11 @@ license.workspace = true
 repository.workspace = true
 description = "Worked example built on `skilj`: two bounded contexts (banking, courses) showing what the dynamic consistency boundary buys over classic per-aggregate event sourcing. Not part of the library - see src/lib.rs."
 publish = false
+# `cargo run -p skilj-demo` starts the server; `--bin mcp` the MCP server.
+default-run = "server"
 
 [dependencies]
-skilj = { workspace = true, features = ["local"] }
+skilj = { workspace = true, features = ["local", "mcp"] }
 skilj-core.workspace = true
 tokio.workspace = true
 axum.workspace = true
@@ -49,6 +51,12 @@ sqlx.workspace = true
 [[bin]]
 name = "server"
 path = "src/bin/server.rs"
+
+# docs/architecture.md §262: the read-only MCP server, which
+# tests/mcp.rs spawns.
+[[bin]]
+name = "mcp"
+path = "src/bin/mcp.rs"
 
 [lints]
 workspace = true

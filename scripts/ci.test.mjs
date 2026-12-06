@@ -121,7 +121,7 @@ test('test shards cover every Cargo integration target exactly once and preserve
   assert.deepEqual(selected, expected);
   assert.equal(new Set(selected).size, selected.length);
   assert.ok(appShard.args.includes('--lib') && appShard.args.includes('--bins') && appShard.args.includes('--examples'));
-  assert.ok(appShard.args.includes('local') && business.args.includes('local'));
+  assert.ok(appShard.args.includes('local,mcp') && business.args.includes('local,mcp'));
   assert.equal(appShard.docs, true);
   assert.equal(business.docs, false);
   // Every other crate, including future members, stays in the libraries shard.
@@ -134,7 +134,7 @@ test('building a shard does not probe Postgres and emits Cargo timings', t => {
   const result = run('ci-test.sh', ['--build-only'], { ...env, CI_TEST_GROUP: 'business' });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(env.CAPTURE, 'utf8').split('\n')[0],
-    'test -p skilj --features local --test graphql_business_surfaces --no-run --timings');
+    'test -p skilj --features local,mcp --test graphql_business_surfaces --no-run --timings');
   assert.doesNotMatch(result.stdout, /preflight/);
 });
 
@@ -145,7 +145,7 @@ test('shards preserve the skip guard and a test failure survives successful doct
   assert.match(skipped.stdout, /one or more tests silently skipped/);
   const failed = run('ci-test.sh', [], { ...env, CI_TEST_GROUP: 'app', FAKE_TEST_STATUS: '7', FAKE_DOC_STATUS: '0' });
   assert.equal(failed.status, 7);
-  assert.match(readFileSync(env.CAPTURE, 'utf8'), /test -p skilj --features local --doc --no-fail-fast -- --nocapture/);
+  assert.match(readFileSync(env.CAPTURE, 'utf8'), /test -p skilj --features local,mcp --doc --no-fail-fast -- --nocapture/);
   const passed = run('ci-test.sh', [], { ...env, CI_TEST_GROUP: 'app' });
   assert.equal(passed.status, 0, passed.stderr);
 });
@@ -376,7 +376,7 @@ esac
   assert.deepEqual(args.slice(0, 5), ['buildx', 'build', '--load', '--cache-to', cache]);
   const metadata = JSON.parse(readFileSync(metadataPath, 'utf8'));
   const names = metadata.packages.map(p => p.name);
-  for (const name of ['template-check', 'skilj', 'skilj-core', 'skilj-graphql', 'skilj-rest', 'skilj-test-fixture']) assert.ok(names.includes(name), name);
+  for (const name of ['template-check', 'skilj', 'skilj-core', 'skilj-graphql', 'skilj-rest', 'skilj-test-fixture', 'skilj-mcp']) assert.ok(names.includes(name), name);
   assert.ok(!names.includes('skilj-kafka') && !names.includes('skilj-temporal'));
   // The toml variant's build-dependency resolves to the copied workspace too.
   assert.equal(names.includes('skilj-codegen'), domain === 'toml');

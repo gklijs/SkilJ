@@ -3228,84 +3228,25 @@ pub async fn resolve_command_submission(
     payload: &str,
     context: &crate::plugin::DecisionContext,
 ) -> crate::error::Result<ResolvedCommandSubmission> {
-    // docs/architecture.md §200: a bounded context an older instance added
-    // during a rolling deploy has no `consistency_query` column for the
-    // command to be written with. Once per process per bounded context.
-    ensure_bounded_context_current(pool, &command_type.bounded_context).await?;
-    let bounded_context_name = command_type.bounded_context.name.clone();
-    let consistency_tags = crate::event_store::derive_tags(
-        &command_type.tag_mappings,
+    let CommandHistory {
+        bounded_context_events,
+        covered_through,
+        consistency_tags,
+        consistency_query,
+        matching_events,
+        snapshot_context,
+        snapshot_states,
+        read_time,
+    } = read_command_history(
+        pool,
+        dispatcher,
+        snapshot_dispatcher,
+        event_cache,
+        command_type,
         payload,
-        &dispatcher.blind_index(),
-        &bounded_context_name,
-    )?;
-    let consistency_query = command_consistency_query(dispatcher, command_type, payload)?;
-    let default_tags: Vec<_> = consistency_tags
-        .iter()
-        .filter(|tag| tag.value.is_some())
-        .cloned()
-        .collect();
-
-    // `build()` refuses a snapshot together with a query; a dispatcher
-    // built by hand that has both gets the query.
-    let snapshot_context = match dispatcher.snapshot_name(&bounded_context_name, &command_type.name)
-    {
-        Some(Some(snapshot_name)) if consistency_query.is_empty() => {
-            resolve_snapshot_context(
-                pool,
-                &bounded_context_name,
-                snapshot_dispatcher,
-                snapshot_name,
-                &consistency_tags,
-            )
-            .await?
-        }
-        _ => None,
-    };
-
-    let read_started = std::time::Instant::now();
-    let mut snapshot_states = Vec::new();
-    let (bounded_context_events, covered_through) =
-        if crate::event_store::query_reads_nothing(&consistency_query) {
-            // docs/architecture.md §201: no history to read, and the re-check
-            // under the lock skips it too, so the position it would start from
-            // doesn't matter.
-            (Vec::new(), -1)
-        } else if crate::event_store::query_has_snapshots(&consistency_query) {
-            let (events, covered_through, states) = read_query_with_snapshots(
-                pool,
-                event_cache,
-                dispatcher,
-                &bounded_context_name,
-                &consistency_query,
-            )
-            .await?;
-            snapshot_states = states;
-            (events, covered_through)
-        } else if consistency_query.is_empty() {
-            list_events_for_bounded_context_matching_tags_cached(
-                pool,
-                event_cache,
-                &bounded_context_name,
-                &default_tags,
-                snapshot_context.as_ref().map(|ctx| ctx.as_of_sequence),
-            )
-            .await?
-        } else {
-            list_events_matching_query_cached(
-                pool,
-                event_cache,
-                &bounded_context_name,
-                &consistency_query,
-                None,
-            )
-            .await?
-        };
-    let matching_events = crate::event_store::select_matching_events(
-        &decided_on(&consistency_query, &consistency_tags),
-        &bounded_context_events,
-    );
-    let read_time = read_started.elapsed();
+    )
+    .await?;
+    let bounded_context_name = command_type.bounded_context.name.clone();
 
     let history = decision_history(
         &mut Db::Pool(pool),

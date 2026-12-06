@@ -1,8 +1,8 @@
 # Releasing
 
-The workspace has 18 crates. 16 are published to crates.io:
+The workspace has 19 crates. 17 are published to crates.io:
 `skilj-macros`, `skilj-core`, `skilj-graphql`, `skilj-rest`, `skilj`,
-`skilj-codegen`, `skilj-tui`, `skilj-inspector`, `skilj-temporal`,
+`skilj-codegen`, `skilj-tui`, `skilj-inspector`, `skilj-mcp`, `skilj-temporal`,
 `skilj-kafka`, `skilj-amqp`, `skilj-nats`, `skilj-test-fixture`,
 `skilj-retry`, `skilj-bridge`, `skilj-blob-s3`. `skilj-demo` is not (`publish = false` in its
 `Cargo.toml` - it's a worked example, not a library anyone should
@@ -18,14 +18,15 @@ Every crate uses `version.workspace = true`, pulling its version from
 therefore:
 
 1. Bump `[workspace.package] version`.
-2. Update the matching `version = "..."` in each of the 10 internal
+2. Update the matching `version = "..."` in each of the 11 internal
    `[workspace.dependencies]` path entries (`skilj-core`,
    `skilj-graphql`, `skilj-macros`, `skilj-rest`, `skilj`,
    `skilj-codegen`, `skilj-test-fixture`, `skilj-retry`, `skilj-bridge`,
-   `skilj-blob-s3`). The first nine are the only crates any other
+   `skilj-mcp`, `skilj-blob-s3`). The first ten are the only crates any other
    workspace member depends on via a `workspace = true` reference (the
    `[dev-dependencies]` of `skilj-demo` and `skilj` are
-   `skilj-test-fixture`'s dependents); `skilj-blob-s3` has an entry but no
+   `skilj-test-fixture`'s dependents; `skilj` and `skilj-inspector`
+   depend on `skilj-mcp`); `skilj-blob-s3` has an entry but no
    dependent yet, so its version string still has to match.
    `skilj-tui`/`skilj-inspector` have no internal dependents and need no
    such entry.
@@ -37,7 +38,7 @@ therefore:
    `scripts/check-new-project-skill.sh` fails until both match the
    workspace (docs/architecture.md §252). `cargo-release` doesn't do this one.
 
-Not 16 separate per-crate edits - one field plus 10 matching version
+Not 17 separate per-crate edits - one field plus 11 matching version
 strings (`skilj-temporal`/`skilj-kafka`/`skilj-amqp`/`skilj-nats` have
 no internal dependents either - `skilj-retry` is a dependency of
 `skilj-core`/`skilj-bridge`/`skilj-kafka`/`skilj-amqp`/`skilj-nats`, and
@@ -140,14 +141,15 @@ Derived from the real internal dependency graph:
 1. `skilj-macros`, `skilj-retry` (both zero internal deps)
 2. `skilj-core` (depends on `skilj-macros` and `skilj-retry`),
    `skilj-bridge` (depends on `skilj-retry` only)
-3. `skilj-graphql`, `skilj-rest`, `skilj-codegen`, `skilj-test-fixture`
-   (each depends on `skilj-core` at most; independent of each other -
-   `skilj-codegen` has zero internal deps, `skilj-rest`/
-   `skilj-test-fixture` each depend only on `skilj-core`)
+3. `skilj-graphql`, `skilj-rest`, `skilj-codegen`, `skilj-test-fixture`,
+   `skilj-mcp` (each depends on `skilj-core` at most; independent of each
+   other - `skilj-codegen` has zero internal deps, `skilj-rest`/
+   `skilj-test-fixture`/`skilj-mcp` each depend only on `skilj-core`)
 4. `skilj` (depends on `skilj-core`, `skilj-graphql`, `skilj-rest`,
-   `skilj-macros`, and for its tests `skilj-test-fixture`)
+   `skilj-macros`, `skilj-mcp` for its `mcp` feature, and for its tests
+   `skilj-test-fixture`)
 5. `skilj-tui` (zero internal deps), `skilj-inspector` (depends on
-   `skilj-core` only), `skilj-temporal` (depends on `skilj-retry` and
+   `skilj-core` and `skilj-mcp`), `skilj-temporal` (depends on `skilj-retry` and
    `skilj-bridge` - it speaks only skilj's wire protocol, the same posture
    as `skilj-tui`),
    `skilj-kafka`/`skilj-amqp`/`skilj-nats` (depend on `skilj-retry` and
@@ -171,6 +173,7 @@ cargo publish -p skilj-graphql
 cargo publish -p skilj-rest
 cargo publish -p skilj-codegen
 cargo publish -p skilj-test-fixture
+cargo publish -p skilj-mcp
 # wait for indexing
 cargo publish -p skilj
 cargo publish -p skilj-tui
@@ -208,9 +211,9 @@ root available; wherever the publish actually runs needs this too,
 - Tag the release: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 - Point `DEFAULT_FROM` in `scripts/check-upgrade-pair.sh` at the new tag,
   so the next release's CI upgrades from this one.
-- The first release of a crate (`skilj-blob-s3` in 0.3.0) gives
-  `cargo semver-checks` a baseline: drop it from the `--exclude` list of
-  the semver step in `.github/workflows/ci.yml`.
+- The first release of a crate (`skilj-blob-s3` in 0.3.0, `skilj-mcp`
+  next) gives `cargo semver-checks` a baseline: drop it from the
+  `--exclude` list of the semver step in `.github/workflows/ci.yml`.
 - Run `scripts/check-template.sh --published` and
   `scripts/check-template.sh --published --domain toml` - they generate
   the template's two variants and build them against what crates.io now

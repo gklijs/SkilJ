@@ -224,11 +224,12 @@ way, as experimental sources: see [Bring your modeling tool](docs/modeling-tools
 - **Which crates the promise covers.** `skilj`, `skilj-core`, `skilj-rest`, `skilj-codegen`,
   `skilj-test-fixture`, `skilj-blob-s3` and the bridges (`skilj-kafka`, `skilj-amqp`,
   `skilj-nats`, `skilj-temporal`). `skilj-tui` and `skilj-inspector` are tools: their command
-  line is covered, their Rust API is not. `skilj-graphql`, `skilj-macros`, `skilj-retry` and
-  `skilj-bridge` are internal, published because other crates need them: a patch release never
+  line is covered, their Rust API is not. `skilj-graphql`, `skilj-macros`, `skilj-retry`,
+  `skilj-bridge` and `skilj-mcp` are internal, published because other crates need them: a patch release never
   breaks them either, but they may change in any minor release without migration notes. The
   GraphQL contract itself is covered, like REST's; use `skilj-graphql` and the macros through
-  `skilj`'s router and re-exports, and the other two not at all. Items hidden from the documentation
+  `skilj`'s router and re-exports, `skilj-mcp` through `skilj::mcp` and `skilj-inspector mcp`,
+  and the other two not at all. Items hidden from the documentation
   (`#[doc(hidden)]`) aren't covered either; `skilj-core`'s `db` module is the largest
   ([`docs/architecture.md` §220](docs/architecture.md)).
 - **Security.** Only the latest release gets fixes; see [`SECURITY.md`](SECURITY.md). The design
@@ -245,7 +246,8 @@ way, as experimental sources: see [Bring your modeling tool](docs/modeling-tools
 | [`skilj-rest`](skilj-rest) | The REST surface - authenticated routes for agents and automated callers. |
 | [`skilj-codegen`](skilj-codegen) | Optional: generate event/command boilerplate from a declarative `.skilj.toml` file, [validate and preview it from the CLI](docs/codegen-cli.md), and import it from an Event Modeling HCL model. |
 | [`skilj-tui`](skilj-tui) | `cargo install skilj-tui` - a terminal console (GraphQL client) for browsing and operating a running deployment. |
-| [`skilj-inspector`](skilj-inspector) | `cargo install skilj-inspector` - a terminal console that reads straight from Postgres, for when the GraphQL server isn't running. |
+| [`skilj-inspector`](skilj-inspector) | `cargo install skilj-inspector` - a terminal console that reads straight from Postgres, for when the GraphQL server isn't running; `skilj-inspector mcp` serves the same reads to an agent over MCP. |
+| [`skilj-mcp`](skilj-mcp) | Internal: the read-only MCP servers for debugging a running application - the protocol, the database-only tools, redaction. Used through `skilj`'s `mcp` feature (an application's `src/bin/mcp.rs`) and `skilj-inspector mcp`. For local and development databases, never production. See [`docs/architecture.md` §262](docs/architecture.md#mcp-server). |
 | [`skilj-temporal`](skilj-temporal) | Optional: a bridge from skilj's own event stream to [Temporal](https://temporal.io) - start or signal a workflow execution correlated by a DCB tag. See [`docs/architecture.md` §34](docs/architecture.md#skilj-temporal-plan). |
 | [`skilj-bridge`](skilj-bridge) | The skilj side the three message-broker bridges share - consume/ack, inbound record/trigger, parked-delivery reports, partition ownership. A dependency of the bridges, not usually used directly. See [`docs/architecture.md` §165](docs/architecture.md). |
 | [`skilj-kafka`](skilj-kafka) | Optional: a bridge between skilj's own event stream and Kafka, both directions - produce mapped events to a topic, consume a topic into `ExternalEventIngestion`/`CommandTrigger`. See [`docs/architecture.md` §40](docs/architecture.md#skilj-kafka-bridge). |

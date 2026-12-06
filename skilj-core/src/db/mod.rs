@@ -455,6 +455,8 @@ pub use authorized_events::*;
 
 mod events;
 pub use events::*;
+mod recent_events;
+pub use recent_events::list_recent_events_matching;
 mod blobs;
 pub use blobs::*;
 mod tags;
@@ -465,6 +467,8 @@ use decision_history::decision_history;
 
 mod commands;
 pub use commands::*;
+mod command_history;
+pub use command_history::{read_command_history, CommandHistory};
 
 mod routes;
 pub use routes::*;
@@ -483,6 +487,9 @@ pub use tokens::*;
 
 mod cursors;
 pub use cursors::*;
+
+mod database_url;
+pub use database_url::redact_database_password;
 
 #[cfg(test)]
 mod tests {

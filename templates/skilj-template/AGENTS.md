@@ -32,6 +32,8 @@ project's instructions anywhere in this file; nothing regenerates it.
   command to call over REST goes in `COMMAND_TYPES`.
 - `src/bin/doctor.rs`: checks whether the types will work, before the
   server starts, and writes nothing.
+- `src/bin/mcp.rs`: a read-only MCP server for debugging the running
+  application (below).
 - `tests/wallet_fixture.rs`: tests of `decide()` and `project()`.
 
 ## Rules
@@ -102,6 +104,20 @@ every `error` it lists first. Each finding has a `code`, and a `hint` and
 `guide` where a guide section explains it (the `skilj` guide's "Doctor"
 section says how to read it).
 
+## Debugging with the MCP server
+
+When a command is rejected and the error doesn't say why, and the
+project's `mcp` server is configured (README.md, "Debugging with an
+agent"), ask it instead of guessing or writing SQL: `command_history`
+shows the events `decide()` read for a payload, `replay_command` replays
+the decision on them without writing (it refuses when a sensitive field is
+involved), `reconciliation_state` shows registrations startup would skip
+or refuse (`skipped_no_access`, `schema_incompatible`), and `read_events`
+reads recent events by type and tags. It reads only, never decrypts, and
+is for local and development databases, never production. With
+`--local` it needs the server running (`cargo run`); run
+`cargo build --bin mcp` first if the client times out starting it.
+
 Write a test in `tests/` for every rule you add to a `decide()`, with
 `skilj_test_fixture::command::GivenEvents`, and for every fold, with
 `skilj_test_fixture::projection::GivenEvents`. They get the history you
@@ -126,6 +142,7 @@ Read `README.md` there first, then only the guide the task needs:
 | A value that must be unique | `skilj-uniqueness/SKILL.md` |
 | A file, a document, a payload over the limit | `skilj-large-payloads/SKILL.md` |
 | A long-running process, with Temporal | `skilj-temporal/SKILL.md` |
+| A command is rejected and the error doesn't say why | the `mcp` server (above), then `skilj/SKILL.md` |
 
 An error's `hint` and `guide` next to its `code` (a GraphQL error's
 `extensions`, a REST error body, a warning the server logs at startup)

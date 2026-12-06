@@ -1344,8 +1344,10 @@ pub(crate) fn payload_field_value<'a>(
 }
 
 /// The mutable counterpart to `payload_field_value` - `protect_sensitive_fields`'s
-/// own substitution step needs a place to write ciphertext back into.
-pub(crate) fn payload_field_value_mut<'a>(
+/// own substitution step needs a place to write ciphertext back into, and
+/// skilj-mcp's redaction a marker (docs/architecture.md §262). `field` is a
+/// declared field path: a name, or `outer.inner`.
+pub fn payload_field_value_mut<'a>(
     payload: &'a mut serde_json::Value,
     field: &str,
 ) -> Option<&'a mut serde_json::Value> {

@@ -23,6 +23,18 @@
 //! goes through GraphQL, where the real entitlement check
 //! (`can_read_sensitive`/subject-match) lives and stays the only path to
 //! it.
+//!
+//! **`skilj-inspector mcp`** serves the same database to an agent instead
+//! of a person: a read-only MCP server on standard input and output, with
+//! `skilj-mcp`'s database-only tools - bounded contexts and their types,
+//! recent events by type and tags, and the events a command type's default
+//! query reads for a payload (docs/architecture.md
+//! [§262](../../docs/architecture.md#mcp-server)).
+//! It connects read-only (`default_transaction_read_only`) and shows
+//! sensitive and private fields as redaction markers, never as stored. It
+//! is for local and development databases, never production. The tools
+//! that need the application's own types are its own `mcp` binary's
+//! (`skilj::mcp::run`).
 
 #![allow(
     clippy::exhaustive_enums,

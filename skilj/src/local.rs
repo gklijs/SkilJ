@@ -974,6 +974,42 @@ fn running_postmaster(data_dir: &Path) -> bool {
     }
 }
 
+/// The URL of the server local mode already runs on `config.data_dir`, for
+/// the MCP server's `--local` (docs/architecture.md §262): the port from
+/// its `postmaster.pid` (line 4), once that says `ready` (line 8), the
+/// password from [`password_file`], which must exist. `None` when no
+/// server runs there, or one is still starting or stopping. Starts, stops
+/// and creates nothing. The URL holds the superuser password: pass it on,
+/// never print it.
+pub fn running_database_url(config: &LocalConfig) -> Result<Option<String>, Error> {
+    config.validate()?;
+    if !running_postmaster(&config.data_dir) {
+        return Ok(None);
+    }
+    let Ok(contents) = std::fs::read_to_string(config.data_dir.join("postmaster.pid")) else {
+        return Ok(None);
+    };
+    let lines: Vec<&str> = contents.lines().map(str::trim).collect();
+    let port = lines.get(3).and_then(|line| line.parse::<u16>().ok());
+    let (Some(port), Some(&"ready")) = (port, lines.get(7)) else {
+        return Ok(None);
+    };
+    let password = read_password(&password_file(&config.data_dir))?;
+    let password: String = password
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect();
+    Ok(Some(format!(
+        "postgres://{LOCAL_USER}:{password}@127.0.0.1:{port}/{}",
+        config.database
+    )))
+}
+
 /// The password in `path`, which must exist: nothing is created.
 fn read_password(path: &Path) -> Result<String, Error> {
     let password = std::fs::read_to_string(path).map_err(|source| Error::Io {

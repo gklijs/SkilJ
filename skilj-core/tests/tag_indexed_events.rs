@@ -634,3 +634,96 @@ fn a_bounded_context_with_the_scanning_tag_trigger_gets_the_probing_one() {
         );
     });
 }
+
+/// `db::list_recent_events_matching` (docs/architecture.md §262, the MCP
+/// servers' `read_events`): newest first, narrowed by event types, by
+/// every given tag, and by both, cut to the limit; an unknown bounded
+/// context answers no events.
+#[test]
+fn recent_events_are_narrowed_by_type_and_every_tag_newest_first() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let other = EventType {
+            name: "SomethingElse".to_string(),
+            ..et.clone()
+        };
+        db::upsert_event_type(&pool, &other).await.unwrap();
+
+        let a_x = insert_tagged_event(
+            &pool,
+            &bc,
+            &et,
+            vec![tag("order", "A"), tag("customer", "X")],
+        )
+        .await;
+        let a = insert_tagged_event(&pool, &bc, &et, vec![tag("order", "A")]).await;
+        let other_a_x = insert_tagged_event(
+            &pool,
+            &bc,
+            &other,
+            vec![tag("order", "A"), tag("customer", "X")],
+        )
+        .await;
+        let b = insert_tagged_event(&pool, &bc, &et, vec![tag("order", "B")]).await;
+
+        let sequences = |events: Vec<Event>| events.iter().map(|e| e.sequence).collect::<Vec<_>>();
+        let read = |types: Vec<&'static str>, tags: Vec<Tag>, limit: i64| {
+            let pool = pool.clone();
+            let bc = bc.name.clone();
+            let types: Vec<String> = types.into_iter().map(String::from).collect();
+            async move {
+                db::list_recent_events_matching(&pool, &bc, &types, &tags, limit)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // Everything, newest first, and cut to the limit.
+        assert_eq!(
+            sequences(read(vec![], vec![], 10).await),
+            [b, other_a_x, a, a_x]
+        );
+        assert_eq!(sequences(read(vec![], vec![], 2).await), [b, other_a_x]);
+        // Types only.
+        assert_eq!(
+            sequences(read(vec!["SomethingElse"], vec![], 10).await),
+            [other_a_x]
+        );
+        // Tags only: every tag, not any.
+        assert_eq!(
+            sequences(read(vec![], vec![tag("order", "A")], 10).await),
+            [other_a_x, a, a_x]
+        );
+        assert_eq!(
+            sequences(read(vec![], vec![tag("order", "A"), tag("customer", "X")], 10).await),
+            [other_a_x, a_x]
+        );
+        assert_eq!(
+            sequences(read(vec![], vec![tag("order", "A")], 1).await),
+            [other_a_x]
+        );
+        // Both.
+        assert_eq!(
+            sequences(
+                read(
+                    vec!["SomethingHappened"],
+                    vec![tag("order", "A"), tag("customer", "X")],
+                    10
+                )
+                .await
+            ),
+            [a_x]
+        );
+        // A tag no event carries.
+        assert!(read(vec![], vec![tag("order", "Z")], 10).await.is_empty());
+
+        let unknown = db::list_recent_events_matching(&pool, "no_such_context_xyz", &[], &[], 10)
+            .await
+            .unwrap();
+        assert!(unknown.is_empty());
+    });
+}

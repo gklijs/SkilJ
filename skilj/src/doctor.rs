@@ -484,132 +484,11 @@ fn sorted<V>(map: &HashMap<(String, String), V>) -> Vec<(&String, &String, &V)> 
     entries
 }
 
-/// What of `database_url` is kept out of messages (CODEX-5): the password,
-/// wherever the database client reads one - the user information, and
-/// every query parameter whose name, decoded as the client decodes it, is
-/// `password` - as written, as the URL parser spells it and decoded,
-/// longest first; and each such parameter as written, `name=value`, with
-/// its replacement, so its value is redacted whatever its length.
-struct UrlSecrets {
-    passwords: Vec<String>,
-    parameters: Vec<(String, String)>,
-}
-
-/// The [`UrlSecrets`] of `database_url`. Read twice: as SQLx reads it
-/// (`url::Url` and its `query_pairs`, which decode names and values alike),
-/// and from the text as written, so the original spelling of each is known
-/// too - also when the URL doesn't parse.
-fn url_secrets(database_url: &str) -> UrlSecrets {
-    let mut written = Vec::new();
-    let mut parameters = Vec::new();
-    let mut query_password = |query: &str, written: &mut Vec<String>| {
-        for pair in query.split('&') {
-            let Some((name, value)) = pair.split_once('=') else {
-                continue;
-            };
-            // As the URL parser and `form_urlencoded` read the name: tabs
-            // and newlines dropped, `+` a space, `%XX` decoded.
-            let read: String = name
-                .chars()
-                .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-                .collect();
-            if percent_decoded(&read.replace('+', " ")) != "password" || value.is_empty() {
-                continue;
-            }
-            written.push(value.to_string());
-            written.push(value.replace('+', " "));
-            parameters.push((pair.to_string(), format!("{name}=***")));
-        }
-    };
-    if let Ok(url) = url::Url::parse(database_url) {
-        if let Some(password) = url.password() {
-            written.push(password.to_string());
-        }
-        for (name, value) in url.query_pairs() {
-            if name == "password" {
-                written.push(value.into_owned());
-            }
-        }
-        if let Some(query) = url.query() {
-            query_password(query, &mut written);
-        }
-    }
-    if let Some((_, rest)) = database_url.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        if let Some((userinfo, _)) = authority.rsplit_once('@') {
-            if let Some((_, password)) = userinfo.split_once(':') {
-                written.push(password.to_string());
-            }
-        }
-        if let Some((_, query)) = rest.split_once('?') {
-            let query = query.split('#').next().unwrap_or_default();
-            query_password(query, &mut written);
-        }
-    }
-    let mut passwords: Vec<String> = written
-        .iter()
-        .map(|p| percent_decoded(p))
-        .chain(written.iter().cloned())
-        .filter(|p| !p.is_empty())
-        .collect();
-    passwords.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
-    passwords.dedup();
-    parameters.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.cmp(b)));
-    parameters.dedup();
-    UrlSecrets {
-        passwords,
-        parameters,
-    }
-}
-
-/// `text` with every `%XX` decoded; anything else is kept as is.
-fn percent_decoded(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = (bytes[i] == b'%')
-            .then(|| bytes.get(i + 1..i + 3))
-            .flatten()
-            .and_then(|hex| std::str::from_utf8(hex).ok())
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match hex {
-            Some(byte) => {
-                decoded.push(byte);
-                i += 3;
-            }
-            None => {
-                decoded.push(bytes[i]);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
-}
-
-/// `message` without `password`: wherever it stands in a URL, and
-/// anywhere once it is long enough not to be part of an ordinary word.
-fn redact(message: &str, password: &str) -> String {
-    let message = message
-        .replace(&format!(":{password}@"), ":***@")
-        .replace(&format!("password={password}"), "password=***");
-    if password.len() >= 8 {
-        message.replace(password, "***")
-    } else {
-        message
-    }
-}
-
-/// `findings` without the password of `database_url` in any message.
+/// `findings` without the password of `database_url` in any message
+/// (CODEX-5, [`skilj_core::db::redact_database_password`]).
 fn redact_findings(findings: &mut [Finding], database_url: &str) {
-    let secrets = url_secrets(database_url);
     for finding in findings.iter_mut() {
-        for (written, replacement) in &secrets.parameters {
-            finding.message = finding.message.replace(written, replacement);
-        }
-        for password in &secrets.passwords {
-            finding.message = redact(&finding.message, password);
-        }
+        finding.message = skilj_core::db::redact_database_password(&finding.message, database_url);
     }
 }
 
@@ -1676,18 +1555,12 @@ impl DatabaseChecks<'_> {
             }
             return;
         }
-        let blind_index = match &builder.blind_index_key {
-            Some(key) => skilj_core::blind::BlindIndex::new(
-                key.clone(),
-                builder
-                    .blind_tags
-                    .iter()
-                    .map(|((bc, tag_key), b)| (bc.clone(), tag_key.clone(), b.normalize)),
-            )
-            .with_previous_keys(builder.previous_blind_index_keys.iter().cloned())
-            .with_templates(template_cache.clone()),
-            None => skilj_core::blind::BlindIndex::default(),
-        };
+        let blind_index = crate::dispatcher::blind_index(
+            builder.blind_index_key.as_ref(),
+            &builder.blind_tags,
+            &builder.previous_blind_index_keys,
+            &template_cache,
+        );
         let checked = match crate::stored_blind_tag_problems(
             self.pool,
             &builder.blind_tags,
@@ -2438,19 +2311,11 @@ mod tests {
     }
 
     /// CODEX-5: a password parameter is found by its name as SQLx decodes
-    /// it, and redacted in every spelling, as written whatever its length.
+    /// it, and redacted in every spelling, as written whatever its length
+    /// (the rules themselves are tested with
+    /// `skilj_core::db::redact_database_password`).
     #[test]
     fn a_password_parameter_is_found_by_its_decoded_name() {
-        let secrets = url_secrets("postgres://u@h/d?sslmode=disable&p%61ss%77ord=a%2Bb+c&x=1");
-        assert!(secrets.passwords.contains(&"a%2Bb+c".to_string()));
-        assert!(secrets.passwords.contains(&"a+b c".to_string()));
-        assert_eq!(
-            secrets.parameters,
-            [(
-                "p%61ss%77ord=a%2Bb+c".to_string(),
-                "p%61ss%77ord=***".to_string()
-            )]
-        );
         let mut findings = [Finding::error(
             "configuration_failed",
             "cannot reach postgres://u@h/d?sslmode=disable&p%61ss%77ord=a%2Bb+c&x=1 (a+b c)",
@@ -2463,9 +2328,5 @@ mod tests {
         );
         // Short: redacted where it stands in the URL only.
         assert!(findings[0].message.contains("p%61ss%77ord=***"));
-        // A name that only looks like it is no password.
-        assert!(url_secrets("postgres://u@h/d?pass+word=x")
-            .parameters
-            .is_empty());
     }
 }

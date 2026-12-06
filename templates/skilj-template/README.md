@@ -86,6 +86,68 @@ start fails and says so, with the command that stops it
 (`<postgres bin>/pg_ctl stop -D <data directory>`): local mode never
 stops a server it didn't start. Run that command, then start again.
 
+## Debugging with an agent
+
+`src/bin/mcp.rs` is a read-only [MCP](https://modelcontextprotocol.io)
+server an agent asks why a command was rejected, instead of guessing from
+the error or writing SQL. It uses this application's own `register()` and
+`configure()`, reads only, and never decrypts: sensitive fields come back
+as `[redacted: sensitive]` and private ones as `[redacted: private]`. It
+is for local and development databases, never production. Its tools:
+
+- `list_bounded_contexts`, `describe_bounded_context`: what is stored,
+  each type with its schema, tag mappings and sensitive fields.
+- `read_events`: a bounded context's newest events, by type and tags.
+- `command_history`: the events a command with a given payload is decided
+  on, read with the command type's own `consistency_query()`.
+- `replay_command`: `decide()` replayed on that history, accepted (with
+  the events it would append) or rejected (reason and kind). Not replayed
+  when a sensitive field is involved.
+- `reconciliation_state`: what startup would do now - a registration
+  skipped for lack of access, a schema it refuses - each with its code,
+  hint and guide.
+
+With `--local` it connects to the server `cargo run` started, and starts
+and stops nothing, so start the server first. Add it to Claude Code:
+
+```sh
+claude mcp add skilj -- cargo run --quiet --bin mcp -- --local
+```
+
+or, to share it with everyone working on the project, a `.mcp.json` at its
+root:
+
+```json
+{
+  "mcpServers": {
+    "skilj": {
+      "command": "cargo",
+      "args": ["run", "--quiet", "--bin", "mcp", "--", "--local"]
+    }
+  }
+}
+```
+
+To Codex, in `~/.codex/config.toml`, or in a trusted project's
+`.codex/config.toml`:
+
+```toml
+[mcp_servers.skilj]
+command = "cargo"
+args = ["run", "--quiet", "--bin", "mcp", "--", "--local"]
+startup_timeout_sec = 60
+```
+
+`cargo run` compiles the server before it answers, so after a change the
+first start can take longer than a client waits (Codex waits 10 seconds
+unless `startup_timeout_sec` says otherwise; Claude Code as long as
+`MCP_TIMEOUT` says, in milliseconds). Run `cargo build --bin mcp` once
+first, and again after a change, if the client reports a start-up timeout.
+The configuration keeps `cargo run` so the server never runs stale code.
+Against your own Postgres, leave out `--local` and give the server
+`DATABASE_URL` (`claude mcp add --env DATABASE_URL=... skilj -- cargo run
+--quiet --bin mcp`, or an `env` table).
+
 ## Docker
 
 ```sh
