@@ -65,6 +65,18 @@ use jsonwebtoken::{EncodingKey, Header};
 use serde_json::json;
 use skilj::{IdpConfig, SigningAlgorithm, Skilj};
 
+// jemalloc rather than the system allocator. Tokio's work-stealing
+// scheduler moves tasks between worker threads, so a request's payload,
+// events and responses are often freed on another thread than the one
+// that allocated them. glibc's malloc (and musl's) handles that poorly:
+// the freeing and allocating threads contend for the owning arena's lock,
+// and a CPU profile shows only part of the wait. jemalloc serves small
+// allocations from per-size slabs with thread caches and holds up far
+// better (docs/performance.md, "The global allocator").
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 // --- local JWKS/IdP shortcut - see this file's own doc comment above ---
 //
 // The exact same fixed test RSA keypair `skilj/tests/graphql_admin_console.rs`

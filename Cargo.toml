@@ -130,6 +130,10 @@ allow_attributes_without_reason = "warn"
 # `workspace = true` and add only what they specifically need beyond this.
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
+# The global allocator of the binaries that serve requests (skilj-demo's
+# server, the template's server); see docs/performance.md, "The global
+# allocator". The libraries never set one.
+tikv-jemallocator = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = { version = "1", features = ["jiff02"] }

@@ -1,6 +1,6 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -28,10 +28,6 @@
+@@ -38,10 +38,6 @@
  [dev-dependencies]
  skilj-test-fixture = "0.5.0"
  

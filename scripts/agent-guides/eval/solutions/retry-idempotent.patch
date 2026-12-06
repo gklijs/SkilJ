@@ -1,14 +1,14 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -24,6 +24,8 @@
+@@ -26,6 +26,8 @@
  serde_json = "1"
  schemars = { version = "1", features = ["jiff02"] }
  jiff = { version = "0.2.46", features = ["serde"] }
 +# The payment provider's client (src/client.rs).
 +reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json"] }
  
- [dev-dependencies]
- skilj-test-fixture = "0.5.0"
+ # jemalloc as the server's global allocator, set in src/bin/server.rs:
+ # glibc's and musl's malloc slow down badly when a value is freed on
 diff -ruN a/src/bin/deposit.rs b/src/bin/deposit.rs
 --- a/src/bin/deposit.rs
 +++ b/src/bin/deposit.rs
@@ -143,9 +143,9 @@ diff -ruN a/src/client.rs b/src/client.rs
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -14,6 +14,7 @@
- //! from `register()` and `configure()`, so `cargo run --bin doctor`
- //! checks exactly what the server starts with.
+@@ -15,6 +15,7 @@
+ //! doctor` checks exactly what the server starts with, and the MCP server
+ //! reads with the same types.
  
 +pub mod client;
  pub mod wallet;

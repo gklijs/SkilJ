@@ -1,6 +1,6 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -24,6 +24,9 @@
+@@ -26,6 +26,9 @@
  serde_json = "1"
  schemars = { version = "1", features = ["jiff02"] }
  jiff = { version = "0.2.46", features = ["serde"] }
@@ -8,8 +8,8 @@
 +skilj-temporal = "0.5.0"
 +temporalio-client = "1.0.0"
  
- [dev-dependencies]
- skilj-test-fixture = "0.5.0"
+ # jemalloc as the server's global allocator, set in src/bin/server.rs:
+ # glibc's and musl's malloc slow down badly when a value is freed on
 diff -ruN a/src/bin/server.rs b/src/bin/server.rs
 --- a/src/bin/server.rs
 +++ b/src/bin/server.rs
@@ -20,9 +20,9 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
 -const COMMAND_TYPES: &[&str] = &["Deposit", "Withdraw"];
 +const COMMAND_TYPES: &[&str] = &["Deposit", "Withdraw", "OpenWallet"];
  
- // A `main` returning `Result` prints its error with `Debug`; this prints
- // the message instead, which for local mode says what to install or set.
-@@ -111,6 +111,23 @@
+ // jemalloc rather than the system allocator. Tokio's work-stealing
+ // scheduler moves tasks between worker threads, so a request's payload,
+@@ -124,6 +124,23 @@
          println!("  {bounded_context}/{command_type_name}: {token}");
          tokens.push(token);
      }
@@ -46,7 +46,7 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
      admin.close().await;
  
      let rest = skilj.rest_router();
-@@ -130,12 +147,37 @@
+@@ -143,12 +160,37 @@
          );
      }
  
@@ -84,7 +84,7 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
      let report = skilj.shutdown(std::time::Duration::from_secs(10)).await;
      if !report.aborted.is_empty() {
          println!("shutdown: aborted after the timeout: {:?}", report.aborted);
-@@ -147,6 +189,17 @@
+@@ -160,6 +202,17 @@
      Ok(())
  }
  
@@ -105,9 +105,9 @@ diff -ruN a/src/bin/server.rs b/src/bin/server.rs
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -14,6 +14,7 @@
- //! from `register()` and `configure()`, so `cargo run --bin doctor`
- //! checks exactly what the server starts with.
+@@ -15,6 +15,7 @@
+ //! doctor` checks exactly what the server starts with, and the MCP server
+ //! reads with the same types.
  
 +pub mod onboarding;
  pub mod wallet;

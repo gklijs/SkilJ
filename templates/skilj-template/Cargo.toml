@@ -27,6 +27,14 @@ serde_json = "1"
 schemars = { version = "1", features = ["jiff02"] }
 jiff = { version = "0.2.46", features = ["serde"] }
 
+# jemalloc as the server's global allocator, set in src/bin/server.rs:
+# glibc's and musl's malloc slow down badly when a value is freed on
+# another thread than the one that allocated it, which Tokio's work
+# stealing does all the time. jemalloc doesn't build for MSVC, which keeps
+# the system allocator.
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator = "0.8"
+
 [dev-dependencies]
 skilj-test-fixture = "0.5.0"
 {%- if domain == "toml" %}
