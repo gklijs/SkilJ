@@ -401,7 +401,9 @@ async fn contain_panic(
 /// directly by hand-written code; `SkiljBuilder::auto_register()` is the
 /// intended entry point.
 pub use inventory;
+mod agent;
 mod config_refusals;
+mod routers;
 use config_refusals::*;
 mod dispatcher;
 use dispatcher::Dispatcher;
@@ -690,6 +692,13 @@ pub struct Skilj {
     blind_index: skilj_core::blind::BlindIndex,
     /// The background loops `.build()` started, for [`Skilj::shutdown`].
     background: Background,
+    /// The command types marked `agent_callable`, with their tool
+    /// definitions, for [`Skilj::agent_router`] (docs/architecture.md §263).
+    #[cfg(feature = "mcp")]
+    agent_tools: Arc<Vec<agent::AgentTool>>,
+    /// See [`SkiljBuilder::agent_endpoint_url`].
+    #[cfg(feature = "mcp")]
+    agent_endpoint_url: Option<String>,
 }
 
 /// `ProjectionDispatcher`'s own implementer - same shape and reasoning
@@ -1107,6 +1116,8 @@ impl Skilj {
             concurrent_index_interval: Some(CONCURRENT_INDEX_INTERVAL),
             registered_types: HashMap::new(),
             displaced: Vec::new(),
+            #[cfg(feature = "mcp")]
+            agent_endpoint_url: None,
         }
     }
 
@@ -1179,115 +1190,6 @@ impl Skilj {
     /// (docs/architecture.md §109) - and while a claim is in progress.
     pub fn bootstrap_secret(&self) -> Option<String> {
         self.bootstrap.current()
-    }
-
-    /// `skilj-rest`'s routes, mounted onto a fresh `axum::Router` - see
-    /// [docs/architecture.md §7](../../docs/architecture.md#rest-wire-contract). A caller wanting the REST and GraphQL
-    /// surfaces combined merges this with `graphql_router()` however
-    /// `axum::Router::merge`/`nest` suits their own application.
-    pub fn rest_router(&self) -> axum::Router {
-        skilj_rest::router(
-            self.pool.clone(),
-            self.command_dispatcher(),
-            self.projection_dispatcher(),
-            self.snapshot_dispatcher(),
-            self.key_service.clone(),
-            self.event_broadcaster.clone(),
-            self.event_cache.clone(),
-            // issue #25 (docs/architecture.md §53) -
-            // `jiff::SignedDuration::from_std` only fails for a duration too
-            // large to fit, never a real concern for a checkout lease
-            // measured in minutes; the same fallback
-            // `skilj-kafka`/`skilj-amqp`/`skilj-nats`'s own retry-backoff
-            // conversions already use.
-            jiff::SignedDuration::try_from(self.read_cursor_checkout_lease)
-                .unwrap_or(jiff::SignedDuration::ZERO),
-            self.max_events_per_read,
-            self.command_batcher.clone(),
-        )
-        .merge(skilj_rest::blobs::router(skilj_rest::blobs::BlobRoutes {
-            pool: self.pool.clone(),
-            store: self.blob_store.clone(),
-            max_blob_bytes: self.max_blob_bytes,
-            key_service: self.key_service.clone(),
-            identity: self
-                .identity_provider
-                .as_ref()
-                .map(|idp| (idp.config.clone(), idp.cache.clone())),
-        }))
-    }
-
-    /// `skilj-graphql`'s single unified schema, mounted onto a fresh
-    /// `axum::Router` - see [docs/architecture.md §5](../../docs/architecture.md#graphql-wire-contract). A caller wanting the
-    /// REST and GraphQL surfaces combined merges this with
-    /// `rest_router()` however `axum::Router::merge`/`nest` suits their
-    /// own application - see `rest_router()`'s own doc comment.
-    ///
-    /// Covers all 16 of the spec's GraphQL-facing surfaces: the
-    /// superadmin admin console, the `AdminAccess`-gated
-    /// type-registration/token surfaces, and all five dynamic
-    /// per-bounded-context business surfaces (`EventQuery`/`CommandQuery`/
-    /// `CommandSubmission`/`ProjectionQuery`/`EventSubscription`) - the
-    /// last of which mounts a GraphQL-over-websocket handler on the same
-    /// `/graphql` path (see `skilj_graphql::router`'s own doc comment).
-    ///
-    /// `async`, returning `Result` for symmetry with `skilj_graphql::router`'s
-    /// own signature - building this `GraphqlState`/mounting the router
-    /// is itself infallible today (the schema behind it was already
-    /// built in `.build()`, not here - see `schema_registry`'s own doc
-    /// comment), but nothing about `graphql_router`'s own contract
-    /// promises that stays true forever.
-    pub async fn graphql_router(&self) -> skilj_core::error::Result<axum::Router> {
-        skilj_graphql::router(Arc::clone(&self.schema_registry), self.graphql_state()).await
-    }
-    /// The description a router composes when `/graphql` is a federation
-    /// subgraph ([`SkiljBuilder::graphql_federation`], docs/architecture.md
-    /// §194): federation SDL for the published bounded contexts, the same
-    /// text `_service { sdl }` answers with. For a deploy pipeline to hand
-    /// `rover subgraph publish --schema` or `hive schema:publish`. `None`
-    /// when `/graphql` isn't a subgraph.
-    pub async fn federation_sdl(&self) -> skilj_core::error::Result<Option<String>> {
-        Ok(self
-            .schema_registry
-            .published_sdl(&self.graphql_state())
-            .await?
-            .map(|sdl| sdl.to_string()))
-    }
-
-    /// `GraphqlState`'s one real constructor - `graphql_router()`'s own
-    /// call site, plus `.build()`'s (to build the initial
-    /// `SchemaRegistry` before `Skilj` even exists to call
-    /// `graphql_router()` on) and `cross_instance`'s dispatch loop's (to
-    /// rebuild it later). Factored out rather than duplicated three
-    /// times, unlike `command_dispatcher()`/`projection_dispatcher()`
-    /// above, which only ever had the one caller each.
-    fn graphql_state(&self) -> skilj_graphql::GraphqlState {
-        skilj_graphql::GraphqlState {
-            pool: self.pool.clone(),
-            parked_delivery_retry_permits: self.parked_delivery_retry_permits.clone(),
-            bootstrap: self.bootstrap.clone(),
-            identity: self
-                .identity_provider
-                .as_ref()
-                .map(|ip| skilj_graphql::auth::Identity {
-                    config: ip.config.clone(),
-                    cache: Arc::clone(&ip.cache),
-                }),
-            dispatcher: self.command_dispatcher(),
-            projection_dispatcher: self.projection_dispatcher(),
-            snapshot_dispatcher: self.snapshot_dispatcher(),
-            projection_query_wait_timeout: self.projection_query_wait_timeout,
-            max_events_per_read: self.max_events_per_read,
-            limits: self.graphql_limits,
-            key_service: self.key_service.clone(),
-            event_broadcaster: self.event_broadcaster.clone(),
-            revocation_broadcaster: self.revocation_broadcaster.clone(),
-            event_cache: self.event_cache.clone(),
-            template_cache: self.template_cache.clone(),
-            command_batcher: self.command_batcher.clone(),
-            naming: self.graphql_naming.clone(),
-            federation: self.graphql_federation.clone(),
-        }
     }
 }
 
@@ -2270,6 +2172,12 @@ struct RegisteredCommandType {
     /// `skilj-graphql`'s eventual mutation resolver to check (§1.3.1,
     /// [§8](../../docs/architecture.md#open-for-a-future-pass) item 5).
     required_role: Option<&'static str>,
+    /// `CommandType::agent_callable()`, `description()` and
+    /// `rejection_kinds()` (docs/architecture.md §263): code only, never
+    /// persisted, read by the agent tool definitions.
+    agent_callable: bool,
+    description: Option<&'static str>,
+    rejection_kinds: &'static [&'static str],
     /// `CommandType::snapshot()`'s value, carried straight through
     /// unchanged - read back by `Dispatcher::snapshot_name`, the same
     /// "outer/inner `Option`" convention `required_role` already uses.
@@ -2595,6 +2503,9 @@ fn registered_command_type<T: CommandType + 'static>() -> RegisteredCommandType 
             .allowing_self_approval(T::approval_allows_self_approval())
         }),
         required_role: T::required_role(),
+        agent_callable: T::agent_callable(),
+        description: T::description(),
+        rejection_kinds: T::rejection_kinds(),
         snapshot_name: T::snapshot(),
         consistency_query: T::consistency_query(),
         decide: Box::new(|payload_json, raw_events, snapshots, context| {
@@ -3020,6 +2931,9 @@ pub struct SkiljBuilder {
     /// Registrations another Rust type replaced under the same name - the
     /// last one wins, as always, and [`SkiljBuilder::doctor`] reports both.
     displaced: Vec<Displaced>,
+    /// See [`SkiljBuilder::agent_endpoint_url`].
+    #[cfg(feature = "mcp")]
+    agent_endpoint_url: Option<String>,
 }
 
 /// A registration a different Rust type replaced (docs/architecture.md
@@ -4331,6 +4245,10 @@ impl SkiljBuilder {
         // `GraphqlState`/`SchemaRegistry` further down, before `Skilj`
         // itself exists to hand out `command_dispatcher()`.
         let projections = Arc::new(self.projections);
+        // docs/architecture.md §263: validate() refused any marked command
+        // type that can't be a tool.
+        #[cfg(feature = "mcp")]
+        let agent_tools = Arc::new(agent::agent_tools(&self.command_types).0);
         let command_types = Arc::new(self.command_types);
         let snapshots = Arc::new(self.snapshots);
 
@@ -4643,6 +4561,10 @@ impl SkiljBuilder {
             blind_index,
             payload_limits,
             background: background.clone(),
+            #[cfg(feature = "mcp")]
+            agent_tools,
+            #[cfg(feature = "mcp")]
+            agent_endpoint_url: self.agent_endpoint_url,
         };
 
         // The single shared background task backing §8 item 6's async

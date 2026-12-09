@@ -47,6 +47,15 @@ impl ::skilj::CommandType for DepositMoney {
     fn rest_trigger_allowed() -> bool {
         true
     }
+    fn agent_callable() -> bool {
+        true
+    }
+    fn description() -> Option<&'static str> {
+        Some("Deposits an amount into an account. The amount must be positive.")
+    }
+    fn rejection_kinds() -> &'static [&'static str] {
+        &["invalid_amount"]
+    }
     fn decide(
         payload: &Self::Payload,
         matching_events: &[Self::Event],
@@ -70,6 +79,17 @@ impl ::skilj::CommandType for WithdrawMoney {
     }
     fn rest_trigger_allowed() -> bool {
         true
+    }
+    fn agent_callable() -> bool {
+        true
+    }
+    fn description() -> Option<&'static str> {
+        Some(
+            "Withdraws an amount from an account, when its balance covers it. The amount must be positive.",
+        )
+    }
+    fn rejection_kinds() -> &'static [&'static str] {
+        &["invalid_amount", "insufficient_funds"]
     }
     fn decide(
         payload: &Self::Payload,

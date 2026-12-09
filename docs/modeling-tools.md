@@ -55,7 +55,8 @@ Whatever the source, the import:
   `POST /v1/commands/trigger`;
 - lists each command's rejection kinds in a comment above it, from errors
   written as `<kind>: <reason>`; an error without a kind is the generic kind
-  `rejected`;
+  `rejected`. When you mark the command `agent_callable`, copy them into its
+  `rejection_kinds` ([skilj behind an AI agent](ai-agents.md));
 - notes a type with no id field, which has no tags.
 
 The notes go to stderr, one line each (`--diagnostic-format json` makes them

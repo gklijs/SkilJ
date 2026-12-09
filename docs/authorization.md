@@ -41,6 +41,7 @@ flowchart LR
 9. [How access gets there](#9-how-access-gets-there-bootstrap-grants-and-tokens)
 10. [Capabilities: who can hand out what](#10-capabilities-who-can-hand-out-what)
 11. [The access trail](#11-the-access-trail)
+12. [The agent endpoint](#12-the-agent-endpoint)
 
 ## 1. The two tracks
 
@@ -75,6 +76,9 @@ flowchart LR
     classDef step fill:#2d3748,stroke:#718096,color:#fff
     classDef store fill:#4a2d6b,stroke:#b79ae0,color:#fff
 ```
+
+The agent endpoint (`POST /v1/mcp`, [section 12](#12-the-agent-endpoint)) takes either
+credential, and authorizes a command exactly as the track the credential belongs to does.
 
 ## 2. Authenticating a GraphQL request
 
@@ -525,3 +529,38 @@ flowchart LR
   holds as they are, with no event (the Role can no longer authenticate).
 - Not recorded: denied attempts, reads of gated projections, the other admin operations
   (tokens, type registration, and adding or archiving a bounded context).
+
+## 12. The agent endpoint
+
+`Skilj::agent_router()` serves the command types marked `agent_callable` as MCP tools at
+`POST /v1/mcp` (§263, [skilj behind an AI agent](ai-agents.md)). Every request carries a bearer
+credential of either track, told apart by shape as the blob routes do: three dot-separated parts
+are a JWT, two (`<id>.<secret>`) a `CommandToken`.
+
+- **A JWT** is verified as GraphQL verifies one ([section 2](#2-authenticating-a-graphql-request))
+  and resolves to a `Role`. `tools/list` lists the marked commands of the bounded contexts where
+  the Role holds an active write- or admin-level grant, minus those whose `#[requires_role]` names
+  another role, named `<bounded_context>-<Command>` (a tenant's name for a tenant). A call is
+  authorized exactly as `submitCommand` ([section 5](#5-submitting-a-command-end-to-end)): the
+  same shared function, with the grant's level and owner scope, `#[requires_role]` and the
+  approval gate ([section 6](#6-commands-that-need-approval)).
+- **A `CommandToken`** is looked up and its secret and status checked as REST checks them
+  ([section 8](#8-authenticating-a-rest-request)). It lists and calls only its own command type,
+  and only if that type is marked and allows REST triggering, authorized exactly as
+  `POST /v1/commands/trigger`, its owner scope included.
+
+A missing or rejected credential is `401` before anything is listed; a database failure while
+authenticating is `500`, not `401`. A tool the credential can't use is neither listed nor
+callable: its call answers `-32602` "unknown tool" and `decide()` doesn't run. What depends on the
+payload (owner scope, schema, an archived bounded context) is refused at call with its code. A
+request with an `Origin` header is refused with `403`.
+
+**With `agent_endpoint_url` set** (OAuth discovery), the endpoint serves its protected-resource
+metadata (RFC 9728) and names it in every `401`, and it accepts a JWT only if its `aud` includes
+exactly that URL, compared as a string: GraphQL's configured audiences aren't accepted there, and
+a token for the endpoint isn't accepted by GraphQL unless the URL is added to the identity
+provider's audiences. The identity provider must be able to issue a token with that URL as
+audience, or discovery can't be used: leave the URL unset and give clients a static bearer header.
+Its issuer is named as the authorization server, so its tokens' `iss` must equal the issuer its
+discovery document names. Without the URL, the endpoint accepts the configured audiences, as
+GraphQL does.

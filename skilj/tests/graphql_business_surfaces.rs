@@ -4580,6 +4580,56 @@ fn submit_commands_answers_each_command_in_order() {
     });
 }
 
+/// A caller without a grant on the bounded context is refused whole,
+/// before any command is looked at (docs/architecture.md §227), and
+/// nothing is processed - the grant lookup stays a whole-call one now
+/// that the agent tools share it (§263).
+#[test]
+fn submit_commands_without_a_grant_is_refused_whole() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, _jwt, _admin_role) = setup().await;
+        let router = skilj.graphql_router().await.unwrap();
+
+        let subject = unique_name("ungranted");
+        let role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: subject.clone(),
+            name: "Ungranted".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &role).await.unwrap();
+
+        let response = graphql_request(
+            &router,
+            Some(&sign_jwt(&subject)),
+            SUBMIT_COMMANDS_MUTATION,
+            json!({ "bc": bc_name, "commands": [
+                { "commandTypeName": "WithdrawMoney", "payload": r#"{"amount":1}"# },
+                { "commandTypeName": "NoSuchCommand", "payload": "{}" },
+            ]}),
+        )
+        .await;
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "grant_not_active",
+            "{response}"
+        );
+        assert_eq!(response["data"], serde_json::Value::Null, "{response}");
+        assert!(
+            skilj_core::db::list_events_for_bounded_context(&pool, &bc_name)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
 /// Over `max_items_per_batch` the call is refused whole and nothing is
 /// processed; an empty batch is answered with no items.
 #[test]

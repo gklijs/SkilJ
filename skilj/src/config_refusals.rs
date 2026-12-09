@@ -64,6 +64,14 @@ impl SkiljBuilder {
             &self.command_types,
             &self.snapshots,
         ));
+        // docs/architecture.md §263: a marked command type that can't be a
+        // tool, and an agent endpoint URL agents can't be sent to.
+        refusals.extend(agent_tool_refusals(&self.command_types));
+        #[cfg(feature = "mcp")]
+        refusals.extend(agent_endpoint_url_refusals(
+            self.agent_endpoint_url.as_deref(),
+            self.identity_provider.is_some(),
+        ));
         // docs/architecture.md §239.
         if blob_fields {
             for ((bc, name), t) in &self.event_types {
@@ -178,6 +186,63 @@ impl ConfigRefusal {
             fields: Vec::new(),
         }
     }
+}
+
+/// A refusal for each command type marked `agent_callable` that can't be
+/// an agent tool (docs/architecture.md §263).
+pub(crate) fn agent_tool_refusals(
+    command_types: &HashMap<(String, String), RegisteredCommandType>,
+) -> Vec<ConfigRefusal> {
+    crate::agent::agent_tools(command_types)
+        .1
+        .into_iter()
+        .map(|refused| {
+            let (bc, name) = (&refused.bounded_context, &refused.name);
+            ConfigRefusal::at(
+                skilj_core::Error::Configuration {
+                    code: "agent_tool_refused",
+                    message: format!(
+                        "command type {name:?} in bounded context {bc:?} is marked \
+                         agent_callable but can't be an agent tool (tool name {:?}): {}",
+                        refused.tool_name, refused.refusal
+                    ),
+                },
+                bc,
+                "command_type",
+                name,
+            )
+        })
+        .collect()
+}
+
+/// What `build()` refuses about `agent_endpoint_url` (docs/architecture.md
+/// §263): a URL agents can't be sent to as the protected resource, or one
+/// set without an identity provider to name as its authorization server.
+#[cfg(feature = "mcp")]
+pub(crate) fn agent_endpoint_url_refusals(
+    url: Option<&str>,
+    has_identity_provider: bool,
+) -> Vec<ConfigRefusal> {
+    let Some(url) = url else {
+        return Vec::new();
+    };
+    let mut refusals = Vec::new();
+    if let Err(reason) = crate::agent::check_endpoint_url(url) {
+        refusals.push(ConfigRefusal::new(skilj_core::Error::Configuration {
+            code: "agent_endpoint_url_invalid",
+            message: format!("agent_endpoint_url {url:?} {reason}"),
+        }));
+    }
+    if !has_identity_provider {
+        refusals.push(ConfigRefusal::new(skilj_core::Error::Configuration {
+            code: "agent_endpoint_needs_identity_provider",
+            message: "agent_endpoint_url is set without an identity_provider: the \
+                      protected-resource metadata names the identity provider's issuer as \
+                      the authorization server"
+                .into(),
+        }));
+    }
+    refusals
 }
 
 /// Says which type a refused blob field declaration belongs to.

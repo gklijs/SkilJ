@@ -365,6 +365,24 @@ fn emit_command_type(
             fn rest_trigger_allowed() -> bool { true }
         }
     });
+    // docs/architecture.md §263: emitted only when set, so the generated
+    // code of a file without them is unchanged.
+    let agent_fn = command.agent_callable.then(|| {
+        quote! {
+            fn agent_callable() -> bool { true }
+        }
+    });
+    let description_fn = command.description.as_ref().map(|description| {
+        quote! {
+            fn description() -> Option<&'static str> { Some(#description) }
+        }
+    });
+    let kinds_fn = (!command.rejection_kinds.is_empty()).then(|| {
+        let kinds = &command.rejection_kinds;
+        quote! {
+            fn rejection_kinds() -> &'static [&'static str] { &[#(#kinds),*] }
+        }
+    });
     let decide_fn_ident = format_ident!("decide_{}", pascal_case_to_snake_case(&command.name));
 
     quote! {
@@ -382,6 +400,9 @@ fn emit_command_type(
             #blob_fn
             #query_fn
             #rest_fn
+            #agent_fn
+            #description_fn
+            #kinds_fn
             fn decide(
                 payload: &Self::Payload,
                 matching_events: &[Self::Event],
@@ -522,6 +543,39 @@ mod tests {
         assert_eq!(
             pascal_case_to_snake_case("MoneyDeposited"),
             "money_deposited"
+        );
+    }
+
+    /// docs/architecture.md §263: the agent tool methods are emitted only
+    /// when their keys are set, so a file without them generates what it
+    /// did before.
+    #[test]
+    fn agent_tool_methods_are_emitted_only_when_set() {
+        let model = |extra: &str| {
+            format!(
+                "bounded_context = \"shop\"\n[[event_type]]\nname = \"Placed\"\n\
+                 [[command_type]]\nname = \"Place\"\nfields = [{{ name = \"id\", type = \"string\" }}]\n{extra}"
+            )
+        };
+        let plain = crate::generate(&model("")).unwrap();
+        for absent in ["agent_callable", "fn description", "rejection_kinds"] {
+            assert!(!plain.contains(absent), "{absent} in {plain}");
+        }
+        let marked = crate::generate(&model(
+            "agent_callable = true\ndescription = \"Places an order.\"\nrejection_kinds = [\"out_of_stock\", \"invalid_amount\"]\n",
+        ))
+        .unwrap();
+        let flat: String = marked.split_whitespace().collect();
+        assert!(flat.contains("fnagent_callable()->bool{true}"), "{marked}");
+        assert!(
+            flat.contains(r#"fndescription()->Option<&'staticstr>{Some("Placesanorder.")}"#),
+            "{marked}"
+        );
+        assert!(
+            flat.contains(
+                r#"fnrejection_kinds()->&'static[&'staticstr]{&["out_of_stock","invalid_amount"]}"#
+            ),
+            "{marked}"
         );
     }
 

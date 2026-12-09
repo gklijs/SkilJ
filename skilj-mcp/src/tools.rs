@@ -422,8 +422,8 @@ impl ListBoundedContexts {
 }
 
 impl Tool for ListBoundedContexts {
-    fn name(&self) -> &'static str {
-        LIST_BOUNDED_CONTEXTS
+    fn name(&self) -> String {
+        LIST_BOUNDED_CONTEXTS.to_string()
     }
 
     fn description(&self) -> String {
@@ -473,8 +473,8 @@ impl DescribeBoundedContext {
 }
 
 impl Tool for DescribeBoundedContext {
-    fn name(&self) -> &'static str {
-        DESCRIBE_BOUNDED_CONTEXT
+    fn name(&self) -> String {
+        DESCRIBE_BOUNDED_CONTEXT.to_string()
     }
 
     fn description(&self) -> String {
@@ -538,8 +538,8 @@ impl ReadEvents {
 }
 
 impl Tool for ReadEvents {
-    fn name(&self) -> &'static str {
-        READ_EVENTS
+    fn name(&self) -> String {
+        READ_EVENTS.to_string()
     }
 
     fn description(&self) -> String {
@@ -661,8 +661,8 @@ pub const DEFAULT_QUERY_NOTE: &str =
      only the application's own mcp server (its src/bin/mcp.rs) shows those.";
 
 impl Tool for DefaultCommandHistory {
-    fn name(&self) -> &'static str {
-        COMMAND_HISTORY
+    fn name(&self) -> String {
+        COMMAND_HISTORY.to_string()
     }
 
     fn description(&self) -> String {

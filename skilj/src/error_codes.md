@@ -70,6 +70,9 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `query_latest_zero` | codegen | `set latest to 1 or more, or leave it out to read every match` | `skilj#decision-tree` |
 | `query_event_type_not_declared` | codegen | `name an event type this file declares, or a built-in one that retractions or doubts registers` | `skilj#decision-tree` |
 | `query_tag_not_declared` | codegen | `name a key of the command type's own tags` | `skilj#decision-tree` |
+| `empty_description` | codegen |  |  |
+| `empty_rejection_kind` | codegen |  |  |
+| `duplicate_rejection_kind` | codegen |  |  |
 
 ## GraphQL and REST error codes
 
@@ -240,6 +243,9 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `invalid_consistency_query` | startup, doctor | `name only registered event types and the command's own tag mappings in consistency_query(); the message says which rule` | `skilj#doctor` |
 | `retraction_conflict` | startup, doctor |  |  |
 | `invalid_federation_options` | startup, doctor |  |  |
+| `agent_tool_refused` | startup, doctor |  |  |
+| `agent_endpoint_url_invalid` | startup, doctor |  |  |
+| `agent_endpoint_needs_identity_provider` | startup, doctor |  |  |
 | `migration_failed` | doctor |  |  |
 | `migration_checksum_mismatch` | doctor |  |  |
 | `bounded_context_schema_missing` | doctor |  |  |
@@ -259,7 +265,7 @@ When reconciliation fails, `build()` logs an error with the failure's own
 code from the tables above (most often `schema_incompatible`, a refused
 registration), and its hint and guide where it has them. A configuration
 `build()` refuses before connecting (`invalid_pool_size` to
-`invalid_federation_options` above, and `blind_tag_not_declared`,
+`agent_endpoint_needs_identity_provider` above, and `blind_tag_not_declared`,
 `blind_tag_mismatch`, `blind_subject_tag_missing` and
 `blind_subject_tag_is_blind`) has its own code; before, these were
 `database_error`.

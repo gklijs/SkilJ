@@ -7,7 +7,7 @@
     "package": "skilj-core",
     "patch_sha256": "a2a9a69a0a0866757f9ced557e1219c508eedf8e4087a10ef5755fc7acd34645",
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
-    "lock_sha256": "9c5a7df57a492775c96fef5685cba6ffda841f710b00b4ab5a282a5356a824c5"
+    "lock_sha256": "c5da1a0c44d8e0118d8cf5a9016e04aa2080670b75e8becedae19aa309085158"
   },
   "analysis_gaps": {
     "generic-impl: bytes::buf::buf_mut::BufMut::advance_mut": 4,
@@ -595,7 +595,7 @@
       "file": "<rust>/library/core/src/macros/mod.rs",
       "message": "call to method `std::fmt::Formatter::<'a>::write_fmt` which can panic",
       "source": "$dst.write_fmt($crate::format_args!($($arg)*))",
-      "count": 12
+      "count": 14
     },
     {
       "file": "<rust>/library/core/src/macros/mod.rs",
@@ -1435,6 +1435,12 @@
       "file": "skilj-core/src/access_trail/mod.rs",
       "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_fields_finish` which can panic",
       "source": "#[derive(Debug, Clone, PartialEq, Eq, Default)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/agent_tools.rs",
+      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_field1_finish` which can panic",
+      "source": "#[derive(Debug, Clone, PartialEq, Eq)]",
       "count": 1
     },
     {
@@ -5863,6 +5869,66 @@
       "file": "skilj-core/src/db/command_records.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
       "source": "distinct_type_names.push(&row.command_type_name);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to associated function `std::boxed::Box::<T>::new` which can panic",
+      "source": "Ok(PreparedCommand::Queued(Box::new(CommandBatchItem { command_type: authorised.command_type, payload: authorised.payload, client_id: authorised.client_id, correlation_id: authorised.correlation_id, causation_id: authorised.causation_id, idempotency_key, })))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to drop of `event_store::CommandType` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
+      "source": "}",
+      "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to drop of `std::vec::Vec<i64>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to function `event_store::authorise_command_submission` which can panic",
+      "source": "let authorised = crate::event_store::authorise_command_submission( mapping, &command_type, payload, correlation_id, causation_id, )?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to function `event_store::authorise_command_trigger` which can panic",
+      "source": "let authorised = crate::event_store::authorise_command_trigger( token, payload, correlation_id, causation_id, )?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to function `event_store::reject_reserved_idempotency_key` which can panic",
+      "source": "crate::event_store::reject_reserved_idempotency_key(idempotency_key.as_deref())?;",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
+      "source": "return Err(RoleCommandRefusal::InsufficientRole(required.to_string()))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to method `std::fmt::Formatter::<'a>::debug_tuple_field1_finish` which can panic",
+      "source": "#[derive(Debug)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/command_submission.rs",
+      "message": "call to method `std::option::Option::<T>::ok_or` which can panic",
+      "source": "let command_type = get_command_type(pool, bounded_context, command_type_name) .await? .ok_or(RoleCommandRefusal::CommandTypeNotFound)?;",
       "count": 1
     },
     {
@@ -29329,7 +29395,7 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
       "source": "}",
-      "count": 3
+      "count": 5
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
@@ -29366,6 +29432,12 @@
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
       "count": 10
+    },
+    {
+      "file": "skilj-core/src/event_store/mod.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "})",
+      "count": 2
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
@@ -29502,6 +29574,12 @@
     {
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to function `event_store::derive_plain_tags` which can panic",
+      "source": "let owner_tags = derive_plain_tags(&command_type.tag_mappings, &payload);",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/event_store/mod.rs",
+      "message": "call to function `event_store::derive_plain_tags` which can panic",
       "source": "tags: derive_plain_tags(&event_type.tag_mappings, &payload),",
       "count": 1
     },
@@ -29611,7 +29689,7 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to method `<event_store::CommandType as std::clone::Clone>::clone` which can panic",
       "source": "command_type: command_type.clone(),",
-      "count": 1
+      "count": 3
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",

@@ -15,8 +15,12 @@
 //!
 //! Each import must generate, pass `skilj_codegen::validate`, and have the
 //! same events and commands, fields, tagged fields, REST triggering and
-//! rejection kinds as `skilj-demo/src/banking.skilj.toml` (which names its tag
-//! `account` and says `reads_nothing`, two things no model records). Each is
+//! rejection kinds as `skilj-demo/src/banking.skilj.toml`. Some things the
+//! demo says no model records: it names its tag `account`, says
+//! `reads_nothing`, and marks its commands `agent_callable` with a
+//! `description` and `rejection_kinds` (docs/architecture.md §263); the
+//! declared kinds, sorted, are the ones the import writes in its
+//! `# Rejected as:` comment. Each is
 //! also compared against its checked-in `fixtures/banking.<source>.imported.skilj.toml`;
 //! after an intended change, re-record them with
 //! `SKILJ_RECORD_IMPORT=1 cargo test -p skilj-codegen --test import` and
@@ -61,7 +65,14 @@ fn comparable(v: &toml::Value, kind: &str) -> Vec<toml::Value> {
     let mut types = v[kind].as_array().unwrap().clone();
     for item in &mut types {
         let table = item.as_table_mut().unwrap();
-        table.remove("reads_nothing");
+        for unrecorded in [
+            "reads_nothing",
+            "agent_callable",
+            "description",
+            "rejection_kinds",
+        ] {
+            table.remove(unrecorded);
+        }
         let mut tagged: Vec<_> = table["tags"]
             .as_table()
             .unwrap()
@@ -72,6 +83,49 @@ fn comparable(v: &toml::Value, kind: &str) -> Vec<toml::Value> {
         table.insert("tags".into(), tagged.into());
     }
     types
+}
+
+/// Each command type's kinds in an import's `# Rejected as: ` comment, the
+/// line above its `[[command_type]]`, sorted; none without the line.
+fn rejected_as(skilj_toml: &str) -> Vec<Vec<String>> {
+    let lines: Vec<&str> = skilj_toml.lines().collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| **line == "[[command_type]]")
+        .map(|(i, _)| {
+            let mut kinds: Vec<String> = i
+                .checked_sub(1)
+                .and_then(|above| lines[above].strip_prefix("# Rejected as: "))
+                .map(|kinds| kinds.split(", ").map(str::to_string).collect())
+                .unwrap_or_default();
+            kinds.sort();
+            kinds
+        })
+        .collect()
+}
+
+/// Each of the demo's command types' declared `rejection_kinds`, sorted.
+fn declared_kinds(demo: &toml::Value) -> Vec<Vec<String>> {
+    demo["command_type"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| {
+            let mut kinds: Vec<String> = command
+                .get("rejection_kinds")
+                .and_then(toml::Value::as_array)
+                .map(|kinds| {
+                    kinds
+                        .iter()
+                        .map(|k| k.as_str().unwrap().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            kinds.sort();
+            kinds
+        })
+        .collect()
 }
 
 #[test]
@@ -100,6 +154,11 @@ fn every_source_imports_banking_as_the_demo_has_it() {
                 "{input}: {kind}"
             );
         }
+        assert_eq!(
+            rejected_as(&imported.skilj_toml),
+            declared_kinds(&demo),
+            "{input}"
+        );
         assert!(
             imported
                 .skilj_toml

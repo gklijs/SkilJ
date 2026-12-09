@@ -29,6 +29,7 @@
 pub mod access_control;
 #[doc(hidden)]
 pub mod access_trail;
+pub mod agent_tools;
 pub mod approvals;
 mod base64;
 pub mod blind;

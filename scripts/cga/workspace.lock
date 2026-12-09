@@ -5343,6 +5343,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -5537,10 +5538,16 @@ dependencies = [
 name = "skilj-mcp"
 version = "0.5.0"
 dependencies = [
+ "axum",
  "futures-util",
+ "http-body-util",
+ "jiff",
  "serde_json",
  "skilj-core",
+ "sqlx",
  "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]

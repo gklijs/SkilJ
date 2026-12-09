@@ -284,12 +284,41 @@ pub trait CommandType {
     /// no uniqueness guarantee in `specs/skilj.allium` (see `entity
     /// Role`), so this is only as safe as the deployment's own discipline
     /// keeping role names meaningful and non-colliding - a `skilj-core`
-    /// concern, not something the engine itself enforces. Checked
-    /// exclusively by `skilj-graphql`'s own mutation resolver (docs/
-    /// architecture.md §1.3.1, [§8](../../../docs/architecture.md#open-for-a-future-pass) item 5) - REST triggering is untouched,
+    /// concern, not something the engine itself enforces. Checked for a
+    /// Role's submission - `skilj-graphql`'s mutation resolver and the
+    /// agent tools' Role callers, through `db::prepare_role_command` (docs/
+    /// architecture.md §1.3.1, §263, [§8](../../../docs/architecture.md#open-for-a-future-pass) item 5) - REST triggering is untouched,
     /// since `CommandToken` is already its own, separate per-token grant.
     fn required_role() -> Option<&'static str> {
         None
+    }
+
+    /// Opt-in (issue #229, docs/architecture.md §263): when `true`, the
+    /// command is offered as a tool to AI agents - by the agent endpoint
+    /// (`skilj::Skilj::agent_router`) and in the tool definitions
+    /// (`skilj::SkiljBuilder::agent_tool_definitions`). `false` by
+    /// default, so no command becomes a tool unless asked. Code only and
+    /// never persisted, like [`required_role`](CommandType::required_role):
+    /// a caller still needs the grant or token a direct submission needs.
+    fn agent_callable() -> bool {
+        false
+    }
+
+    /// What the command's agent tool says it does (docs/architecture.md
+    /// §263). `None` (the default) falls back to the payload schema's
+    /// top-level description, which is the payload type's doc comment.
+    /// Code only and never persisted.
+    fn description() -> Option<&'static str> {
+        None
+    }
+
+    /// The `kind`s [`decide`](CommandType::decide) may reject this
+    /// command with, named in its agent tool's description so an agent
+    /// can tell how to recover (docs/architecture.md §263). Documentation
+    /// only: not checked against what `decide()` returns. Empty by
+    /// default. Code only and never persisted.
+    fn rejection_kinds() -> &'static [&'static str] {
+        &[]
     }
 
     /// Decides from the events the command's query selects. Sensitive event
@@ -1160,8 +1189,9 @@ pub trait CommandDispatcher: Send + Sync {
     /// see that method's own doc comment. Outer `None` mirrors
     /// `dispatch`'s "pair isn't registered at all" convention; inner
     /// `None` is a registered command type declaring no extra gate (the
-    /// default). Meant to be checked by `skilj-graphql`'s mutation
-    /// resolver *before* calling `dispatch` at all, so an unauthorised
+    /// default). Meant to be checked for a Role's submission (GraphQL's
+    /// mutation resolver and the agent tools, docs/architecture.md §263)
+    /// *before* calling `dispatch` at all, so an unauthorised
     /// caller never reaches `decide()` - not folded into `dispatch`
     /// itself, since REST triggering never needs this check (`CommandToken`
     /// is its own, separate per-token grant) and shouldn't pay for it.

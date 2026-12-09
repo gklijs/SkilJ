@@ -467,6 +467,8 @@ use decision_history::decision_history;
 
 mod commands;
 pub use commands::*;
+mod command_submission;
+pub use command_submission::*;
 mod command_history;
 pub use command_history::{read_command_history, CommandHistory};
 

@@ -35,10 +35,13 @@ fn the_import_generates_and_matches_the_demo_shapes() {
     assert!(output.contains(r#"TagMapping::new("account_id", "account_id")"#));
 
     // Same events and commands, fields, tagged fields and REST triggering as
-    // the hand-written skilj-demo/src/banking.skilj.toml. Two things differ:
+    // the hand-written skilj-demo/src/banking.skilj.toml. Some things differ:
     // the demo names its tag `account`, where the convention keeps the field
     // name, and a model doesn't say that a decision reads no history
-    // (`reads_nothing`).
+    // (`reads_nothing`), nor that a command is an agent tool
+    // (`agent_callable`, `description`, `rejection_kinds`, docs/architecture.md
+    // §263) - whose declared kinds, sorted, are the import's `# Rejected as:`
+    // comment, as `rejection_kinds_come_from_the_scenarios` checks.
     let demo: toml::Value =
         toml::from_str(include_str!("../../skilj-demo/src/banking.skilj.toml")).unwrap();
     let imported: toml::Value = toml::from_str(&import.skilj_toml).unwrap();
@@ -47,7 +50,14 @@ fn the_import_generates_and_matches_the_demo_shapes() {
         let mut types = v[kind].as_array().unwrap().clone();
         for item in &mut types {
             let table = item.as_table_mut().unwrap();
-            table.remove("reads_nothing");
+            for unrecorded in [
+                "reads_nothing",
+                "agent_callable",
+                "description",
+                "rejection_kinds",
+            ] {
+                table.remove(unrecorded);
+            }
             // Keep which fields are tagged, not what the tags are called.
             let mut tagged: Vec<_> = table["tags"]
                 .as_table()
@@ -75,6 +85,40 @@ fn rejection_kinds_come_from_the_scenarios() {
     assert!(import
         .skilj_toml
         .contains("# Rejected as: insufficient_funds, invalid_amount\n[[command_type]]\n# From command.withdraw_money.withdraw_money"));
+
+    // The kinds the demo declares, sorted, are the ones the import comments.
+    let demo: toml::Value =
+        toml::from_str(include_str!("../../skilj-demo/src/banking.skilj.toml")).unwrap();
+    let lines: Vec<&str> = import.skilj_toml.lines().collect();
+    let commented: Vec<Vec<&str>> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| **line == "[[command_type]]")
+        .map(|(i, _)| {
+            let mut kinds: Vec<&str> = i
+                .checked_sub(1)
+                .and_then(|above| lines[above].strip_prefix("# Rejected as: "))
+                .map(|kinds| kinds.split(", ").collect())
+                .unwrap_or_default();
+            kinds.sort();
+            kinds
+        })
+        .collect();
+    let declared: Vec<Vec<&str>> = demo["command_type"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|command| {
+            let mut kinds: Vec<&str> = command
+                .get("rejection_kinds")
+                .and_then(toml::Value::as_array)
+                .map(|kinds| kinds.iter().map(|k| k.as_str().unwrap()).collect())
+                .unwrap_or_default();
+            kinds.sort();
+            kinds
+        })
+        .collect();
+    assert_eq!(commented, declared);
 }
 
 fn element(id: &str, fields: Value, deps: Value) -> Value {

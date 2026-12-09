@@ -65,6 +65,7 @@ const SENSITIVE_REFUSAL: &str = "sensitive fields are never decrypted here, and 
 
 const USAGE: &str = "\
 usage: mcp [--local]
+       mcp agent-tools
 
 A read-only MCP server on standard input and output for debugging this
 application (docs/architecture.md §262 in the skilj repository). It writes
@@ -78,7 +79,13 @@ databases, never production.
 
 SKILJ_RECONCILIATION_ROLE names the role whose grants reconciliation_state
 checks when the application configures none. Exits 0 when its input ends,
-1 when it can't start, and 2 for a usage error.";
+1 when it can't start, and 2 for a usage error.
+
+`mcp agent-tools` prints the tool definitions of the command types marked
+agent_callable as JSON, [{name, description, inputSchema}], for an agent
+framework's function calling (docs/architecture.md §263), and exits 0;
+it connects to nothing. Exits 1 when a marked command type can't be a
+tool.";
 
 /// The command-line front end of an application's `mcp` binary
 /// (docs/architecture.md §262): `register` adds the application's types to
@@ -156,6 +163,7 @@ where
     O: tokio::io::AsyncWrite + Unpin,
 {
     let mut local = false;
+    let mut agent_tools = false;
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -163,8 +171,15 @@ where
                 return 0;
             }
             "--local" => local = true,
+            "agent-tools" => agent_tools = true,
             other => return usage(err, &format!("unknown argument {other}")),
         }
+    }
+    if agent_tools {
+        if local {
+            return usage(err, "agent-tools takes no other argument");
+        }
+        return print_agent_tools(&register, output, err).await;
     }
     let text = |name: &str| var(name).and_then(|value| value.into_string().ok());
     let database_url = text("DATABASE_URL").filter(|url| !url.is_empty());
@@ -285,6 +300,41 @@ where
         Ok(()) => 0,
         Err(error) => {
             let _ = writeln!(err, "mcp: {}", scrub(&error.to_string()));
+            1
+        }
+    }
+}
+
+/// `mcp agent-tools` (docs/architecture.md §263): the tool definitions of
+/// `register`'s marked command types, pretty JSON on `output`; connects to
+/// nothing.
+async fn print_agent_tools<O: tokio::io::AsyncWrite + Unpin>(
+    register: &(dyn Fn(SkiljBuilder) -> SkiljBuilder + Send + Sync),
+    mut output: O,
+    err: &mut dyn std::io::Write,
+) -> u8 {
+    use tokio::io::AsyncWriteExt;
+    // The URL is never connected to: the definitions need no database.
+    let builder = register(crate::Skilj::builder(String::new()));
+    let definitions = match builder.agent_tool_definitions() {
+        Ok(definitions) => definitions,
+        Err(error) => {
+            let _ = writeln!(err, "mcp agent-tools: {error}");
+            return 1;
+        }
+    };
+    let mut text = serde_json::to_string_pretty(&definitions).expect("a JSON value serialises");
+    text.push('\n');
+    match output.write_all(text.as_bytes()).await {
+        Ok(()) => match output.flush().await {
+            Ok(()) => 0,
+            Err(error) => {
+                let _ = writeln!(err, "mcp agent-tools: {error}");
+                1
+            }
+        },
+        Err(error) => {
+            let _ = writeln!(err, "mcp agent-tools: {error}");
             1
         }
     }
@@ -689,8 +739,8 @@ struct InProcessCommandHistory {
 }
 
 impl Tool for InProcessCommandHistory {
-    fn name(&self) -> &'static str {
-        COMMAND_HISTORY
+    fn name(&self) -> String {
+        COMMAND_HISTORY.to_string()
     }
 
     fn description(&self) -> String {
@@ -732,8 +782,8 @@ struct ReplayCommand {
 }
 
 impl Tool for ReplayCommand {
-    fn name(&self) -> &'static str {
-        REPLAY_COMMAND
+    fn name(&self) -> String {
+        REPLAY_COMMAND.to_string()
     }
 
     fn description(&self) -> String {
@@ -887,8 +937,8 @@ where
         + Sync
         + 'static,
 {
-    fn name(&self) -> &'static str {
-        RECONCILIATION_STATE
+    fn name(&self) -> String {
+        RECONCILIATION_STATE.to_string()
     }
 
     fn description(&self) -> String {
@@ -971,5 +1021,148 @@ mod tests {
             .unwrap()
             .contains("`local` feature"));
         assert_eq!(local_usage_error(true, false, true), None);
+    }
+
+    mod agent_tools {
+        use crate::{CommandType, EventType, SkiljBuilder};
+        use schemars::JsonSchema;
+        use serde::{Deserialize, Serialize};
+        use skilj_core::event_store::Event;
+        use skilj_core::plugin::BoundedContextEvent;
+
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        pub(super) struct Amount {
+            amount: i64,
+        }
+
+        /// A list that holds itself.
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        pub(super) struct Tree {
+            children: Vec<Tree>,
+        }
+
+        pub(super) struct Deposited;
+        impl EventType for Deposited {
+            type Payload = Amount;
+            const NAME: &'static str = "Deposited";
+        }
+
+        pub(super) enum Events {}
+        impl BoundedContextEvent for Events {
+            fn try_from_event(_: &Event) -> Option<Result<Self, serde_json::Error>> {
+                None
+            }
+        }
+
+        pub(super) struct Deposit;
+        impl CommandType for Deposit {
+            type Payload = Amount;
+            type Event = Events;
+            const NAME: &'static str = "Deposit";
+            fn agent_callable() -> bool {
+                true
+            }
+            fn description() -> Option<&'static str> {
+                Some("Deposits money.")
+            }
+            fn rejection_kinds() -> &'static [&'static str] {
+                &["invalid_amount"]
+            }
+        }
+
+        pub(super) struct Unmarked;
+        impl CommandType for Unmarked {
+            type Payload = Amount;
+            type Event = Events;
+            const NAME: &'static str = "Unmarked";
+        }
+
+        pub(super) struct Grow;
+        impl CommandType for Grow {
+            type Payload = Tree;
+            type Event = Events;
+            const NAME: &'static str = "Grow";
+            fn agent_callable() -> bool {
+                true
+            }
+        }
+
+        pub(super) fn register(builder: SkiljBuilder) -> SkiljBuilder {
+            builder
+                .bounded_context("bank")
+                .event_type::<Deposited>()
+                .command_type::<Deposit>()
+                .command_type::<Unmarked>()
+        }
+
+        pub(super) fn register_recursive(builder: SkiljBuilder) -> SkiljBuilder {
+            register(builder).command_type::<Grow>()
+        }
+    }
+
+    async fn agent_tools_run(register: fn(SkiljBuilder) -> SkiljBuilder) -> (u8, String, String) {
+        let mut output = Vec::new();
+        let mut err = Vec::new();
+        let status = run_with(
+            ["agent-tools".to_string()],
+            |_| None,
+            &[],
+            register,
+            |_: &crate::dev::Setup, builder| Ok(builder),
+            &b""[..],
+            &mut output,
+            &mut err,
+        )
+        .await;
+        (
+            status,
+            String::from_utf8(output).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    /// `mcp agent-tools` prints the marked command types' definitions,
+    /// connecting to nothing (no DATABASE_URL is set), and refuses a marked
+    /// command type that can't be a tool.
+    #[tokio::test]
+    async fn agent_tools_prints_the_definitions() {
+        let (status, output, err) = agent_tools_run(agent_tools::register).await;
+        assert_eq!(status, 0, "{err}");
+        let printed: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            printed,
+            Value::Array(
+                agent_tools::register(crate::Skilj::builder(String::new()))
+                    .agent_tool_definitions()
+                    .unwrap()
+            )
+        );
+        let tools = printed.as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "bank-Deposit");
+        assert_eq!(
+            tools[0]["description"],
+            "Deposits money.\n\nRejection kinds: invalid_amount."
+        );
+
+        let (status, output, err) = agent_tools_run(agent_tools::register_recursive).await;
+        assert_eq!(status, 1);
+        assert!(output.is_empty());
+        assert!(err.contains("bank-Grow"), "{err}");
+        assert!(err.contains("agent_callable"), "{err}");
+
+        let mut err = Vec::new();
+        let status = run_with(
+            ["agent-tools".to_string(), "--local".to_string()],
+            |_| None,
+            &[],
+            agent_tools::register,
+            |_: &crate::dev::Setup, builder| Ok(builder),
+            &b""[..],
+            Vec::new(),
+            &mut err,
+        )
+        .await;
+        assert_eq!(status, 2);
     }
 }
