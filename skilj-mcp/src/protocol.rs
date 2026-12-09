@@ -13,6 +13,11 @@
 //! goes through the server's scrubber first ([`Server::scrub_with`]), which
 //! the binaries give the database password to remove. End of input ends
 //! the loop.
+//!
+//! The protocol itself is transport-agnostic: [`Server::handle_message`]
+//! answers one parsed message, which [`Server::serve`] calls for each line
+//! and the Streamable HTTP transport (the `http` feature, docs/architecture.md
+//! §263) for each request.
 
 use futures_util::FutureExt;
 use serde_json::{json, Map, Value};
@@ -45,8 +50,10 @@ pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, ToolError>> 
 /// One tool a [`Server`] offers. skilj-mcp's own are in [`crate::tools`];
 /// skilj's `mcp` feature adds the ones that need the application's types.
 pub trait Tool: Send + Sync {
-    /// The tool's name, one of the constants in [`crate::tools`].
-    fn name(&self) -> &'static str;
+    /// The tool's name: one of the constants in [`crate::tools`], or a
+    /// name made at runtime, like an agent tool's
+    /// `<bounded_context>-<Command>` (docs/architecture.md §263).
+    fn name(&self) -> String;
     /// What the tool answers, for the agent choosing one.
     fn description(&self) -> String;
     /// The JSON Schema of the tool's arguments, an object schema.
@@ -105,6 +112,27 @@ impl ToolError {
         tool_error
     }
 
+    /// A refusal the agent endpoint answers (docs/architecture.md §263): a
+    /// result with `isError: true`, its `code`, and its `hint` and `guide`
+    /// when it has them. Never an internal detail, unlike
+    /// [`rejection`](Self::rejection): the endpoint's callers aren't the
+    /// application's developers.
+    pub fn agent_refusal(
+        code: &str,
+        message: impl Into<String>,
+        hint: Option<&str>,
+        guide: Option<&str>,
+    ) -> Self {
+        let mut tool_error = Self::failed(message).with("code", code);
+        if let Some(hint) = hint {
+            tool_error = tool_error.with("hint", hint);
+        }
+        if let Some(guide) = guide {
+            tool_error = tool_error.with("guide", guide);
+        }
+        tool_error
+    }
+
     /// Adds `key` to [`details`](Self::details).
     pub fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
         self.details.insert(key.to_string(), value.into());
@@ -136,6 +164,7 @@ pub struct Server {
     instructions: Option<String>,
     tools: Vec<Arc<dyn Tool>>,
     scrub: Scrubber,
+    hide_failure_details: bool,
 }
 
 impl Server {
@@ -148,6 +177,7 @@ impl Server {
             instructions: None,
             tools: Vec::new(),
             scrub: Arc::new(str::to_string),
+            hide_failure_details: false,
         }
     }
 
@@ -159,8 +189,21 @@ impl Server {
 
     /// Adds `tool`; a later tool with the same name replaces it.
     pub fn tool(mut self, tool: Arc<dyn Tool>) -> Self {
-        self.tools.retain(|t| t.name() != tool.name());
+        let name = tool.name();
+        self.tools.retain(|t| t.name() != name);
         self.tools.push(tool);
+        self
+    }
+
+    /// For a server facing callers who mustn't see its internals - the
+    /// agent endpoint (docs/architecture.md §263): a tool that panics
+    /// answers `isError` with only "the tool failed with an internal
+    /// error", no panic text and no claim about what was written, and the
+    /// panic goes to `tracing::error` instead. The read-only debugging
+    /// servers keep showing the panic, which is what an agent debugging
+    /// the application needs.
+    pub fn hide_failure_details(mut self) -> Self {
+        self.hide_failure_details = true;
         self
     }
 
@@ -179,7 +222,7 @@ impl Server {
     }
 
     /// The names of the tools, in the order `tools/list` gives them.
-    pub fn tool_names(&self) -> Vec<&'static str> {
+    pub fn tool_names(&self) -> Vec<String> {
         self.tools.iter().map(|tool| tool.name()).collect()
     }
 
@@ -208,15 +251,13 @@ impl Server {
             let answer = match std::str::from_utf8(&bytes) {
                 Ok(line) if line.trim().is_empty() => continue,
                 Ok(line) => self.handle_line(line.trim_end_matches(['\n', '\r'])).await,
-                Err(err) => Some(error(
+                Err(err) => Some(self.scrubbed_value(error(
                     Value::Null,
                     PARSE_ERROR,
                     &format!("parse error: the line isn't UTF-8 ({err})"),
-                )),
+                ))),
             };
             if let Some(answer) = answer {
-                let mut answer = answer;
-                scrub_value(&mut answer, &*self.scrub);
                 let mut text = serde_json::to_string(&answer).expect("a JSON value serialises");
                 text.push('\n');
                 writer.write_all(text.as_bytes()).await?;
@@ -228,16 +269,31 @@ impl Server {
 
     /// The answer to one line, `None` for a notification or a response.
     async fn handle_line(&self, line: &str) -> Option<Value> {
-        let message: Value = match serde_json::from_str(line) {
-            Ok(message) => message,
-            Err(err) => {
-                return Some(error(
-                    Value::Null,
-                    PARSE_ERROR,
-                    &format!("parse error: {err}"),
-                ))
-            }
-        };
+        match serde_json::from_str(line) {
+            Ok(message) => self.handle_message(message).await,
+            Err(err) => Some(self.scrubbed_value(error(
+                Value::Null,
+                PARSE_ERROR,
+                &format!("parse error: {err}"),
+            ))),
+        }
+    }
+
+    /// The answer to one JSON-RPC message, scrubbed, or `None` for a
+    /// notification or a response: what [`serve`](Self::serve) writes for
+    /// a line once it is parsed, for any transport to send back.
+    pub async fn handle_message(&self, message: Value) -> Option<Value> {
+        self.answer(message)
+            .await
+            .map(|answer| self.scrubbed_value(answer))
+    }
+
+    fn scrubbed_value(&self, mut value: Value) -> Value {
+        scrub_value(&mut value, &*self.scrub);
+        value
+    }
+
+    async fn answer(&self, message: Value) -> Option<Value> {
         let Some(object) = message.as_object() else {
             return Some(error(
                 Value::Null,
@@ -314,11 +370,11 @@ impl Server {
             .tools
             .iter()
             .find(|tool| tool.name() == name)
-            .ok_or_else(|| {
-                format!(
-                    "unknown tool {name}; the tools are {}",
-                    self.tool_names().join(", ")
-                )
+            .ok_or_else(|| match self.tool_names() {
+                names if names.is_empty() => {
+                    format!("unknown tool {name}; this server offers no tools")
+                }
+                names => format!("unknown tool {name}; the tools are {}", names.join(", ")),
             })?;
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => Value::Object(Map::new()),
@@ -329,11 +385,24 @@ impl Server {
         // an event's try_from_event, configure - and a panic in it is what
         // an agent may be debugging: it answers an error result, and the
         // server keeps serving. Whatever the call had open is dropped
-        // during the unwind; nothing was written (the pool is read-only).
+        // during the unwind. On the read-only servers nothing was written
+        // (the pool is read-only); a server with hidden failure details
+        // (the agent endpoint) says nothing about that, nor the panic.
         let called = std::panic::AssertUnwindSafe(async { tool.call(arguments).await })
             .catch_unwind()
             .await
-            .unwrap_or_else(|panic| Err(panicked(name, panic.as_ref())));
+            .unwrap_or_else(|panic| {
+                if self.hide_failure_details {
+                    tracing::error!(
+                        tool = name,
+                        panic = panic_text(panic.as_ref()),
+                        "an MCP tool panicked"
+                    );
+                    Err(ToolError::failed("the tool failed with an internal error"))
+                } else {
+                    Err(panicked(name, panic.as_ref()))
+                }
+            });
         match called {
             Ok(structured) => {
                 let structured = match structured {
@@ -365,13 +434,19 @@ impl Server {
     }
 }
 
-/// The error result of a tool call that panicked with `panic`.
-fn panicked(name: &str, panic: &(dyn std::any::Any + Send)) -> ToolError {
-    let message = panic
+/// What a panic payload says.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
         .downcast_ref::<&str>()
         .map(|s| s.to_string())
         .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a panic payload that isn't a string".to_string());
+        .unwrap_or_else(|| "a panic payload that isn't a string".to_string())
+}
+
+/// The error result of a tool call that panicked with `panic`, on a
+/// read-only server.
+fn panicked(name: &str, panic: &(dyn std::any::Any + Send)) -> ToolError {
+    let message = panic_text(panic);
     ToolError::failed(format!("{name} panicked: {message}")).with(
         "hint",
         "the panic came from the code the tool ran - the application's decide(), a snapshot's \
@@ -416,8 +491,8 @@ mod tests {
     struct Echo;
 
     impl Tool for Echo {
-        fn name(&self) -> &'static str {
-            "echo"
+        fn name(&self) -> String {
+            "echo".to_string()
         }
         fn description(&self) -> String {
             "answers its arguments".to_string()
@@ -613,5 +688,114 @@ mod tests {
             answers[1]["result"]["structuredContent"],
             json!({ "said": "hi" })
         );
+    }
+    /// A tool whose name is made at runtime (docs/architecture.md §263).
+    struct Owned(String);
+
+    impl Tool for Owned {
+        fn name(&self) -> String {
+            self.0.clone()
+        }
+        fn description(&self) -> String {
+            "owned".to_string()
+        }
+        fn input_schema(&self) -> Value {
+            json!({ "type": "object" })
+        }
+        fn call(&self, _arguments: Value) -> ToolFuture<'_> {
+            Box::pin(async move { Ok(json!({ "called": self.0 })) })
+        }
+    }
+
+    /// `handle_message` answers each message exactly as `serve` answers its
+    /// line, scrubbed alike, and `None` where `serve` writes nothing.
+    #[tokio::test]
+    async fn handle_message_answers_as_serve_does() {
+        let lines = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{"say":"fail"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope"}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"resources/list"}"#,
+            r#"[1,2]"#,
+            r#"{"jsonrpc":"2.0","id":9,"result":{}}"#,
+        ];
+        let served = exchange(&lines).await;
+        let server = Server::new("test", "0.0.1")
+            .instructions("read only")
+            .tool(Arc::new(Echo))
+            .redacting_password_of("postgres://u:secret-password-1@h/d");
+        let mut handled = Vec::new();
+        for line in lines {
+            if let Some(answer) = server
+                .handle_message(serde_json::from_str(line).unwrap())
+                .await
+            {
+                handled.push(answer);
+            }
+        }
+        assert_eq!(handled, served);
+        assert!(!handled[3].to_string().contains("secret-password-1"));
+    }
+
+    #[tokio::test]
+    async fn a_tool_with_an_owned_name_is_listed_and_called() {
+        let server = Server::new("test", "0.0.1")
+            .tool(Arc::new(Owned("banking-DepositMoney".to_string())))
+            .tool(Arc::new(Owned("banking-DepositMoney".to_string())));
+        assert_eq!(server.tool_names(), ["banking-DepositMoney"]);
+        let listed = server
+            .handle_message(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .await
+            .unwrap();
+        assert_eq!(listed["result"]["tools"][0]["name"], "banking-DepositMoney");
+        let called = server
+            .handle_message(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"banking-DepositMoney"}}))
+            .await
+            .unwrap();
+        assert_eq!(
+            called["result"]["structuredContent"],
+            json!({ "called": "banking-DepositMoney" })
+        );
+        let empty = Server::new("test", "0.0.1")
+            .handle_message(json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":"banking-DepositMoney"}}))
+            .await
+            .unwrap();
+        assert_eq!(empty["error"]["code"], INVALID_PARAMS);
+        assert!(empty["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("offers no tools"));
+    }
+
+    /// OP-1: with failure details hidden, a panicking tool answers only that
+    /// it failed internally - no panic text, no claim about what was
+    /// written - and the server answers the next call.
+    #[tokio::test]
+    async fn hidden_failure_details_leave_the_panic_out() {
+        let server = Server::new("test", "0.0.1")
+            .tool(Arc::new(Echo))
+            .hide_failure_details();
+        let panicked = server
+            .handle_message(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"echo","arguments":{"say":"panic"}}}))
+            .await
+            .unwrap();
+        assert_eq!(panicked["result"]["isError"], true);
+        assert_eq!(
+            panicked["result"]["structuredContent"],
+            json!({ "error": "the tool failed with an internal error" })
+        );
+        assert!(!panicked.to_string().contains("decide()"));
+        let next = server
+            .handle_message(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"echo","arguments":{"say":"hi"}}}))
+            .await
+            .unwrap();
+        assert_eq!(next["result"]["structuredContent"], json!({ "said": "hi" }));
     }
 }

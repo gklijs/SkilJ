@@ -45,11 +45,14 @@ members = [
 #                 skilj-graphql itself isn't running, so it depends on
 #                 skilj-core directly rather than staying a wire client -
 #                 the opposite trade-off from skilj-tui, made on purpose.
-# skilj-mcp     - the read-only MCP servers (stdio) for debugging a running
-#                 application (§262): the protocol loop, the tools that
-#                 need only the database, redaction. skilj-inspector serves
-#                 them as `skilj-inspector mcp`; skilj's `mcp` feature adds
-#                 the tools that need the application's own types.
+# skilj-mcp     - the MCP servers: the read-only ones (stdio) for debugging
+#                 a running application (§262) - the protocol, the tools
+#                 that need only the database, redaction; skilj-inspector
+#                 serves them as `skilj-inspector mcp`, skilj's `mcp`
+#                 feature adds the tools that need the application's own
+#                 types - and the agent tools that submit marked commands
+#                 (§263), over Streamable HTTP (its `http` feature), which
+#                 skilj's `mcp` feature mounts at /v1/mcp.
 # skilj-codegen - build.rs codegen for skilj's own declarative
 #                 bounded-context format (§17, issue #5's
 #                 narrower cut): a .skilj.toml's event/command shapes ->

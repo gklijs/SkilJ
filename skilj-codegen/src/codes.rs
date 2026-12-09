@@ -75,6 +75,9 @@ pub(crate) const CODES: &[Code] = &[
     guided("query_latest_zero", "semantic", "set latest to 1 or more, or leave it out to read every match", "skilj#decision-tree"),
     guided("query_event_type_not_declared", "semantic", "name an event type this file declares, or a built-in one that retractions or doubts registers", "skilj#decision-tree"),
     guided("query_tag_not_declared", "semantic", "name a key of the command type's own tags", "skilj#decision-tree"),
+    code("empty_description", "semantic"),
+    code("empty_rejection_kind", "semantic"),
+    code("duplicate_rejection_kind", "semantic"),
     code("no_events_for_bounded_context", "semantic"),
     // skilj-codegen's own field-type parsing.
     code("unknown_field_type", "parse"),

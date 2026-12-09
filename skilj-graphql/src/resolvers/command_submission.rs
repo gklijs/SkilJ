@@ -117,15 +117,7 @@ pub fn submit_command_field(n: &Naming) -> Field {
                     correlation_id,
                     causation_id,
                 };
-                let item = match prepare_command(
-                    state,
-                    &caller,
-                    &access_mapping,
-                    &bounded_context_name,
-                    args,
-                )
-                .await?
-                {
+                let item = match prepare_command(state, &caller, &access_mapping, args).await? {
                     Prepared::Resolved(proposed) => {
                         return Ok(Some(FieldValue::owned_any(proposed)))
                     }
@@ -199,16 +191,16 @@ pub fn submit_command_field(n: &Naming) -> Field {
 /// The caller's grant on the bounded context: any active mapping, any
 /// level - `authorise_command_submission` itself enforces Write|Admin and
 /// returns its own precise rejection for a read-only one (see this
-/// module's own doc comment).
+/// module's own doc comment). Shared with the agent tools
+/// (`skilj_core::db::role_access_mapping`, docs/architecture.md §263).
 async fn write_access_mapping(
     state: &GraphqlState,
     caller: &Role,
     bounded_context_name: &str,
 ) -> async_graphql::Result<RoleAccessMapping> {
-    skilj_core::db::get_active_role_access_mapping(&state.pool, &caller.id, bounded_context_name)
+    skilj_core::db::role_access_mapping(&state.pool, caller, bounded_context_name)
         .await
-        .map_err(to_graphql_error)?
-        .ok_or_else(|| to_graphql_error(skilj_core::access_control::Error::GrantNotActive))
+        .map_err(to_graphql_error)
 }
 
 /// One command's arguments: `submitCommand`'s, or one
@@ -231,83 +223,57 @@ enum Prepared {
 /// Everything `submitCommand` checks and does before the batcher, for one
 /// command: the reserved key prefix, the type, the grant
 /// (`authorise_command_submission`), `#[requires_role]`, and an approval
-/// policy that turns the command into a proposal.
+/// policy that turns the command into a proposal. The sequence itself is
+/// `skilj_core::db::prepare_role_command`, which the agent tools share
+/// (docs/architecture.md §263); this maps its refusals to this surface's
+/// errors.
 async fn prepare_command(
     state: &GraphqlState,
     caller: &Role,
     access_mapping: &RoleAccessMapping,
-    bounded_context_name: &str,
     args: CommandArgs,
 ) -> async_graphql::Result<Prepared> {
-    // A security-review finding on CrossContextRoute (docs/architecture.md
-    // §36): its own background task's internally-derived idempotency keys
-    // share this same table's namespace, unscoped by caller - reject a
-    // caller-supplied key that impersonates one before it ever reaches the
-    // shared idempotency lookup, rather than letting an ordinary
-    // Write-level caller pre-plant one and silently swallow a real route
-    // delivery. See `reject_reserved_idempotency_key`'s own doc comment.
-    skilj_core::event_store::reject_reserved_idempotency_key(args.idempotency_key.as_deref())
-        .map_err(to_graphql_error)?;
-
-    let command_type = skilj_core::db::get_command_type(
+    use skilj_core::db::{PreparedCommand, RoleCommandRefusal};
+    let prepared = skilj_core::db::prepare_role_command(
         &state.pool,
-        bounded_context_name,
-        &args.command_type_name,
-    )
-    .await
-    .map_err(to_graphql_error)?
-    .ok_or_else(|| not_found("CommandType", &args.command_type_name))?;
-
-    let authorised = skilj_core::event_store::authorise_command_submission(
+        state.dispatcher.as_ref(),
+        caller,
         access_mapping,
-        &command_type,
+        &args.command_type_name,
         args.payload,
+        args.idempotency_key,
         args.correlation_id,
         args.causation_id,
-    )
-    .map_err(to_graphql_error)?;
-
-    // §1.3.1: checked before dispatch, so an unauthorised caller never
-    // reaches decide().
-    match state
-        .dispatcher
-        .required_role(bounded_context_name, &args.command_type_name)
-    {
-        None => return Err(no_decider_registered_error()),
-        Some(Some(required)) if required != caller.name => {
-            return Err(insufficient_role_error(required))
-        }
-        Some(_) => {}
-    }
-
-    use skilj_core::db::ApprovalSubmission;
-    let approval = skilj_core::db::route_approval_submission(
-        &state.pool,
-        &authorised,
-        args.idempotency_key.as_deref(),
         state.key_service.as_ref(),
         state.projection_dispatcher.payload_limits(),
         Timestamp::now(),
     )
     .await
-    .map_err(to_graphql_error)?;
-    match approval {
-        ApprovalSubmission::Ordinary => {}
-        ApprovalSubmission::Proposal(id) => {
-            return Ok(Prepared::Resolved(SubmitCommandResult {
-                accepted: false,
-                triggered_event_sequences: None,
-                rejection_reason: None,
-                rejection_kind: None,
-                matching_events: None,
-                matching_events_truncated: None,
-                deduplicated: false,
-                correlation_id: None,
-                pending_approval: true,
-                proposal_id: Some(id),
-            }));
+    .map_err(|refusal| match refusal {
+        RoleCommandRefusal::Core(e) => to_graphql_error(e),
+        RoleCommandRefusal::CommandTypeNotFound => {
+            not_found("CommandType", &args.command_type_name)
         }
-        ApprovalSubmission::Deduplicated(triggered_event_sequences) => {
+        RoleCommandRefusal::NoDeciderRegistered => no_decider_registered_error(),
+        RoleCommandRefusal::InsufficientRole(required) => insufficient_role_error(&required),
+        _ => to_graphql_error(skilj_core::Error::Unsupported {
+            what: "RoleCommandRefusal",
+        }),
+    })?;
+    match prepared {
+        PreparedCommand::Proposal(id) => Ok(Prepared::Resolved(SubmitCommandResult {
+            accepted: false,
+            triggered_event_sequences: None,
+            rejection_reason: None,
+            rejection_kind: None,
+            matching_events: None,
+            matching_events_truncated: None,
+            deduplicated: false,
+            correlation_id: None,
+            pending_approval: true,
+            proposal_id: Some(id),
+        })),
+        PreparedCommand::Deduplicated(triggered_event_sequences) => {
             let result = submit_result(
                 state,
                 access_mapping,
@@ -316,23 +282,13 @@ async fn prepare_command(
                 },
             )
             .await?;
-            return Ok(Prepared::Resolved(result));
+            Ok(Prepared::Resolved(result))
         }
-        _ => {
-            return Err(to_graphql_error(skilj_core::Error::Unsupported {
-                what: "ApprovalSubmission",
-            }))
-        }
+        PreparedCommand::Queued(item) => Ok(Prepared::Queued(item)),
+        _ => Err(to_graphql_error(skilj_core::Error::Unsupported {
+            what: "PreparedCommand",
+        })),
     }
-
-    Ok(Prepared::Queued(Box::new(CommandBatchItem {
-        command_type: authorised.command_type,
-        payload: authorised.payload,
-        client_id: authorised.client_id,
-        correlation_id: authorised.correlation_id,
-        causation_id: authorised.causation_id,
-        idempotency_key: args.idempotency_key,
-    })))
 }
 
 /// What `submitCommand` answers for a command's outcome.
@@ -484,15 +440,7 @@ pub fn submit_commands_field(n: &Naming) -> Field {
                 // Checked a few at a time, answered in the order given.
                 let prepared: Vec<async_graphql::Result<Prepared>> =
                     async_graphql::futures_util::stream::iter(commands)
-                        .map(|args| {
-                            prepare_command(
-                                state,
-                                &caller,
-                                &access_mapping,
-                                &bounded_context_name,
-                                args,
-                            )
-                        })
+                        .map(|args| prepare_command(state, &caller, &access_mapping, args))
                         .buffered(skilj_core::command_batcher::PREPARE_CONCURRENCY)
                         .collect()
                         .await;

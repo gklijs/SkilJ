@@ -41,9 +41,13 @@ approve_growth = true
 # skilj-graphql 254, skilj-bridge 44, skilj-codegen 38, skilj-nats 22,
 # skilj-kafka 21, skilj-amqp 20, skilj-rest 14, skilj-retry 14,
 # skilj-temporal 13, skilj-blob-s3 3, skilj-macros 3; skilj-mcp, new
-# (issue #227), about 70.
+# (issue #227), about 70. Issue #229 (docs/architecture.md §263) raised two
+# rows to exactly what Atlas measured: skilj-mcp from 90 to 95, for the agent
+# tools (`agent`) and the Streamable HTTP transport (`http`); skilj from 175
+# to 178, for `Skilj::agent_router`, `SkiljBuilder::agent_endpoint_url` and
+# `SkiljBuilder::agent_tool_definitions`.
 [surface]
-skilj = 175
+skilj = 178
 skilj-core = 1200
 skilj-graphql = 290
 skilj-rest = 25
@@ -56,7 +60,7 @@ skilj-amqp = 30
 skilj-nats = 30
 skilj-temporal = 25
 skilj-blob-s3 = 10
-skilj-mcp = 90
+skilj-mcp = 95
 
 # Which workspace crates each crate may depend on (normal dependencies;
 # dev-dependencies aren't judged). An allowance a crate doesn't use is
@@ -103,7 +107,7 @@ header_uncited = { skilj-codegen = 1 }
 # Files over the limits today. Each may only shrink; a split file's pieces
 # each have to fit the limit.
 entry = [
-  { path = "skilj/src/lib.rs", lines = 4455 },
+  { path = "skilj/src/lib.rs", lines = 4262 },
   { path = "skilj-graphql/src/lib.rs", lines = 342 },
   { path = "skilj-graphql/src/resolvers/mod.rs", lines = 308 },
   { path = "skilj-codegen/src/main.rs", lines = 324 },
@@ -112,7 +116,7 @@ entry = [
   { path = "skilj-core/src/db/commands.rs", lines = 2635 },
 ]
 file = [
-  { path = "skilj/src/lib.rs", lines = 4455 },
+  { path = "skilj/src/lib.rs", lines = 4262 },
   { path = "skilj-core/src/event_store/mod.rs", lines = 3411 },
   { path = "skilj-core/src/db/commands.rs", lines = 2635 },
   { path = "skilj-core/src/db/events.rs", lines = 2195 },
@@ -121,9 +125,11 @@ file = [
 # Module names used in more than one place. `facet`: one idea seen from
 # several places. `collision`: two ideas sharing a name, owed a rename.
 name = [
+  { name = "agent", ruling = "facet", why = "commands as AI-agent tools: the MCP tools and their wiring into the application (docs/architecture.md §263)", homes = ["skilj-mcp::agent", "skilj::agent"] },
   { name = "approvals", ruling = "facet", why = "approval rules and their table", homes = ["skilj-core::approvals", "skilj-core::db::approvals"] },
   { name = "auth", ruling = "facet", why = "authentication on each API surface", homes = ["skilj-graphql::auth", "skilj-rest::auth"] },
   { name = "blobs", ruling = "facet", why = "blob storage and its REST endpoints", homes = ["skilj-core::db::blobs", "skilj-rest::blobs"] },
+  { name = "command_submission", ruling = "facet", why = "submitting a command: the shared authorization and its GraphQL resolver", homes = ["skilj-core::db::command_submission", "skilj-graphql::resolvers::command_submission"] },
   { name = "payload_limits", ruling = "facet", why = "payload limits and their GraphQL resolvers", homes = ["skilj-core::payload_limits", "skilj-graphql::resolvers::payload_limits"] },
   { name = "preflight", ruling = "facet", why = "the preflight check and the queries it runs", homes = ["skilj-core::db::preflight", "skilj-core::preflight"] },
   { name = "routes", ruling = "collision", why = "cross-context routes' persistence and the REST routes", homes = ["skilj-core::db::routes", "skilj-rest::routes"] },

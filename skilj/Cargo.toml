@@ -22,7 +22,10 @@ default = []
 local = ["dep:postgresql_embedded"]
 # issue #227: the application's own read-only MCP server (`skilj::mcp`).
 # It doesn't imply `local`: `mcp --local` needs that too.
-mcp = ["dep:skilj-mcp"]
+# issue #229: also the production agent endpoint (`Skilj::agent_router`,
+# docs/architecture.md §263), which serves nothing unless the application
+# merges that router.
+mcp = ["dep:skilj-mcp", "skilj-mcp/http", "dep:url"]
 
 [dependencies]
 skilj-core.workspace = true
@@ -58,6 +61,9 @@ thiserror.workspace = true
 postgresql_embedded = { version = "0.22", optional = true }
 # issue #227: only with the `mcp` feature.
 skilj-mcp = { workspace = true, optional = true }
+# issue #229: only with the `mcp` feature, to check
+# `SkiljBuilder::agent_endpoint_url` (already in the tree through sqlx).
+url = { version = "2.5", optional = true }
 
 [dev-dependencies]
 jiff-sqlx.workspace = true

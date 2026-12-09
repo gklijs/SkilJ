@@ -1,7 +1,8 @@
 # `CommandType`
 
 In a bounded context with a `.skilj.toml`, the payload, tags,
-`sensitive`/`blobs`, `rest_trigger_allowed` and the consistency query
+`sensitive`/`blobs`, `rest_trigger_allowed`, the agent tool keys
+(`agent_callable`, `description`, `rejection_kinds`) and the consistency query
 (`[[command_type.query]]`, `reads_nothing`) are declared there, and only the
 `decide_<command>` function is Rust (the `skilj` skill, "First: is there a
 .skilj.toml?"). What follows explains what each part does either way.
@@ -25,6 +26,11 @@ pub trait CommandType {
     fn private_fields() -> Vec<PrivateField> { Vec::new() }
     fn rest_trigger_allowed() -> bool { false }
     fn required_role() -> Option<&'static str> { None }
+
+    // See "Offering a command to AI agents".
+    fn agent_callable() -> bool { false }
+    fn description() -> Option<&'static str> { None }
+    fn rejection_kinds() -> &'static [&'static str] { &[] }
 
     // Implement one of these two; see "decide()" and "snapshot items".
     fn decide(payload: &Self::Payload, matching_events: &[Self::Event]) -> CommandDecision { /* refuses */ }
@@ -331,6 +337,49 @@ impl CommandType for WithdrawMoney { /* ... */ }
 
 On top of the ordinary write-level grant check - `Role.name` has no
 uniqueness guarantee in the spec, so this is only as safe as the
-deployment's own discipline keeping role names meaningful. GraphQL-only;
-REST triggering uses `CommandToken`'s own separate per-token grant
-instead.
+deployment's own discipline keeping role names meaningful. Checked for a
+Role's submissions - GraphQL, and the agent endpoint's JWT callers; REST
+triggering uses `CommandToken`'s own separate per-token grant instead.
+
+## Offering a command to AI agents
+
+`agent_callable()` returning `true` makes the command a tool an AI agent can
+call: `Skilj::agent_router()` (the `mcp` feature) serves it over MCP at
+`POST /v1/mcp`, and `SkiljBuilder::agent_tool_definitions()` returns it as
+JSON for function calling. Nothing is a tool unless marked, and nothing is
+stored.
+
+```rust
+fn agent_callable() -> bool { true }
+fn description() -> Option<&'static str> {
+    Some("Withdraws an amount from an account, when its balance covers it.")
+}
+fn rejection_kinds() -> &'static [&'static str] {
+    &["invalid_amount", "insufficient_funds"]
+}
+```
+
+In a `.skilj.toml`, the same as keys of the `[[command_type]]`:
+
+```toml
+agent_callable = true
+description = "Withdraws an amount from an account, when its balance covers it."
+rejection_kinds = ["invalid_amount", "insufficient_funds"]
+```
+
+- The tool is named `<bounded_context>-<CommandName>` and takes
+  `{payload, idempotency_key?}`. `build()` refuses a marked command whose
+  name would be over 64 characters or whose payload refers to itself
+  (`agent_tool_refused`).
+- `description` is what the tool says it does; without it, the payload type's
+  doc comment is used.
+- `rejection_kinds` lists the `kind`s your `decide()` returns, so the agent can
+  tell how to recover. Nothing checks them against `decide()`: when you add a
+  rejection, add its kind here.
+- The caller is authorized exactly as a direct submission: a JWT's Role needs
+  its write grant (and `#[requires_role]`), a `CommandToken` its own command
+  type, which must also be `rest_trigger_allowed`.
+
+How to turn on the endpoint, connect a client, read results and use
+idempotency keys: `docs/ai-agents.md` in the skilj repository (design:
+`docs/architecture.md` §263).

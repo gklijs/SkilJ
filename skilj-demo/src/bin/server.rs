@@ -59,6 +59,19 @@
 //! instead; this is `cargo run`'s own "so there's something to try
 //! GraphQL with at all" shortcut, printed alongside the command tokens
 //! below.
+//!
+//! **Also the agent endpoint** (docs/architecture.md §263,
+//! docs/ai-agents.md): the server merges `Skilj::agent_router()`, so the
+//! banking commands marked `agent_callable` are MCP tools at
+//! `POST /v1/mcp`, for the printed JWT (its Role has write grants on both
+//! bounded contexts) or the banking command tokens. It sets
+//! `agent_endpoint_url` to `http://localhost:<port>/v1/mcp`, so the endpoint
+//! also serves its OAuth protected-resource metadata - but that is a
+//! stand-in: the local identity provider's issuer
+//! (`https://idp.example.test/`) resolves nowhere, so an OAuth client can't
+//! sign in against the demo. Give a client the printed bearer token as a
+//! static header instead; it carries both the GraphQL audience and the
+//! endpoint URL as `aud`, so the same token works at both.
 
 use jiff::Timestamp;
 use jsonwebtoken::{EncodingKey, Header};
@@ -157,16 +170,22 @@ async fn serve_local_jwks() -> String {
     format!("http://{addr}/jwks.json")
 }
 
-/// Signs a JWT for `subject`, with the matching private half of
-/// `serve_local_jwks`'s own keypair - stands in for whatever a real
-/// external IdP's own login flow would hand back.
-fn sign_jwt(subject: &str) -> String {
+/// Signs a JWT for `subject` carrying `audiences` as its `aud`, with the
+/// matching private half of `serve_local_jwks`'s own keypair - stands in
+/// for whatever a real external IdP's own login flow would hand back. One
+/// audience is written as a string, several as an array: a token is
+/// accepted wherever any of them is.
+fn sign_jwt(subject: &str, audiences: &[&str]) -> String {
     let mut header = Header::new(jsonwebtoken::Algorithm::RS256);
     header.kid = Some(TEST_KID.to_string());
+    let aud = match audiences {
+        [one] => json!(one),
+        several => json!(several),
+    };
     let claims = json!({
         "sub": subject,
         "iss": TEST_ISSUER,
-        "aud": TEST_AUDIENCE,
+        "aud": aud,
         "exp": (Timestamp::now() + jiff::SignedDuration::from_hours(1)).as_second(),
     });
     let key = EncodingKey::from_rsa_pem(TEST_PRIVATE_KEY_PEM.as_bytes())
@@ -450,6 +469,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let admin = skilj::dev::seed_admin(&database_url, "skilj-demo admin", BOUNDED_CONTEXTS).await?;
 
     let jwks_url = serve_local_jwks().await;
+    // docs/architecture.md §263: the agent endpoint's public URL, a
+    // stand-in for discovery (see this file's own doc comment).
+    let agent_endpoint_url = format!("http://localhost:{port}/v1/mcp");
     let mut builder = skilj_demo::register(Skilj::builder(database_url))
         .reconciliation_role(admin.external_subject())
         .identity_provider(IdpConfig::new(
@@ -459,7 +481,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             TEST_ISSUER,
             TEST_AUDIENCE,
             SigningAlgorithm::Rs256,
-        ));
+        ))
+        .agent_endpoint_url(agent_endpoint_url.clone());
     // docs/architecture.md §194: with `SKILJ_FEDERATION_PREFIX` set,
     // `/graphql` is a federation subgraph publishing both bounded contexts
     // under that prefix, for a router to compose (`_service { sdl }`).
@@ -475,10 +498,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(registered = ?report.registered, "reconciliation complete");
 
     println!(
-        "\nGraphQL Role credential (send as `authorization: Bearer <jwt>`, or in a \
-         graphql-transport-ws `connection_init` payload the same way):"
+        "\nRole credential for GraphQL and the agent endpoint (send as `authorization: Bearer \
+         <jwt>`, or in a graphql-transport-ws `connection_init` payload the same way):"
     );
-    println!("  {}", sign_jwt(admin.external_subject()));
+    println!(
+        "  {}",
+        sign_jwt(
+            admin.external_subject(),
+            &[TEST_AUDIENCE, &agent_endpoint_url]
+        )
+    );
 
     println!("\ncommand tokens (send as `authorization: Bearer <id>.<secret>`):");
     for (bounded_context, command_type_name) in COMMAND_TYPES {
@@ -496,10 +525,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let rest = skilj.rest_router();
     let graphql = skilj.graphql_router().await?;
-    let app = rest.merge(graphql);
+    // docs/architecture.md §263: merging the agent router is what turns the
+    // agent endpoint on.
+    let app = rest.merge(graphql).merge(skilj.agent_router());
 
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
-    println!("\nskilj-demo listening on http://localhost:{port} (REST under /v1/..., GraphQL at /graphql)");
+    println!(
+        "\nskilj-demo listening on http://localhost:{port} (REST under /v1/..., GraphQL at \
+         /graphql, the agent endpoint at /v1/mcp)"
+    );
     println!("example - deposit into account \"a1\" (banking):");
     println!(
         "  curl -H 'authorization: Bearer <DepositMoney token>' -H 'content-type: application/json' \\\n\

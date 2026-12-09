@@ -337,6 +337,8 @@ const CONFIGURATION_CODES: &[&str] = &[
     "invalid_master_key_configuration",
     "invalid_federation_options",
     "encryption_master_key_not_configured",
+    "agent_endpoint_url_invalid",
+    "agent_endpoint_needs_identity_provider",
 ];
 
 /// The SQLSTATEs of a schema older than what a read selects: an undefined

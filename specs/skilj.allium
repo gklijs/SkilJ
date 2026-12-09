@@ -1091,6 +1091,11 @@ entity CommandType {
                                       -- not registration state: it is not persisted and
                                       -- cannot be changed by RegisterCommandType. It gates
                                       -- submission only; approval has its own policy.
+    agent_callable: Boolean          -- offered to AI agents as a tool (surface
+                                      -- AgentToolCall). Deployed declaration, like
+                                      -- required_role: not persisted, and not changed by
+                                      -- RegisterCommandType. False unless the application
+                                      -- marks the command type.
     command_tokens: CommandToken with command_type = this
 
     registered_by_version: Integer?      -- the application_version of the process whose
@@ -11384,6 +11389,47 @@ surface CommandTrigger {
         -- is why the command type must opt in via rest_trigger_allowed:
         -- a command being submittable by a Role over GraphQL does not
         -- make it triggerable by a token.
+}
+
+-- The agent endpoint (docs/architecture.md §263): the command types marked
+-- agent_callable, as tools an AI agent calls with either credential. It adds
+-- no rule: a call is SubmitCommand for a Role's write-level grant and
+-- TriggerCommand for a CommandToken.
+surface AgentToolCall {
+    facing access_mapping: WriteAccess
+    facing token: CommandToken
+    context command_type: CommandType
+        where this.agent_callable = true
+
+    provides:
+        SubmitCommand(
+            access_mapping, command_type, payload, idempotency_key?,
+            correlation_id?, causation_id?)
+        TriggerCommand(
+            token, command_type, payload, idempotency_key?,
+            correlation_id?, causation_id?)
+
+    @guarantee OnlyMarkedCommandTypesAreTools
+        -- Only a command type with agent_callable = true is offered or
+        -- callable here. A caller is offered exactly the marked command
+        -- types it could submit directly: for a Role, those of the bounded
+        -- contexts where it holds a write-level grant (a tenant's through
+        -- its template) whose required_role is null or its name; for a
+        -- CommandToken, its own command type, when that also has
+        -- rest_trigger_allowed = true. A command type it isn't offered is
+        -- refused as unknown, before decide() runs.
+
+    @guarantee SameAuthorisationAsDirectSubmission
+        -- A call is authorised exactly as the same command submitted on
+        -- CommandSubmission (a Role) or triggered on CommandTrigger (a
+        -- CommandToken), with their guarantees - owner scope, the
+        -- approval gate, idempotency keys - and nothing more permissive.
+
+    @guidance
+        -- MCP over HTTP, with the credential as "Authorization: Bearer". When
+        -- an endpoint URL is configured, the endpoint also exposes its OAuth
+        -- protected-resource metadata, publicly and without a credential, and
+        -- then accepts a JWT only when its audience is that URL.
 }
 
 surface CommandBatchSubmission {

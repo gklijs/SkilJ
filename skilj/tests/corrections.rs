@@ -1082,10 +1082,34 @@ impl Crm {
         (customer, positions)
     }
 
+    /// Catches every snapshot up to the latest event. Every other test's
+    /// `Skilj` runs one catch-up of every bounded context when it starts,
+    /// before its first sleep, so it can hold one of this context's
+    /// partitions: this call then skips it (`pg_try_advisory_xact_lock`)
+    /// while that tick commits a row folded from fewer events. So call it
+    /// again until `snapshot_progress` has reached the latest event.
     async fn catch_up_snapshots(&self) {
-        db::catch_up_snapshots(&self.pool, &self.bc, &*self.skilj.snapshot_dispatcher())
+        let latest = self.latest_position().await;
+        let dispatcher = self.skilj.snapshot_dispatcher();
+        let snapshots = dispatcher.snapshot_names(&self.bc).len() as i64;
+        for _ in 0..200 {
+            db::catch_up_snapshots(&self.pool, &self.bc, &*dispatcher)
+                .await
+                .unwrap();
+            let caught_up: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM \"bc_{}\".snapshot_progress WHERE caught_up_to >= $1",
+                self.bc
+            )))
+            .bind(latest)
+            .fetch_one(&self.pool)
             .await
             .unwrap();
+            if caught_up == snapshots {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("the snapshots didn't catch up to {latest}");
     }
 
     /// The state and position of a stored row.

@@ -27,6 +27,11 @@ tags = { account = "account_id" }
 [[command_type]]
 name = "DepositMoney"
 rest_trigger_allowed = true
+# An AI agent may call it as the tool banking-DepositMoney
+# (docs/architecture.md §263, docs/ai-agents.md).
+agent_callable = true
+description = "Deposits an amount into an account. The amount must be positive."
+rejection_kinds = ["invalid_amount"]
 # decide_deposit_money checks only the amount: it reads no history, and
 # nothing conflicts with it (docs/architecture.md §201).
 reads_nothing = true
@@ -39,6 +44,9 @@ tags = { account = "account_id" }
 [[command_type]]
 name = "WithdrawMoney"
 rest_trigger_allowed = true
+agent_callable = true
+description = "Withdraws an amount from an account, when its balance covers it. The amount must be positive."
+rejection_kinds = ["invalid_amount", "insufficient_funds"]
 fields = [
     { name = "account_id", type = "string" },
     { name = "amount", type = "i64" },

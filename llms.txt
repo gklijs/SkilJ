@@ -19,6 +19,7 @@ You define a domain as events (facts that happened) and commands (requests to ma
 - [Validate and preview a skilj model](docs/codegen-cli.md): checking a `.skilj.toml` and seeing the Rust it generates.
 - [Guidance for coding agents](docs/agent-guidance.md): how agents find the guides, follow the skilj version, and how the guides are kept right.
 - [Authorization flows](docs/authorization.md): how a caller is allowed in, per surface; read it before exposing an application.
+- [skilj behind an AI agent](docs/ai-agents.md): letting an AI agent submit commands as MCP tools or function calls, with rejection kinds, idempotency keys and the caller's own grants.
 - [Reading events over REST](docs/rest-event-reading.md): a machine caller reading a token's event stream, and which way to read it.
 - [Large payloads](docs/large-payloads.md): when a payload nears the size limit, or holds a document or file.
 - [Pairing skilj with Temporal](docs/temporal-integration.md): long-running, multi-step processes driven by Temporal around skilj.

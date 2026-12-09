@@ -1517,39 +1517,51 @@ async fn post_commands_trigger(
     // present but non-UTF-8 header value is treated the same as absent
     // rather than a hard error - this is a caller convenience, not a
     // load-bearing part of the request.
-    let idempotency_key = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok());
-    // A security-review finding on CrossContextRoute (docs/architecture.md
-    // §36): its own background task's internally-derived idempotency keys
-    // share this same table's namespace, unscoped by caller - reject a
-    // caller-supplied key that impersonates one before it ever reaches
-    // the shared idempotency lookup, rather than letting an ordinary
-    // Write-level caller pre-plant one and silently swallow a real route
-    // delivery. See `reject_reserved_idempotency_key`'s own doc comment.
-    event_store::reject_reserved_idempotency_key(idempotency_key)?;
+    let idempotency_key = headers
+        .get("Idempotency-Key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let span = tracing::Span::current();
+    span.record(
+        "bounded_context",
+        token.command_type.bounded_context.name.as_str(),
+    );
+    span.record("command_type", token.command_type.name.as_str());
 
-    let authorised = event_store::authorise_command_trigger(
+    // The reserved key prefix (a security-review finding on
+    // CrossContextRoute, docs/architecture.md §36),
+    // `authorise_command_trigger` and the approval gate, in
+    // `skilj_core::db::prepare_token_command`, which the agent tools
+    // share (§263).
+    let prepared = db::prepare_token_command(
+        &state.pool,
         &token,
         payload,
+        idempotency_key,
         body.correlation_id,
         body.causation_id,
-    )?;
-    let bounded_context_name = authorised.command_type.bounded_context.name.clone();
-    let span = tracing::Span::current();
-    span.record("bounded_context", bounded_context_name.as_str());
-    span.record("command_type", authorised.command_type.name.as_str());
-
-    let approval = db::route_approval_submission(
-        &state.pool,
-        &authorised,
-        idempotency_key,
         state.key_service.as_ref(),
         state.projection_dispatcher.payload_limits(),
         Timestamp::now(),
     )
     .await?;
-    if let Some(resolved) = approval_response(approval)? {
-        return Ok(Json(resolved));
-    }
+    let item = match prepared {
+        db::PreparedCommand::Queued(item) => item,
+        db::PreparedCommand::Proposal(id) => return Ok(Json(proposal_response(id))),
+        db::PreparedCommand::Deduplicated(triggered_event_sequences) => {
+            return Ok(Json(trigger_response(
+                db::SubmitCommandOutcome::Deduplicated {
+                    triggered_event_sequences,
+                },
+            )?))
+        }
+        _ => {
+            return Err(skilj_core::Error::Unsupported {
+                what: "PreparedCommand",
+            }
+            .into())
+        }
+    };
 
     // The full "optimistic decide, then locked submit" sequence -
     // docs/architecture.md §19's own "Problem 1"/"Problem 2" fixes
@@ -1571,14 +1583,14 @@ async fn post_commands_trigger(
             state.snapshot_dispatcher.as_ref(),
             &state.event_broadcaster,
             &state.event_cache,
-            &authorised.command_type,
-            &authorised.payload,
-            &authorised.client_id,
-            authorised.correlation_id.as_deref(),
-            authorised.causation_id.as_deref(),
+            &item.command_type,
+            &item.payload,
+            &item.client_id,
+            item.correlation_id.as_deref(),
+            item.causation_id.as_deref(),
             state.key_service.as_ref(),
             Timestamp::now(),
-            idempotency_key,
+            item.idempotency_key.as_deref(),
         )
         .await?;
 
@@ -1816,16 +1828,7 @@ fn approval_response(
                 triggered_event_sequences,
             })?)
         }
-        ApprovalSubmission::Proposal(id) => Some(CommandTriggerResponse {
-            accepted: false,
-            triggered_event_sequences: None,
-            rejection_reason: None,
-            rejection_kind: None,
-            deduplicated: false,
-            correlation_id: None,
-            pending_approval: true,
-            proposal_id: Some(id),
-        }),
+        ApprovalSubmission::Proposal(id) => Some(proposal_response(id)),
         _ => {
             return Err(skilj_core::Error::Unsupported {
                 what: "ApprovalSubmission",
@@ -1833,6 +1836,21 @@ fn approval_response(
             .into())
         }
     })
+}
+
+/// What `POST /v1/commands/trigger` answers for a command that became a
+/// pending proposal.
+fn proposal_response(id: String) -> CommandTriggerResponse {
+    CommandTriggerResponse {
+        accepted: false,
+        triggered_event_sequences: None,
+        rejection_reason: None,
+        rejection_kind: None,
+        deduplicated: false,
+        correlation_id: None,
+        pending_approval: true,
+        proposal_id: Some(id),
+    }
 }
 
 /// What `POST /v1/commands/trigger` answers for one command's outcome,

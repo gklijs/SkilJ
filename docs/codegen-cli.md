@@ -109,8 +109,9 @@ startup codes.
   `tag_on_sensitive_field`, `reserved_event_type_name`,
   `retractable_without_retractions`, `retractable_query_latest`,
   `reads_nothing_with_query`, `empty_query_item`, `query_latest_zero`,
-  `query_event_type_not_declared`, `query_tag_not_declared`, and from `import`
-  `no_events_for_bounded_context`.
+  `query_event_type_not_declared`, `query_tag_not_declared`,
+  `empty_description`, `empty_rejection_kind`, `duplicate_rejection_kind`, and
+  from `import` `no_events_for_bounded_context`.
 - Category `parse`: `unknown_field_type`, and `parse` itself.
 - The other whole-run codes: `io`, `generation`, `drift`, `usage`.
 

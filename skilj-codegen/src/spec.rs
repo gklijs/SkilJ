@@ -189,6 +189,18 @@ pub struct CommandTypeSpec {
     /// `retractions = true` (docs/architecture.md §235).
     #[serde(default)]
     pub retractable: bool,
+    /// `CommandType::agent_callable()` (docs/architecture.md §263): offered
+    /// as a tool to AI agents.
+    #[serde(default)]
+    pub agent_callable: bool,
+    /// `CommandType::description()`: what the agent tool says it does;
+    /// absent falls back to the payload's description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// `CommandType::rejection_kinds()`: the kinds `decide()` may reject
+    /// with, named in the agent tool's description. Documentation only.
+    #[serde(default)]
+    pub rejection_kinds: Vec<String>,
 }
 
 /// One consistency query item. `tags` names keys of the command type's
@@ -636,6 +648,30 @@ pub(crate) fn validate_detailed(spec: &BoundedContextSpec) -> Vec<crate::Validat
                 format!("{what}: reads_nothing reads no events, so it can't have query items too"),
             );
         }
+        if command
+            .description
+            .as_deref()
+            .is_some_and(|d| d.trim().is_empty())
+        {
+            problems.push(
+                "empty_description",
+                format!("{what}: description is empty; give it text, or leave it out"),
+            );
+        }
+        let mut kinds = std::collections::BTreeSet::new();
+        for kind in &command.rejection_kinds {
+            if kind.trim().is_empty() {
+                problems.push(
+                    "empty_rejection_kind",
+                    format!("{what}: rejection_kinds has an empty kind"),
+                );
+            } else if !kinds.insert(kind.as_str()) {
+                problems.push(
+                    "duplicate_rejection_kind",
+                    format!("{what}: rejection_kinds names {kind:?} twice"),
+                );
+            }
+        }
         for (index, item) in command.query.iter().enumerate() {
             let item_what = format!("{what}: query item {}", index + 1);
             problems.context = item_what.clone();
@@ -858,6 +894,9 @@ mod tests {
             ("retractable_without_retractions", model(&format!("{COMMAND}retractable = true\n"))),
             ("retractable_query_latest", format!("bounded_context = \"shop\"\nretractions = true\n{COMMAND}retractable = true\n[[command_type.query]]\ntags = [\"id\"]\nlatest = 1\n")),
             ("reads_nothing_with_query", model(&format!("{COMMAND}reads_nothing = true\n[[command_type.query]]\ntags = [\"id\"]\n"))),
+            ("empty_description", model(&format!("{COMMAND}agent_callable = true\ndescription = \" \"\n"))),
+            ("empty_rejection_kind", model(&format!("{COMMAND}rejection_kinds = [\"\"]\n"))),
+            ("duplicate_rejection_kind", model(&format!("{COMMAND}rejection_kinds = [\"a\", \"b\", \"a\"]\n"))),
             ("empty_query_item", model(&format!("{COMMAND}[[command_type.query]]\n"))),
             ("query_latest_zero", model(&format!("{COMMAND}[[command_type.query]]\ntags = [\"id\"]\nlatest = 0\n"))),
             ("query_event_type_not_declared", model(&format!("{COMMAND}[[command_type.query]]\nevent_types = [\"Missing\"]\n"))),

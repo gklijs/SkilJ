@@ -6,15 +6,34 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "../README.md"
-description = "Read-only MCP servers (stdio) for debugging a running skilj application: its bounded contexts, events and command histories. Used by skilj-inspector and skilj's `mcp` feature; for local and development databases, never production."
+description = "MCP servers for skilj: read-only servers (stdio) for debugging a running application on a development database, and the agent tools that submit its commands, served over Streamable HTTP by skilj's `mcp` feature."
 keywords = ["event-sourcing", "mcp", "postgres", "debugging", "skilj"]
 categories = ["database", "development-tools::debugging"]
+
+[features]
+default = []
+# docs/architecture.md §263: the Streamable HTTP transport (`http`), which
+# skilj's `mcp` feature enables for its agent endpoint. skilj-inspector,
+# which serves only the read-only stdio server, doesn't.
+http = ["dep:axum"]
 
 [dependencies]
 skilj-core.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
+# docs/architecture.md §263: the agent tools log internal failures and
+# panics instead of answering them, and stamp submissions with the time.
+tracing.workspace = true
+jiff.workspace = true
+axum = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Only to make a database error for the agent tools' error mapping test.
+sqlx.workspace = true
+# The Streamable HTTP transport's tests drive its router in process.
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
 
 [lints]
 workspace = true

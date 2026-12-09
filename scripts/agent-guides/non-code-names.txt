@@ -47,6 +47,7 @@ with_subject
 # Configuration and declaration keys.
 application_version
 blind_index_key
+agent_callable
 blob_orphan_grace
 bootstrap_secret
 can_read_sensitive
@@ -57,6 +58,7 @@ max_blob_bytes
 payload_limits
 previous_blind_index_keys
 reads_nothing
+rejection_kinds
 rest_trigger_allowed
 schema_version
 subject_field

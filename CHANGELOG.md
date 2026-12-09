@@ -190,6 +190,37 @@ README.md, "Status and stability").
 
 ### Added
 
+- Commands as AI-agent tools (#229, docs/architecture.md §263,
+  docs/ai-agents.md). `CommandType` gains the provided methods
+  `agent_callable()` (default `false`), `description()` and
+  `rejection_kinds()`, and a `.skilj.toml` `[[command_type]]` the keys of
+  the same names; nothing is stored and the schema is unchanged. A marked
+  command is a tool `<bounded_context>-<CommandName>` whose input is
+  `{payload, idempotency_key?}`, with a self-contained schema (no `$ref`,
+  `$defs` or `$schema`). `build()` refuses a marked command whose tool name
+  is invalid or over 64 characters, or whose payload is recursive
+  (`agent_tool_refused`). `SkiljBuilder::agent_tool_definitions()` returns
+  the definitions as JSON without a database, and the `mcp` binary prints
+  them with `mcp agent-tools`. Behind the `mcp` feature,
+  `Skilj::agent_router()` serves them over MCP's Streamable HTTP transport
+  at `POST /v1/mcp` (JSON answers, no SSE, stateless, `403` for a request
+  with an `Origin` header) for a JWT's Role, authorized exactly as GraphQL's
+  `submitCommand`, or a `CommandToken`, authorized exactly as
+  `POST /v1/commands/trigger`; a call submits through the usual pipeline
+  and answers accepted, deduplicated, pending approval, or rejected with its
+  kind. `SkiljBuilder::agent_endpoint_url` turns on OAuth discovery
+  (RFC 9728 metadata, a `resource_metadata` challenge) and then accepts
+  only JWTs whose `aud` is that URL (`agent_endpoint_url_invalid`,
+  `agent_endpoint_needs_identity_provider`). skilj-demo marks
+  `DepositMoney` and `WithdrawMoney` and serves the endpoint. In Rust:
+  `Tool::name` returns `String`, `Server::tool_names` `Vec<String>`, and
+  `skilj-mcp` gains `Server::handle_message`,
+  `Server::hide_failure_details`, the `agent` module and, behind its new
+  `http` feature, the `http` module; `skilj_core` gains `agent_tools` and
+  `db::prepare_role_command`, `db::prepare_token_command` and
+  `db::role_access_mapping`, which GraphQL and REST now share with the
+  agent tools. New codegen codes: `empty_description`,
+  `empty_rejection_kind`, `duplicate_rejection_kind`.
 - Read-only MCP servers for debugging a running application (#227,
   docs/architecture.md §262), for local and development databases, never
   production. A new crate, `skilj-mcp`, holds the protocol (MCP over
