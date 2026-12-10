@@ -12,7 +12,7 @@
 #   (scripts/template-generate.sh), for both variants; the steps below run
 #   on the default one, rust.
 # - guides, test: run as written in that generated project. The guides step
-#   must leave a link to each of the six guides in .claude/skills and
+#   must leave a link to each of the seven guides in .claude/skills and
 #   .agents/skills.
 # - run: started as written by scripts/template-quickstart.sh, which runs the
 #   printed commands; --no-run skips it.
@@ -128,7 +128,7 @@ export NAME
 (cd .. && eval "$(step guides)") >"$work/guides.out" || { cat "$work/guides.out" >&2; fail "the guides step failed"; }
 grep -q '/agent-guides$' "$work/guides.out" || fail "the guides step didn't print the guides directory"
 for skills in .claude/skills .agents/skills; do
-    for guide in skilj skilj-bootstrap skilj-event-modeling skilj-large-payloads skilj-temporal skilj-uniqueness; do
+    for guide in skilj skilj-agents skilj-bootstrap skilj-event-modeling skilj-large-payloads skilj-temporal skilj-uniqueness; do
         [[ -L "$skills/$guide" && -f "$skills/$guide/SKILL.md" ]] || fail "the guides step left no link $skills/$guide"
     done
 done

@@ -72,9 +72,9 @@ bash scripts/skilj-guides.sh --link
 
 It resolves the project's dependencies, so the first run downloads the
 crates. Check: it printed a directory ending in `agent-guides`, and
-`.claude/skills/` and `.agents/skills/` each have six links whose names start
-with `skilj`. The links are in `.gitignore`: they point into the Cargo
-registry of this machine.
+`.claude/skills/` and `.agents/skills/` each have one link per guide, each
+name starting with `skilj`. The links are in `.gitignore`: they point into
+the Cargo registry of this machine.
 
 ## 3. Run the quickstart
 

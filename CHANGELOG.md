@@ -411,6 +411,23 @@ README.md, "Status and stability").
   had drifted (it missed 64 sections). An `llms.txt` at the repository root
   maps the documentation for agents; its links and the index's are checked
   like the agent guides' (docs/architecture.md §261, issue #228).
+- A seventh agent guide, `skilj-agents`, for an application whose commands an
+  AI agent issues: which agent, run and tool call caused a command and its
+  events (a Role per agent as `client_id`, the run as `correlationId`, the
+  tool call as `causationId`), how to find them afterwards, and a person
+  approving what the agent proposes - the answers, the retry rules, and what
+  the agent sees of an approved, rejected, expired or retracted proposal.
+  docs/ai-agents.md has the same for people, and
+  `skilj-demo/tests/agent_refunds.rs` is the worked example
+  (docs/architecture.md §264, issue #230).
+- Withdrawing one's own command proposal was documented as always allowed.
+  It is allowed even where self-approval isn't, but it is `rejectCommand`,
+  which needs an Admin grant (and the type's approval role, when set), so a
+  proposer with only a write grant, an AI agent for one, can't withdraw it.
+  The skilj guide's command-type reference, docs/authorization.md §6,
+  docs/architecture.md §214 and the rustdoc of
+  `CommandType::approval_allows_self_approval` and `CommandApprovalPolicy`
+  say so now.
 
 ## [0.4.0] - 2026-11-13
 

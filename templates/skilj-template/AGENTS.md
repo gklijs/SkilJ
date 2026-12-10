@@ -142,6 +142,7 @@ Read `README.md` there first, then only the guide the task needs:
 | A value that must be unique | `skilj-uniqueness/SKILL.md` |
 | A file, a document, a payload over the limit | `skilj-large-payloads/SKILL.md` |
 | A long-running process, with Temporal | `skilj-temporal/SKILL.md` |
+| An AI agent issues the commands: provenance, a person approving what it proposes | `skilj-agents/SKILL.md` |
 | A command is rejected and the error doesn't say why | the `mcp` server (above), then `skilj/SKILL.md` |
 
 An error's `hint` and `guide` next to its `code` (a GraphQL error's

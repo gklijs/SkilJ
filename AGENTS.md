@@ -62,7 +62,7 @@ Every public enum of the library crates is `#[non_exhaustive]` (docs/architectur
 
 ## Guides for application authors
 
-This file is for work on skilj itself. What an agent needs to build an application with skilj is in `skilj/agent-guides/`: six skills, shipped inside the `skilj` crate, and linked from `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex). Edit them there, never through a copy (docs/architecture.md §248, docs/agent-guidance.md).
+This file is for work on skilj itself. What an agent needs to build an application with skilj is in `skilj/agent-guides/`: seven skills, shipped inside the `skilj` crate, and linked from `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex). Edit them there, never through a copy (docs/architecture.md §248, docs/agent-guidance.md).
 
 ```sh
 node scripts/agent-guides/check.mjs

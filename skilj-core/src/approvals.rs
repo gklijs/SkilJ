@@ -35,7 +35,8 @@ pub struct CommandApprovalPolicy {
     /// able to wave their own proposal through - under any of their Roles.
     /// Turn it on for a type where that is acceptable (a single-user
     /// setup, say). Rejecting - withdrawing - one's own proposal is
-    /// always allowed.
+    /// allowed regardless, to a proposer that has what any rejection
+    /// needs: an Admin grant, and `approver_role` when set.
     pub allow_self_approval: bool,
 }
 

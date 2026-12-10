@@ -316,10 +316,14 @@ runs `approveCommand` or `rejectCommand` over GraphQL, and
 `commandProposals` lists what is waiting. Approval runs the ordinary
 submission, so `decide()` sees the state at approval time and can still
 reject. The proposer can't approve their own proposal unless
-`approval_allows_self_approval()` says so, and can always withdraw it.
-`approval_role()` also requires the approver's `Role.name` to match. A
-proposal past its deadline is recorded as expired. `docs/authorization.md`
-section 6 has the full sequence.
+`approval_allows_self_approval()` says so. Withdrawing one is
+`rejectCommand`: the proposer may, even where self-approval is off, but
+only with what every rejection needs, an Admin grant and the
+`approval_role()` when set. A caller with only a write grant, an AI agent
+for one, can't withdraw its own proposal. `approval_role()` also requires
+the approver's `Role.name` to match. A proposal past its deadline is recorded as expired.
+`docs/authorization.md` section 6 has the full sequence; the
+`skilj-agents` skill has an agent proposing and a person approving.
 
 ## `required_role()` - an extra caller-facing gate
 
