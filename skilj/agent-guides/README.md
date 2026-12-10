@@ -16,6 +16,7 @@ description of when it applies, and `references/` it sends you to.
 | A value that must be unique: an email address, a username, an order number | [skilj-uniqueness/SKILL.md](skilj-uniqueness/SKILL.md) |
 | A file, document or image; a payload over the limit | [skilj-large-payloads/SKILL.md](skilj-large-payloads/SKILL.md) |
 | A long-running process across systems, with Temporal | [skilj-temporal/SKILL.md](skilj-temporal/SKILL.md) |
+| An AI agent issues the commands: which agent, run and tool call did what; a person approves what it proposes | [skilj-agents/SKILL.md](skilj-agents/SKILL.md) |
 
 ## Finding this directory from an application
 

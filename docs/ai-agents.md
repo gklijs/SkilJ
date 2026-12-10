@@ -232,7 +232,10 @@ application's log, never to the agent, and so does a `decide()` that panics.
 A command that needs approval (`requires_approval`) answers
 `pending_approval`: a person approves or rejects the proposal later over
 GraphQL ([authorization.md §6](authorization.md#6-commands-that-need-approval)).
-The agent shouldn't submit it again.
+The agent shouldn't submit it again: a retry with the same key answers the
+same proposal while it is open, but after a rejection the same key makes a
+new proposal. The agent can't list its proposals, so it learns the outcome
+from a projection; see [A person approves what an agent proposes](#a-person-approves-what-an-agent-proposes).
 
 ## Idempotency
 
@@ -303,6 +306,101 @@ A call the model makes then carries `{payload, idempotency_key?}`: submit
 `payload` as the command's payload and the key as its idempotency key, over
 REST or GraphQL.
 
+## Provenance: who, which run, which tool call
+
+Afterwards you'll want to know which agent did something, in which run or
+conversation, from which tool call, and with which model. Here is where
+each goes today:
+
+| What | Where | How |
+| --- | --- | --- |
+| The agent | Its credential | skilj stamps the Role's (or `CommandToken`'s) id as `client_id` on every command, every event it triggers, and every proposal |
+| The run or conversation | `correlationId` | Supplied by the caller over GraphQL (`submitCommand`, `submitCommands`) and REST (`POST /v1/commands/trigger` and its batch); kept on the command, its events, and a proposal and its approved command |
+| The tool call | `causationId` | Supplied on the same calls; kept on the command and a proposal |
+| The model | Nowhere yet | |
+
+- Give each agent a Role of its own, so `client_id` names it. A proposal
+  that a person approves still runs as the agent: the command and its
+  events carry the agent's `client_id`, and the approver is the proposal's
+  `decidedByRoleId`.
+- Both ids are opaque, at most 200 characters (`correlation_id_too_long`
+  otherwise; a proposal is only checked when it is approved, and then stays
+  pending, so keep them short). Without a `correlationId` skilj generates
+  one. An event's
+  `causationId` is the id of its command, so the tool call is one hop back,
+  on the command.
+- Over MCP the agent can supply neither: an accepted call answers the
+  generated correlation id, and a proposal made over MCP has none, so its
+  approved command gets a new one. Use GraphQL or REST when the run must be
+  recorded.
+- Don't put these ids in the payload or tags: those are the domain's, and
+  end up in decisions and projections.
+
+To find what an agent did, a Role with an Admin grant uses `queryEvents`
+or `countEvents` with `correlationId` (the events of a run), `inspectEvent`
+(one event's correlation and causation ids), `fetchCommands` with
+`correlationId` (the commands' ids and payloads, not their metadata) and
+`commandProposals` (`proposedBy`, `decidedByRoleId`). REST `GET /v1/events`
+shows each event's client, correlation and causation ids and filters by
+`correlationId`; so does the debugging MCP server's `read_events`, without
+the filter. Nothing filters by `client_id`, GraphQL doesn't show it on
+events or commands, and a command's `causationId` is shown nowhere: it is
+only in the database.
+
+## A person approves what an agent proposes
+
+Mark the command `requires_approval` (in Rust; a `.skilj.toml` has no key
+for it) as well as `agent_callable`. The agent's call is then stored as a
+proposal and answers `{outcome: "pending_approval", proposal_id}`; a person
+with an Admin grant approves or rejects it over GraphQL
+([authorization.md §6](authorization.md#6-commands-that-need-approval)).
+Approval runs `decide()` against the state at approval time, so it can
+still reject.
+
+An agent with only a write grant can't list proposals or read events: both
+need an Admin grant. What it can read is a projection, with any grant on
+the bounded context, so give it one keyed by an id it chooses in the
+payload (a refund id, say), and let it read that over GraphQL:
+
+| What happened | What the agent sees | What an Admin sees |
+| --- | --- | --- |
+| Waiting | `pending_approval`, a `proposal_id` | `commandProposals`: `PENDING`, `proposedBy` the agent |
+| Approved | The projection updated; a retry with its key answers `deduplicated: true` | `APPROVED`, `decidedByRoleId`, `commandId` |
+| Rejected by the approver | The projection unchanged | `REJECTED`, `rejectionReason` |
+| Rejected by `decide()` at approval | The projection unchanged | `REJECTED`, `rejectionKind` |
+| Past its deadline | The projection unchanged | `EXPIRED`; approving answers `command_proposal_expired` |
+| Approved, then retracted by a person | The projection takes it out, if it folds retractions | `inspectEvent`: `retractedBy` |
+
+Retrying with the same idempotency key:
+
+- while the proposal is pending or being approved, it answers the same
+  `proposal_id`;
+- once approved, it answers the approved command's events with
+  `deduplicated: true`, for as long as the key is kept
+  (`idempotency_key_retention`, 48 hours by default); after that it makes a
+  new proposal;
+- once rejected, it makes a new proposal;
+- past its deadline, a proposal stays pending until an Admin lists
+  proposals or tries to decide one, so until then the key answers the old
+  `proposal_id`, which can't be approved. Use a new key to propose again.
+
+So retry only after a transport failure, never to poll.
+
+Withdrawing a pending proposal is `rejectCommand`, which needs an Admin
+grant (and the type's `approval_role`, when set), proposer or not. An agent
+with only a write grant can't withdraw its own proposal; it is refused with
+`grant_not_active`.
+
+To take back the event of an approved command, a person submits a
+correction command that emits a retraction
+([Correcting what an agent did](#correcting-what-an-agent-did)).
+
+The guide for an application author's coding agent is
+[`skilj-agents`](../skilj/agent-guides/skilj-agents/SKILL.md), and
+[`skilj-demo/tests/agent_refunds.rs`](../skilj-demo/tests/agent_refunds.rs)
+tests every row above. The design is in
+[architecture.md §264](architecture.md#agent-provenance).
+
 ## What isn't done
 
 No SSE stream, sessions or server-initiated messages; no browser clients
@@ -310,3 +408,9 @@ No SSE stream, sessions or server-initiated messages; no browser clients
 no separate authorization-server setting when the token issuer differs from
 the discovery document's; no batch tool; no MCP resources or prompts. See
 §263.
+
+For agents' provenance and approvals (§264): no place for the model, and no
+first-class one for a run or a tool call; no correlation or causation id
+over MCP; no length check on a proposal's ids before its approval; no way
+for a proposer to read its own proposals or withdraw one;
+no filter on `client_id`, which GraphQL doesn't show on events or commands.

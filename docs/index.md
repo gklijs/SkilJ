@@ -24,7 +24,7 @@ Git tag matching your dependency when working with an older release.
 | Write and test domain rules | [Wallet tests](../templates/skilj-template/tests/wallet_fixture.rs), [fixture API](https://docs.rs/skilj-test-fixture) |
 | Implement traits or configure a server | [skilj API](https://docs.rs/skilj), [domain API](https://docs.rs/skilj-core) |
 | Configure roles, tokens and protected fields | [Authorization flows](authorization.md) |
-| Let an AI agent submit commands as tools (MCP, function calling) | [skilj behind an AI agent](ai-agents.md) |
+| Let an AI agent submit commands as tools (MCP, function calling); record which agent and run did what; have a person approve what it proposes | [skilj behind an AI agent](ai-agents.md) |
 | Consume events over REST | [Event reading](rest-event-reading.md) |
 | Store documents or other large bytes | [Payload limits and blobs](large-payloads.md) |
 | Coordinate a long-running external process | [Temporal integration](temporal-integration.md) |

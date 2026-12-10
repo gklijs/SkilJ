@@ -275,3 +275,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§261](architecture.md#architecture-index) An index of the sections, and an llms.txt (issue #228)
 - [§262](architecture.md#mcp-server) A read-only MCP server for debugging a running app (issue #227)
 - [§263](architecture.md#agent-tools) Commands as AI-agent tools (issue #229)
+- [§264](architecture.md#agent-provenance) Provenance and propose-then-approve for agents (issue #230)

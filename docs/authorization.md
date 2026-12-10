@@ -256,6 +256,15 @@ the approval outcome is being finalized. An Admin on the bounded context
 can see the current status in GraphQL `commandProposals`. REST submission
 continues to return `pendingApproval` and `proposalId`.
 
+`commandProposals`, `approveCommand` and `rejectCommand` all need an Admin
+grant on the bounded context, and deciding also needs the type's
+`approval_role` when it names one. That holds for withdrawing one's own
+proposal too: it is `rejectCommand`, allowed even where self-approval
+isn't, but a proposer with only a write grant (an AI agent with a Role of
+its own, say) can neither see its proposals nor withdraw one, and is
+refused with `grant_not_active`. docs/ai-agents.md has what such an agent
+sees of each outcome.
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -273,7 +282,7 @@ sequenceDiagram
     S->>S: Admin grant on the context?<br/>approval_role matches Role.name, if set?
     S->>S: Is the approver the proposer?<br/>Refused unless the type allows self-approval
     S->>P: Claim: pending to approving (conditional UPDATE)
-    S->>S: Run the ordinary pipeline, as the proposer's client id,<br/>idempotency key skilj-approval:proposalId
+    S->>S: Run the ordinary pipeline, as the proposer's client id,<br/>under the proposer's idempotency key, or skilj-approval:proposalId
     alt decide() accepts
         S->>P: approved, command_external_id
     else decide() rejects
@@ -290,7 +299,7 @@ stateDiagram-v2
     approving --> approved: decide() accepts
     approving --> rejected: decide() rejects at approval
     approving --> pending: transient failure releases the claim
-    pending --> rejected: rejectCommand (withdrawing your own is always allowed)
+    pending --> rejected: rejectCommand (by an Admin, the proposer included)
     pending --> expired: approval deadline passes
     pending --> forgotten: forgetSubject for a subject in its sensitive fields
     approved --> [*]

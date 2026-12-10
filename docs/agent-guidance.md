@@ -116,7 +116,7 @@ a symlink to a skill directory, and then load a guide by its description
 when a task calls for it. The links are in the project's `.gitignore`:
 they point into the machine's Cargo registry.
 
-In this repository the same six guides are linked from `.claude/skills/`
+In this repository the same seven guides are linked from `.claude/skills/`
 and `.agents/skills/`, so a session here has them as before.
 
 A project that wasn't generated from the template can copy `AGENTS.md` and
@@ -213,11 +213,13 @@ default one: `import-model` makes a `.skilj.toml` of its own,
 runs once because its Temporal setup doesn't depend on how the types are
 written.
 
-So every guide is exercised by a task: `skilj` by four,
+So every guide but one is exercised by a task: `skilj` by four,
 `skilj-uniqueness` by `unique-email`, `skilj-large-payloads` by
 `attach-document`, `skilj-event-modeling` by `import-model`,
 `skilj-temporal` by `retry-idempotent` and `temporal-activity`, and
 `skilj-bootstrap` by `second-context` (architecture.md §257).
+`skilj-agents` has no task yet: its worked example is
+`skilj-demo/tests/agent_refunds.rs` (architecture.md §264).
 
 Some of it isn't checked over the wire, because a project from the
 template can't: skilj has no REST route that reads a projection, and a

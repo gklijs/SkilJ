@@ -43,6 +43,8 @@ tag_mappings
 try_from_event
 under_lock
 with_subject
+requires_approval
+approval_role
 
 # Configuration and declaration keys.
 application_version
@@ -66,10 +68,18 @@ subject_key
 subject_tag
 tag_key
 addressee_field
+agent_endpoint_url
+idempotency_key
+idempotency_key_retention
 
 # Payload fields, columns and tables.
 account_id
 causation_id
+client_id
+correlation_id
+decided_by_role_id
+external_subject
+refund_id
 consistency_tags
 course_id
 deadline_at
@@ -94,3 +104,9 @@ command_history
 read_events
 reconciliation_state
 replay_command
+
+# What the agent endpoint and GraphQL answer a proposal and its rejection
+# (docs/ai-agents.md): a result's fields and a decision's label, no codes.
+pending_approval
+proposal_id
+rejected_by_approver
