@@ -617,6 +617,97 @@ fn a_dropped_cleanup_server_removes_its_files_only_in_its_turn() {
     });
 }
 
+/// The major `postgres`'s server runs, from `server_version_num`.
+async fn server_major(postgres: &skilj::local::LocalPostgres) -> u32 {
+    let pool = skilj_core::db::connect(postgres.database_url())
+        .await
+        .unwrap();
+    let number: String = sqlx::query_scalar("SHOW server_version_num")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    number.parse::<u32>().unwrap() / 10_000
+}
+
+fn pg_version(data_dir: &std::path::Path) -> String {
+    std::fs::read_to_string(data_dir.join("PG_VERSION"))
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+/// docs/architecture.md §266: a new data directory is created and run on
+/// PostgreSQL 19 (`postgres_version`). The embedded backend only: as root,
+/// local mode runs whichever system Postgres is installed.
+#[test]
+fn a_new_data_directory_runs_19() {
+    if running_as_root() {
+        return;
+    }
+    let scratch = Scratch::new();
+    runtime().block_on(async {
+        let data_dir = scratch.data_dir("new-19");
+        let postgres = skilj::local::LocalPostgres::start(config(&data_dir, "skilj_new", false))
+            .await
+            .unwrap();
+        assert_eq!(pg_version(&data_dir), "19");
+        assert_eq!(server_major(&postgres).await, 19);
+        postgres.shutdown().await.unwrap();
+    });
+}
+
+/// docs/architecture.md §266: a data directory an earlier release created
+/// on PostgreSQL 18 (pinned to 18.6.0) keeps running on 18.6.0, opened
+/// unchanged, by `start` and by `start_existing`. Embedded backend only, as
+/// above.
+#[test]
+fn an_existing_18_data_directory_stays_on_18() {
+    if running_as_root() {
+        return;
+    }
+    let scratch = Scratch::new();
+    runtime().block_on(async {
+        let data_dir = scratch.data_dir("kept-18");
+        // The cluster an earlier release made: `postgresql_embedded` on
+        // 18.6.0, with local mode's own password file.
+        let password_file = skilj::local::password_file(&data_dir);
+        let password = skilj::local::load_or_create_password(&password_file).unwrap();
+        let mut settings = postgresql_embedded::Settings::new();
+        settings.version = postgresql_embedded::VersionReq::parse("=18.6.0").unwrap();
+        settings.data_dir = data_dir.clone();
+        settings.password_file = password_file;
+        settings.username = "postgres".to_string();
+        settings.password = password;
+        settings.host = "127.0.0.1".to_string();
+        settings.temporary = false;
+        settings.timeout = Some(std::time::Duration::from_secs(60));
+        let mut earlier = postgresql_embedded::PostgreSQL::new(settings);
+        earlier.setup().await.unwrap();
+        earlier.start().await.unwrap();
+        earlier.create_database("skilj_kept").await.unwrap();
+        earlier.stop().await.unwrap();
+        drop(earlier);
+        assert_eq!(pg_version(&data_dir), "18");
+
+        let postgres = skilj::local::LocalPostgres::start(config(&data_dir, "skilj_kept", false))
+            .await
+            .expect("an 18 data directory starts on 18");
+        assert_eq!(server_major(&postgres).await, 18);
+        postgres.shutdown().await.unwrap();
+        assert_eq!(pg_version(&data_dir), "18");
+
+        let existing =
+            skilj::local::LocalPostgres::start_existing(config(&data_dir, "skilj_kept", false))
+                .await
+                .unwrap()
+                .expect("the existing 18 data");
+        assert_eq!(server_major(&existing).await, 18);
+        existing.shutdown().await.unwrap();
+        assert_eq!(pg_version(&data_dir), "18");
+    });
+}
+
 /// Overlapping starts on a new data directory, without `cleanup` (OP-28):
 /// whichever wins keeps answering. (Overlapping each other, not other
 /// tests' starts: [`Scratch`].)

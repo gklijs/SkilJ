@@ -6,7 +6,7 @@
 [![MSRV 1.95](https://img.shields.io/badge/MSRV-1.95-blue.svg)](Cargo.toml)
 [![license: MIT OR Apache-2.0](https://img.shields.io/crates/l/skilj.svg)](#license)
 
-`skilj` is a Rust library for building event-sourced applications backed by Postgres 15–18. You define
+`skilj` is a Rust library for building event-sourced applications backed by Postgres 15–19. You define
 your domain as **events** (facts that happened) and **commands** (requests to make something
 happen), and `skilj` handles storage, consistency checking, and exposing it all over GraphQL and
 REST — so you can focus on the domain logic itself.
@@ -219,8 +219,10 @@ way, as experimental sources: see [Bring your modeling tool](docs/modeling-tools
   step of its own ([deployment guide](docs/deployment.md#upgrade-with-a-restore-plan)). Take a backup
   before upgrading production; there is no tool to go back to an older schema.
 - **Minimum supported Rust version: 1.95**, checked in CI. Raising it is a minor-release change.
-- **PostgreSQL 15–18**, using current minor releases. CI runs the full suite on 17 and
-  focused compatibility checks on 15 and 18. See the [support policy and coverage](docs/postgres-compatibility.md).
+- **PostgreSQL 15–19**, using current minor releases. CI runs the full suite on 17 and
+  focused compatibility checks on 15, 18 and 19. See the [support policy and coverage](docs/postgres-compatibility.md).
+  Local mode's embedded Postgres creates new data directories on 19.0.0 and keeps 18 ones on 18.6.0
+  ([local mode](docs/postgres-compatibility.md#local-mode)).
 - **Which crates the promise covers.** `skilj`, `skilj-core`, `skilj-rest`, `skilj-codegen`,
   `skilj-test-fixture`, `skilj-blob-s3` and the bridges (`skilj-kafka`, `skilj-amqp`,
   `skilj-nats`, `skilj-temporal`). `skilj-tui` and `skilj-inspector` are tools: their command

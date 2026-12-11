@@ -6,8 +6,13 @@ its development bootstrap before exposing an application to other users.
 
 ## Database and startup
 
-Use Postgres 15 or later. Set `DATABASE_URL` in the application's environment
-and build without the `local` feature when embedded Postgres is unwanted.
+Use Postgres 15 through 19 ([support policy](postgres-compatibility.md)). Set
+`DATABASE_URL` in the application's environment and build without the `local`
+feature when embedded Postgres is unwanted. Local mode's embedded Postgres
+creates a new data directory on PostgreSQL 19.0.0 and keeps one an earlier
+release created on 18 on 18.6.0; as root it runs the system's Postgres instead.
+Moving an 18 data directory to 19 is a dump and restore
+([local mode](postgres-compatibility.md#local-mode)).
 The [template Dockerfile](../templates/skilj-template/Dockerfile) builds
 that mode. Its scratch image contains the binary and CA bundle; inspect
 it through logs rather than an interactive shell.
@@ -238,14 +243,15 @@ the final status for every recorded ID before rerunning migration.
 
 ### Upgrading from 0.2 to 0.3
 
-Requires Postgres 15 or later. The first startup interns historical tags
+Requires Postgres 15 or later (supported now: 15 through 19). The first startup interns historical tags
 while locking event writes, so large histories need a maintenance window.
 Sensitive projections need `Projection::SUBJECT_KEY` for decryption.
 
 Mixed application versions beyond a declared pair are untested; see
 [coverage limits](../CONTRIBUTING.md#what-the-tests-do-and-dont-verify).
-Local use of Postgres 15+ is not a multi-major CI guarantee either; the full
-suite runs against Postgres 17. The design behind the preflight is in
+Local use of Postgres 15 through 19 is not a multi-major CI guarantee either;
+the full suite runs against Postgres 17, with focused compatibility jobs on 15,
+18 and 19. The design behind the preflight is in
 [upgrade-preflight-design.md](upgrade-preflight-design.md).
 
 ## Shutdown and capacity

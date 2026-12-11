@@ -18,9 +18,12 @@
 #      A tag without skilj-core/src/preflight.rs (0.3.0 and older) is level 0;
 #   4. this workspace starts once more.
 #
-# Both templates use local mode's embedded Postgres, with one data directory:
-# the older release must pin the same Postgres major as this one
-# (skilj::local::postgres_version). The older release is built from its git
+# Both templates use local mode's embedded Postgres, with one data directory,
+# which this workspace opens on the major that created it: the older release
+# (v0.4.0 pins 18.6.0) creates it on 18, and every start of this workspace
+# must run it on 18 too - checked from PG_VERSION and from the running
+# server's server_version_num - rather than on the 19 a new data directory
+# gets (docs/architecture.md §266). The older release is built from its git
 # tag's template against the crates it names on crates.io, so the tag has to
 # be present locally (CI fetches it).
 #
@@ -223,6 +226,25 @@ wallet_sql() {
         -U postgres -d skilj -qAt -v ON_ERROR_STOP=1 -c "$1"
 }
 
+# The major of the server running now, as it answers itself.
+server_major() {
+    local number
+    number="$(wallet_sql 'SHOW server_version_num')" || return 1
+    [[ "$number" =~ ^[0-9]+$ ]] || return 1
+    echo $((number / 10000))
+}
+
+# The data directory is still on the major the older release created it on,
+# and the server running now - the one $1 started - serves it on that major.
+same_major() {
+    local who="$1" running
+    [[ "$(<"$data/PG_VERSION")" == "$data_major" ]] ||
+        fail "the data directory's PG_VERSION changed from $data_major after $who started"
+    running="$(server_major)" || fail "could not read the server version after $who started"
+    [[ "$running" == "$data_major" ]] ||
+        fail "$who ran the $data_major data directory on PostgreSQL $running"
+}
+
 events_snapshot() {
     wallet_sql "SELECT pg_relation_filenode('bc_wallet.events');
                 SELECT sequence, xmin::text FROM bc_wallet.events ORDER BY sequence;"
@@ -240,6 +262,12 @@ send() {
 
 echo "check-upgrade-pair: $from on an empty database"
 start "$old_server" old || fail "$from didn't start on an empty database"
+data_major="$(<"$data/PG_VERSION")"
+# Local mode opens 18 and 19 data directories (skilj::local's pins).
+[[ "$data_major" == 18 || "$data_major" == 19 ]] ||
+    fail "$from created a PostgreSQL ${data_major:-?} data directory; this workspace opens 18 and 19 only"
+same_major "$from"
+echo "check-upgrade-pair: $from created a PostgreSQL $data_major data directory"
 for _ in 1 2 3 4; do
     reply="$(send DEPOSIT 100)"
     [[ "$reply" == *'"accepted":true'* ]] || fail "$from rejected a deposit: $reply"
@@ -250,6 +278,7 @@ stop
 
 echo "check-upgrade-pair: this workspace upgrades it"
 start "$new_server" new || fail "this workspace didn't start on $from's database"
+same_major "this workspace"
 events_after="$(events_snapshot)" || fail "could not inspect events after the upgrade"
 [[ "$events_after" == "$events_before" ]] || fail "the upgrade rewrote existing wallet events"
 constraints="$(wallet_sql "
@@ -293,6 +322,7 @@ fi
 
 echo "check-upgrade-pair: this workspace starts again"
 start "$new_server" new-again || fail "this workspace didn't start again"
+same_major "this workspace"
 stop
 
 if $expect_compatible; then

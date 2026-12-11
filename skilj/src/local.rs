@@ -1,11 +1,11 @@
 //! issue #100 - a supported single-user local mode.
 //!
 //! `postgresql_embedded` (already used by the test harnesses) starts a
-//! real Postgres 18 server in a data directory of this process's own,
-//! creates one database, and hands back its URL. Nothing here is a
-//! different storage engine or an in-memory shortcut: it is the same
-//! Postgres schema, migrations and behaviour as a production deployment,
-//! with the server owned by this process.
+//! real Postgres server (19 for a new data directory, below) in a data
+//! directory of this process's own, creates one database, and hands back
+//! its URL. Nothing here is a different storage engine or an in-memory
+//! shortcut: it is the same Postgres schema, migrations and behaviour as a
+//! production deployment, with the server owned by this process.
 //!
 //! The data directory persists between runs by default (`cleanup: false`);
 //! `cleanup: true` deletes it when
@@ -43,14 +43,23 @@
 //! `<data_dir>.pgpass`, readable by the owner only (`0600` on Unix), and
 //! read back on every later start so the same data directory keeps working.
 //!
-//! **The Postgres major version is pinned** ([`postgres_version`](crate::local::postgres_version)). A data
-//! directory can only be opened by the major version that created it; left
-//! unpinned, `postgresql_embedded` installs the newest release it finds, so
-//! a new machine or a cleared install cache could fetch a newer major and
-//! fail to start on existing data. Moving to a newer major is a deliberate
-//! dump-and-restore, not something a dependency update should do. For
-//! now it is pinned to one exact release, 18.6.0, working around an
-//! upstream bug in 18.6.1 (docs/architecture.md §224).
+//! **The Postgres version is pinned, per major** (docs/architecture.md
+//! §266). A data directory can only be opened by the major version that
+//! created it; left unpinned, `postgresql_embedded` installs the newest
+//! release it finds, so a new machine or a cleared install cache could
+//! fetch a newer major and fail to start on existing data. So the embedded
+//! backend reads the data directory's `PG_VERSION` and runs one exact
+//! release of that major: 19.0.0 ([`postgres_version`](crate::local::postgres_version))
+//! for a new data directory and for one 19 created, 18.6.0 for one an
+//! earlier release created on 18 (an upstream bug in 18.6.1,
+//! docs/architecture.md §224). Any other major is refused with
+//! [`Error::UnsupportedPostgresMajor`](crate::local::Error::UnsupportedPostgresMajor).
+//! Moving a data directory to a newer major is a deliberate
+//! dump-and-restore (docs/postgres-compatibility.md), never something a
+//! start or a dependency update does. As root, local mode runs the
+//! system's Postgres instead, by the same rule: an existing data directory
+//! on the installed major that created it, a new one on the newest
+//! installed - the system, not skilj, decides which releases those are.
 //!
 //! Enabled by the `local` feature, so a consuming application that
 //! already brings its own Postgres pays nothing for it.
@@ -65,18 +74,52 @@ use std::time::Duration;
 const LOCAL_USER: &str = "postgres";
 const DEFAULT_DATABASE: &str = "skilj";
 
-/// The Postgres version local mode installs and runs: exactly 18.6.0 for
-/// now, and never 19. See this module's own docs.
+/// The Postgres version the embedded backend installs and runs for a new
+/// data directory, and for one created on 19: exactly 19.0.0. A data
+/// directory created on 18 keeps running on 18.6.0 instead; see this
+/// module's own docs. As root, local mode runs the system's Postgres and
+/// this pin does not apply.
+pub fn postgres_version() -> VersionReq {
+    VersionReq::parse("=19.0.0").expect("a valid version requirement")
+}
+
+/// The exact release the embedded backend runs a data directory of
+/// `major` on, `None` for a major local mode does not open.
 ///
-/// Exactly 18.6.0 rather than any 18.x because of an upstream bug
+/// 18 is exactly 18.6.0 rather than any 18.x because of an upstream bug
 /// (theseus-rs/postgresql-embedded#263): the 18.6.1 builds bundle their
 /// own timezone data, with `UTC` and `Etc/UTC` as tar hardlinks that
 /// `postgresql_archive`'s extractor skips, so every connection asking for
 /// `TimeZone=UTC` - sqlx's, and `postgresql_embedded`'s own - is refused.
-/// 18.6.0 uses the system's `/usr/share/zoneinfo` instead. Relax this back
-/// to `postgresql_embedded::V18` once a fixed release is out.
-pub fn postgres_version() -> VersionReq {
-    VersionReq::parse("=18.6.0").expect("a valid version requirement")
+/// 18.6.0 uses the system's `/usr/share/zoneinfo` instead.
+fn pinned_version(major: u32) -> Option<VersionReq> {
+    match major {
+        18 => Some(VersionReq::parse("=18.6.0").expect("a valid version requirement")),
+        19 => Some(postgres_version()),
+        _ => None,
+    }
+}
+
+/// The release the embedded backend runs `data_dir` on: its `PG_VERSION`'s
+/// major's pin ([`pinned_version`]), or [`postgres_version`] when it has no
+/// `PG_VERSION` yet - the cluster `initdb` is about to create. Read in the
+/// data directory's turn, so it matches the cluster the start opens.
+fn version_for(data_dir: &Path) -> Result<VersionReq, Error> {
+    let path = data_dir.join("PG_VERSION");
+    let found = match std::fs::read_to_string(&path) {
+        Ok(found) => found,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(postgres_version()),
+        Err(source) => return Err(Error::Io { path, source }),
+    };
+    let found = found.trim();
+    found
+        .parse::<u32>()
+        .ok()
+        .and_then(pinned_version)
+        .ok_or_else(|| Error::UnsupportedPostgresMajor {
+            data_dir: data_dir.to_path_buf(),
+            found: found.to_string(),
+        })
 }
 
 /// Where and how [`LocalPostgres::start`] runs its server.
@@ -454,6 +497,8 @@ impl LocalPostgres {
 
     async fn start_embedded(config: LocalConfig) -> Result<Self, Error> {
         let created_dir = create_dir_exclusive(&config.data_dir)?;
+        // In this start's turn, so it is the cluster this start opens.
+        let version = version_for(&config.data_dir)?;
 
         let password_file = password_file(&config.data_dir);
         let created_password = !password_file.exists();
@@ -465,6 +510,7 @@ impl LocalPostgres {
             &config,
             &password,
             password_file.clone(),
+            version,
         )));
         // Until the server is up, nothing drops `server`: its `Drop` stops
         // whatever server runs on the data directory - another process's,
@@ -559,10 +605,14 @@ impl LocalPostgres {
                 .await
                 .map(Some);
         }
+        // Only now, past both `PG_VERSION` checks: a directory without one
+        // is `Ok(None)` above, never a new 19 cluster.
+        let version = version_for(&config.data_dir)?;
         let mut server = std::mem::ManuallyDrop::new(PostgreSQL::new(embedded_settings(
             &config,
             &password,
             password_file(&config.data_dir),
+            version,
         )));
         let started: Result<(), Error> = async {
             server.setup().await?;
@@ -921,10 +971,16 @@ fn remove_local_files(data_dir: &Path, made: &[Made]) -> Result<(), Error> {
     failed.map_or(Ok(()), Err)
 }
 
-/// The `postgresql_embedded` settings for `config`'s server.
-fn embedded_settings(config: &LocalConfig, password: &str, password_file: PathBuf) -> Settings {
+/// The `postgresql_embedded` settings for `config`'s server, on `version`
+/// ([`version_for`]).
+fn embedded_settings(
+    config: &LocalConfig,
+    password: &str,
+    password_file: PathBuf,
+    version: VersionReq,
+) -> Settings {
     let mut settings = Settings::new();
-    settings.version = postgres_version();
+    settings.version = version;
     settings.data_dir = config.data_dir.clone();
     settings.password_file = password_file;
     settings.host = "127.0.0.1".to_string();
@@ -1231,9 +1287,10 @@ fn refuse_trust_authentication(data_dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether this process runs as root, which Postgres refuses to.
 /// Where a Postgres built `--with-system-tzdata` reads its time zones -
-/// what 18.6.0, the version [`postgres_version`] pins, is built with.
+/// what 18.6.0, the release an 18 data directory runs on
+/// ([`pinned_version`]), is built with. 19.0.0 bundles its own
+/// `share/timezone` instead, which [`missing_utc_zone`] checks.
 const SYSTEM_ZONEINFO: &str = "/usr/share/zoneinfo";
 
 /// The UTC zone file the installed server would read, and how to provide
@@ -1260,6 +1317,7 @@ fn missing_utc_zone(installation_dir: &Path, system_zoneinfo: &Path) -> Option<(
     })
 }
 
+/// Whether this process runs as root, which Postgres refuses to.
 fn running_as_root() -> bool {
     std::process::Command::new("id")
         .arg("-u")
@@ -1272,7 +1330,9 @@ fn running_as_root() -> bool {
 /// existing data directory, the `/usr/lib/postgresql/<major>/bin` that
 /// matches its `PG_VERSION` (a data directory only opens under the major
 /// version that created it); else the newest one there (Debian's layout);
-/// else wherever `pg_ctl` is on the `PATH`.
+/// else wherever `pg_ctl` is on the `PATH`. The same keep-its-major rule
+/// as the embedded backend's [`version_for`], with the system, not skilj,
+/// deciding which release of each major is installed.
 fn system_pg_bin(existing_major: Option<u32>) -> Option<PathBuf> {
     if let Ok(dir) =
         std::env::var("SKILJ_LOCAL_PGBIN").or_else(|_| std::env::var("SKILJ_TEST_PGBIN"))
@@ -1422,6 +1482,20 @@ pub enum Error {
     NoDatabase {
         /// The configured database.
         database: String,
+    },
+
+    /// The data directory's `PG_VERSION` names a major the embedded backend
+    /// has no pinned release for: it opens 18 and 19 data directories only.
+    #[error(
+        "local Postgres: {data_dir} was created by PostgreSQL {found:?}, and local mode opens \
+         PostgreSQL 18 and 19 data directories only; move its data to a new data directory \
+         with a dump and restore (docs/postgres-compatibility.md, \"Local mode\")"
+    )]
+    UnsupportedPostgresMajor {
+        /// The data directory.
+        data_dir: PathBuf,
+        /// What its `PG_VERSION` holds, trimmed.
+        found: String,
     },
 
     /// An existing data directory allows `trust` logins.
@@ -1623,11 +1697,55 @@ mod tests {
     }
 
     #[test]
-    fn the_version_is_pinned() {
-        let version = postgres_version();
-        assert!(version.matches(&postgresql_embedded::Version::new(18, 6, 0)));
+    fn the_versions_are_pinned_per_major() {
+        use postgresql_embedded::Version;
+        let new = postgres_version();
+        assert!(new.matches(&Version::new(19, 0, 0)));
+        assert!(!new.matches(&Version::new(18, 6, 0)));
+        assert!(!new.matches(&Version::new(19, 0, 1)));
+        assert!(!new.matches(&Version::new(20, 0, 0)));
+        let eighteen = pinned_version(18).expect("18 is opened");
+        assert!(eighteen.matches(&Version::new(18, 6, 0)));
         // 18.6.1 drops its bundled UTC timezone on extraction (upstream #263).
-        assert!(!version.matches(&postgresql_embedded::Version::new(18, 6, 1)));
-        assert!(!version.matches(&postgresql_embedded::Version::new(19, 0, 0)));
+        assert!(!eighteen.matches(&Version::new(18, 6, 1)));
+        assert_eq!(pinned_version(19), Some(new));
+        assert_eq!(pinned_version(17), None);
+        assert_eq!(pinned_version(20), None);
+    }
+
+    /// A data directory runs on the pin of the major that created it; a new
+    /// one on 19; anything else is refused before a server is installed.
+    #[test]
+    fn the_data_directory_picks_its_major() {
+        use postgresql_embedded::Version;
+        let data_dir = || {
+            let dir = temp_path("major").with_extension("");
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let with = |content: &str| {
+            let dir = data_dir();
+            std::fs::write(dir.join("PG_VERSION"), content).unwrap();
+            dir
+        };
+        let none = data_dir();
+        assert_eq!(version_for(&none).unwrap(), postgres_version());
+        let missing = temp_path("major-missing").with_extension("");
+        assert_eq!(version_for(&missing).unwrap(), postgres_version());
+        assert!(version_for(&with("18\n"))
+            .unwrap()
+            .matches(&Version::new(18, 6, 0)));
+        assert_eq!(version_for(&with("19\n")).unwrap(), postgres_version());
+        for found in ["17\n", "", "garbage"] {
+            match version_for(&with(found)) {
+                Err(Error::UnsupportedPostgresMajor { found: got, .. }) => {
+                    assert_eq!(got, found.trim());
+                }
+                other => panic!("PG_VERSION {found:?}: {other:?}"),
+            }
+        }
+        let unreadable = data_dir();
+        std::fs::create_dir(unreadable.join("PG_VERSION")).unwrap();
+        assert!(matches!(version_for(&unreadable), Err(Error::Io { .. })));
     }
 }

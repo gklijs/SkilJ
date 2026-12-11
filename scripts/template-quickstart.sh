@@ -66,6 +66,14 @@ done
 # shellcheck disable=SC2016 # Match the literal variable in printed commands.
 grep -q '^  curl .*\$WITHDRAW' "$log" || fail "the server didn't print its try-it commands within 600s"
 
+# A new data directory is created on PostgreSQL 19 by the embedded backend
+# (docs/architecture.md §266). As root, local mode runs the system's Postgres
+# instead, whichever major that is.
+if [[ "$(id -u)" != 0 ]]; then
+    [[ "$(cat "$work/postgres/PG_VERSION" 2>/dev/null)" == 19 ]] ||
+        fail "the new data directory isn't on PostgreSQL 19 (PG_VERSION: $(cat "$work/postgres/PG_VERSION" 2>/dev/null || echo missing))"
+fi
+
 # The commands exactly as the server prints them, as a reader pastes them.
 eval "$(grep -o 'export DEPOSIT=.*' "$log")"
 mapfile -t commands < <(grep '^  curl ' "$log")

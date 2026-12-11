@@ -81,8 +81,8 @@ a shard, set `CI_TEST_GROUP=business`, `app`, or `libraries` before running
 compiles the selected group without a database and writes Cargo timings.
 The shard jobs upload their timing reports and test logs, including on failure.
 
-It also requires a focused PostgreSQL compatibility matrix on 15 and 18
-(the minimum and newest supported majors). The full suite stays on 17;
+It also requires a focused PostgreSQL compatibility matrix on 15, 18 and 19
+(the minimum, the previous newest and the newest supported majors). The full suite stays on 17;
 brokers and Temporal are not repeated in the matrix. See
 [PostgreSQL compatibility](docs/postgres-compatibility.md) for the support
 policy, exact scenarios, local command and limits. Compatibility jobs verify
@@ -245,7 +245,7 @@ far as a test exercises them, and some aren't checked at all
   hand only. Apollo Router's subscriptions need GraphOS, so only Hive
   Router's are exercised (§194).
 - **Full-suite coverage on every Postgres major.** The full suite runs on
-  17, and a focused compatibility suite runs on 15 and 18. Version 16 has
+  17, and a focused compatibility suite runs on 15, 18 and 19. Version 16 has
   no dedicated CI job. The matrix does not establish compatibility for SQL
   paths outside its scenarios; see the [coverage inventory](docs/postgres-compatibility.md).
 - **Performance.** The benchmarks (`command_throughput`,
