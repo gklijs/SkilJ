@@ -232,8 +232,8 @@ export function summaryParts(summary) {
 export const INTERNALS = 'Internals';
 
 /**
- * Puts the site's URL and the version switcher into book.toml's
- * [output.html] table. `siteUrl` is the path the version is served under.
+ * Puts the site's URL, the version switcher and the Mermaid loader into
+ * book.toml's [output.html] table. `siteUrl` is the path the version is served under.
  */
 export function bookToml(text, siteUrl) {
   const lines = text.split('\n').filter((l) => !/^\s*(site-url|additional-js|additional-css)\s*=/.test(l));
@@ -241,7 +241,7 @@ export function bookToml(text, siteUrl) {
   if (at < 0) throw new Error('book.toml has no [output.html] table');
   lines.splice(at + 1, 0,
     `site-url = ${JSON.stringify(siteUrl)}`,
-    'additional-js = ["version-switcher.js"]',
+    'additional-js = ["version-switcher.js", "mermaid.js"]',
     'additional-css = ["version-switcher.css"]');
   return lines.join('\n');
 }
@@ -330,7 +330,7 @@ export function build({ source, stageDir, destDir, ref = 'main', siteUrl = '/', 
     fs.writeFileSync(dest, rewriteLinks(text, r, ctx));
   }
   fs.writeFileSync(path.join(stageDir, 'src', 'SUMMARY.md'), summary);
-  for (const f of ['version-switcher.js', 'version-switcher.css']) fs.copyFileSync(path.join(here, f), path.join(stageDir, f));
+  for (const f of ['version-switcher.js', 'version-switcher.css', 'mermaid.js']) fs.copyFileSync(path.join(here, f), path.join(stageDir, f));
   fs.writeFileSync(path.join(stageDir, 'book.toml'), bookToml(read(`${config}/book.toml`), siteUrl));
 
   const llms = fileSet.has('llms.txt') ? rewriteLinks(read('llms.txt'), 'llms.txt', llmsCtx) : null;

@@ -184,11 +184,11 @@ test("SUMMARY.md's parts: the intro before the first part has none", () => {
   ]);
 });
 
-test("book.toml gets the version's site URL and the version switcher, replacing what it had", () => {
+test("book.toml gets the version's site URL, the version switcher and the Mermaid loader, replacing what it had", () => {
   const toml = bookToml('[book]\ntitle = "t"\n\n[output.html]\nsite-url = "/"\ngit-repository-url = "x"\n', '/0.5/');
   assert.equal(toml, [
     '[book]', 'title = "t"', '', '[output.html]',
-    'site-url = "/0.5/"', 'additional-js = ["version-switcher.js"]', 'additional-css = ["version-switcher.css"]',
+    'site-url = "/0.5/"', 'additional-js = ["version-switcher.js", "mermaid.js"]', 'additional-css = ["version-switcher.css"]',
     'git-repository-url = "x"', '',
   ].join('\n'));
   assert.throws(() => bookToml('[book]\n', '/'), /no \[output\.html\]/);
