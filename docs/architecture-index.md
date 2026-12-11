@@ -278,3 +278,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§264](architecture.md#agent-provenance) Provenance and propose-then-approve for agents (issue #230)
 - [§265](architecture.md#root-field-tiers) Each caller is served only the root fields it can use (issue #249)
 - [§266](architecture.md#postgres-19) PostgreSQL 19 (issue #207)
+- [§267](architecture.md#docs-site) The documentation site, built from the repository's markdown

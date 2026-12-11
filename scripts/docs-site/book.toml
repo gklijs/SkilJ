@@ -1,0 +1,18 @@
+# mdBook configuration of docs.skilj.dev. scripts/docs-site/build.mjs copies
+# it next to the staged sources; build with that script, not with mdbook
+# directly.
+[book]
+title = "SkilJ"
+language = "en"
+src = "src"
+
+[output.html]
+git-repository-url = "https://github.com/gklijs/SkilJ"
+git-repository-icon = "fab-github"
+site-url = "/"
+
+# architecture.md is the decision history, over a megabyte: searching it
+# would make the search index three times larger for every visitor. It is
+# still on the site, so its sections can be linked to.
+[output.html.search.chapter]
+"architecture.md" = { enable = false }

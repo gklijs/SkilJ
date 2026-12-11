@@ -209,6 +209,17 @@ root available; wherever the publish actually runs needs this too,
 ## After publishing
 
 - Tag the release: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+- The tag's push publishes its docs: the `Docs` workflow
+  (`.github/workflows/docs.yml`, docs/architecture.md §267) rebuilds
+  docs.skilj.dev with this release under `/X.Y/` and points `/latest/` at
+  it; a patch release replaces its minor's docs. Check that the run is
+  green and that `https://docs.skilj.dev/latest/` shows the version picker
+  on X.Y.Z. A failed run (a missing Cloudflare secret, a Pages outage) can
+  be re-run from the Actions tab or with `workflow_dispatch`; the release
+  itself is unaffected. To see the site before tagging,
+  `node scripts/docs-site/site.mjs --main worktree` builds it into
+  `target/docs-site/site` (the new version appears as `/main/` until it is
+  tagged).
 - Point `DEFAULT_FROM` in `scripts/check-upgrade-pair.sh` at the new tag,
   so the next release's CI upgrades from this one.
 - The first release of a crate (`skilj-blob-s3` in 0.3.0, `skilj-mcp`
