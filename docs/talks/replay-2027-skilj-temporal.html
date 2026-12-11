@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>skilj + Temporal: where does this logic go?</title>
+<style>
+  @page { size: A4; margin: 0; }
+  :root {
+    --ink: #1d2433;
+    --muted: #5b6475;
+    --line: #d5d9e2;
+    --bg: #f6f7fa;
+    --skilj: #0f766e;      /* teal: skilj */
+    --skilj-soft: #e3f3f1;
+    --temporal: #5b3fc4;   /* violet: Temporal */
+    --temporal-soft: #ece8fb;
+    --warn: #b45309;
+    --warn-soft: #fdf1e3;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font: 9.2pt/1.34 "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: var(--ink);
+    background: #fff;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .page { width: 210mm; height: 297mm; padding: 11mm 13mm 9mm; display: flex; flex-direction: column; gap: 4.2mm; overflow: hidden; }
+  code { font: 0.92em/1.2 "JetBrains Mono", "Cascadia Code", ui-monospace, monospace; background: rgba(29,36,51,.06); padding: .05em .3em; border-radius: 3px; white-space: nowrap; }
+  h1 { font-size: 19pt; line-height: 1.1; margin: 0; letter-spacing: -.02em; }
+  h1 { white-space: nowrap; } h1 .s { color: var(--skilj); } h1 .t { color: var(--temporal); }
+  .lede { margin: 1.2mm 0 0; font-size: 10.5pt; color: var(--muted); }
+  h2 { font-size: 9.5pt; text-transform: uppercase; letter-spacing: .06em; margin: 0 0 2mm; color: var(--muted); }
+
+  /* decision tree */
+  .tree { display: grid; grid-template-columns: 1fr 9mm 1.15fr; row-gap: 1mm; align-items: stretch; }
+  .q { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2.2mm 3mm; font-weight: 600; position: relative; }
+  .q .n { display: inline-block; width: 1.5em; height: 1.5em; line-height: 1.5em; text-align: center; border-radius: 50%; background: var(--ink); color: #fff; font-size: .8em; margin-right: .4em; }
+  .q small { display: block; font-weight: 400; color: var(--muted); margin-top: .8mm; }
+  .yes { display: flex; align-items: center; justify-content: center; font-size: 8.5pt; font-weight: 700; color: var(--muted); position: relative; }
+  .yes::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 2px solid var(--line); }
+  .yes span { background: #fff; padding: 0 1mm; position: relative; }
+  .a { border-radius: 8px; padding: 2.2mm 3mm; border: 1.5px solid; }
+  .a b { display: block; font-size: 10pt; margin-bottom: .6mm; }
+  .a.skilj { background: var(--skilj-soft); border-color: var(--skilj); }
+  .a.skilj b { color: var(--skilj); }
+  .a.temporal { background: var(--temporal-soft); border-color: var(--temporal); }
+  .a.temporal b { color: var(--temporal); }
+  .no { grid-column: 1; text-align: center; font-size: 8.5pt; font-weight: 700; color: var(--muted); line-height: 1; padding: .3mm 0; }
+  .no::before { content: "↓ "; }
+
+  /* contracts */
+  .flow { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 0; align-items: stretch; }
+  .sys { border-radius: 10px; padding: 3.5mm; color: #fff; display: flex; flex-direction: column; justify-content: center; }
+  .sys.skilj { background: var(--skilj); } .sys.temporal { background: var(--temporal); }
+  .sys b { font-size: 12pt; } .sys span { font-size: 9pt; opacity: .92; }
+  .wires { display: flex; flex-direction: column; justify-content: center; gap: 3mm; padding: 0 2.5mm; }
+  .wire { font-size: 9pt; }
+  .wire .arrow { display: flex; align-items: center; gap: 1.2mm; font-weight: 700; font-size: 8.5pt; }
+  .wire .arrow i { flex: 1; height: 0; border-top: 2px solid currentColor; }
+  .wire.fwd .arrow { color: var(--skilj); }
+  .wire.back .arrow { color: var(--temporal); }
+  .wire .tip { font-size: 11pt; line-height: 1; }
+  .wire p { margin: .8mm 0 0; color: var(--ink); }
+
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 3mm 3.5mm; }
+  .card.warn { background: var(--warn-soft); border-color: #f0d2ad; }
+  .card.warn h2 { color: var(--warn); }
+  ol, ul { margin: 0; padding-left: 4.5mm; }
+  li { margin: 0 0 1.1mm; }
+  li:last-child { margin-bottom: 0; }
+  .trails { display: grid; grid-template-columns: 1fr 1fr; gap: 3mm; margin-top: 1mm; }
+  .trail { border-radius: 6px; padding: 2mm 2.5mm; font-size: 8.8pt; }
+  .trail.skilj { background: var(--skilj-soft); border-left: 4px solid var(--skilj); }
+  .trail.temporal { background: var(--temporal-soft); border-left: 4px solid var(--temporal); }
+  .trail b { display: block; }
+  .res { font-size: 8.6pt; }
+  .res li { margin-bottom: .6mm; }
+  .res a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--line); }
+  footer { margin-top: auto; display: flex; justify-content: space-between; font-size: 8.5pt; color: var(--muted); border-top: 1px solid var(--line); padding-top: 2mm; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header>
+    <h1><span class="s">skilj</span> + <span class="t">Temporal</span>: where does this logic go?</h1>
+    <p class="lede">The event store keeps decisions consistent. Temporal does the waiting. They connect through deterministic IDs and nothing else.</p>
+  </header>
+
+  <section>
+    <h2>Decision tree</h2>
+    <div class="tree">
+      <div class="q"><span class="n">1</span>Can every fact the decision needs be checked in one transaction?
+        <small>"Is this seat still free?" "Is the balance high enough?"</small></div>
+      <div class="yes"><span>YES</span></div>
+      <div class="a skilj"><b>A skilj command</b>The decider checks the facts selected by DCB tags and appends its events atomically. No saga or workflow needed.</div>
+
+      <div class="no">NO</div><div></div><div></div>
+
+      <div class="q"><span class="n">2</span>Is it one deferred command for one entity?
+        <small>"Cancel this order if it isn't paid within 30 minutes."</small></div>
+      <div class="yes"><span>YES</span></div>
+      <div class="a skilj"><b>A skilj deadline</b><code>ScheduleDeadline</code> / <code>CancelDeadline</code>: a one-shot timer tied to the entity's tags, cancelled if the awaited event comes first.</div>
+
+      <div class="no">NO</div><div></div><div></div>
+
+      <div class="q"><span class="n">3</span>Several steps, other systems, people, or compensation?
+        <small>Payment provider, shipping, an approval that takes days.</small></div>
+      <div class="yes"><span>YES</span></div>
+      <div class="a temporal"><b>A Temporal workflow</b>Durable timers, retries, compensation and fan-out stay Temporal's job. Activities call skilj; skilj events start and signal workflows.</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>The two contracts</h2>
+    <div class="flow">
+      <div class="sys skilj"><b>skilj</b><span>Event store with DCB on Postgres. GraphQL and REST.</span></div>
+      <div class="wires">
+        <div class="wire fwd">
+          <div class="arrow"><span>event → start / signal</span><i></i><span class="tip">▶</span></div>
+          <p><code>skilj-temporal</code> sets workflow&nbsp;ID <code>{context}:{tag_key}:{tag_value}</code>, reusing tags the events already carry.</p>
+        </div>
+        <div class="wire back">
+          <div class="arrow"><span class="tip">◀</span><i></i><span>command from an Activity</span></div>
+          <p>Header <code>Idempotency-Key: {run_id}:{activity_id}</code>. A retried Activity stores one event.</p>
+        </div>
+      </div>
+      <div class="sys temporal"><b>Temporal</b><span>Workflows and Activities in any SDK language.</span></div>
+    </div>
+  </section>
+
+  <section class="cols">
+    <div class="card warn">
+      <h2>Design for these edge cases</h2>
+      <ol>
+        <li><b>Redelivery after completion.</b> <code>UseExisting</code> only covers a running workflow. Add <code>RejectDuplicate</code> and treat <code>AlreadyStarted</code> as success.</li>
+        <li><b>Duplicate signals.</b> Give each a stable <code>request_id</code>, derived from the event's sequence number.</li>
+        <li><b>A signal before its start.</b> Keep the event and retry it in order. No need for <code>signal_with_start</code>, which would have to invent the workflow's input.</li>
+        <li><b>Failures that never clear.</b> A signal to a finished workflow fails forever. Cap the retries so it can't block the events behind it.</li>
+        <li><b>Key retention.</b> skilj remembers an idempotency key for 48&nbsp;hours by default. Keep the Activity's retries inside that window.</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h2>Two audit trails, one ID</h2>
+      <p style="margin:0">Each answers a different question. The workflow ID correlates them; nothing is merged.</p>
+      <div class="trails">
+        <div class="trail skilj"><b>skilj events</b>What happened to the domain.</div>
+        <div class="trail temporal"><b>Temporal history</b>What the process did to get there.</div>
+      </div>
+      <h2 style="margin-top:4mm">Additional resources</h2>
+      <ul class="res">
+        <li><a href="https://github.com/gklijs/SkilJ">github.com/gklijs/SkilJ</a>: source, MIT / Apache-2.0</li>
+        <li><a href="https://github.com/gklijs/SkilJ/blob/main/docs/temporal-integration.md">docs/temporal-integration.md</a>: the pattern, worked example</li>
+        <li><a href="https://crates.io/crates/skilj-temporal">crates.io/crates/skilj-temporal</a> and <a href="https://docs.rs/skilj-temporal">docs.rs</a></li>
+        <li><a href="https://github.com/gklijs/SkilJ/tree/main/skilj/agent-guides/skilj-temporal">skilj-temporal agent guide</a>: for coding agents</li>
+        <li><a href="https://dcb.events">dcb.events</a>: Dynamic Consistency Boundaries</li>
+        <li><a href="https://docs.temporal.io">docs.temporal.io</a>: Activity idempotency</li>
+      </ul>
+    </div>
+  </section>
+
+  <footer>
+    <span>skilj: event sourcing with Dynamic Consistency Boundaries on Postgres</span>
+    <span>Replay 2027</span>
+  </footer>
+</div>
+</body>
+</html>

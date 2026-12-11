@@ -1,6 +1,6 @@
 # SkilJ
 
-> A Rust library for event-sourced applications on Postgres 15-18, with dynamic consistency boundaries and GraphQL and REST surfaces.
+> A Rust library for event-sourced applications on Postgres 15-19, with dynamic consistency boundaries and GraphQL and REST surfaces.
 
 You define a domain as events (facts that happened) and commands (requests to make something happen), and skilj stores them, checks each command's consistency against the events it reads, and serves them over GraphQL and REST. An agent building an application with skilj should start with the guides in skilj/agent-guides, which ship inside the `skilj` crate. Every link below is relative to this file's location, the repository root: in a checkout, or at `https://raw.githubusercontent.com/gklijs/SkilJ/<tag>/` for the release you use.
 

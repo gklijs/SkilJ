@@ -178,7 +178,7 @@ test('compatibility requires an explicit major even for build-only, before probi
 
 test('compatibility proves the actual server major on setup and test runs', t => {
   const { env } = fixture(t);
-  for (const major of ['15', '18']) {
+  for (const major of ['15', '18', '19']) {
     for (const args of [['--setup-only'], []]) {
       const result = run('ci-test.sh', args, { ...env, CI_TEST_GROUP: 'postgres',
         CI_POSTGRES_MAJOR: major, FAKE_POSTGRES_VERSION: `${major}0019` });
@@ -226,9 +226,9 @@ test('compatibility preserves setup, test-exit and no-skip failures', t => {
   }
 });
 
-test('the required test check includes both compatibility boundary jobs', () => {
+test('the required test check includes every compatibility job (15, 18, 19)', () => {
   const workflow = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8');
-  assert.match(workflow, /postgres: \[15, 18\]/);
+  assert.match(workflow, /postgres: \[15, 18, 19\]/);
   assert.match(workflow, /image: postgres:\$\{\{ matrix.postgres \}\}-alpine/);
   assert.match(workflow, /CI_POSTGRES_MAJOR: \$\{\{ matrix.postgres \}\}/);
   assert.match(workflow, /needs: \[test-suites, postgres-compatibility\]/);

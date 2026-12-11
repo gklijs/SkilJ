@@ -168,6 +168,16 @@ README.md, "Status and stability").
   `skilj_core::db::list_accessible_grants` returns `AccessibleGrant`s
   (with the mapping's `level`) instead of tuples.
 
+- Local mode's embedded Postgres creates a new data directory on
+  PostgreSQL 19.0.0 instead of 18.6.0 (#207, docs/architecture.md §266).
+  An existing data directory created on 18 keeps running on 18.6.0,
+  unchanged: local mode reads its `PG_VERSION` and runs the pinned
+  release of that major. A data directory of any other major is refused
+  with the new `local::Error::UnsupportedPostgresMajor`. To move an 18
+  data directory to 19, dump it with the 19 client tools and restore it
+  into a new data directory (docs/postgres-compatibility.md, "Local
+  mode"). As root, local mode runs the system's Postgres as before.
+
 ### Changed
 
 - Introspection, GraphiQL's docs and an agent reading the schema no
@@ -214,6 +224,14 @@ README.md, "Status and stability").
   Temporal client crates.
 
 ### Added
+
+- PostgreSQL 19 support (#207, docs/architecture.md §266): skilj now
+  supports PostgreSQL 15 through 19, with a focused compatibility job on
+  `postgres:19-alpine` beside 15 and 18. None of 19's incompatibilities
+  (`json_array()` over no rows, `standard_conforming_strings`, JIT,
+  `io_workers`) affects skilj's SQL (docs/postgres-compatibility.md).
+  `local::postgres_version` is now `=19.0.0`, the release a new local data
+  directory gets.
 
 - Commands as AI-agent tools (#229, docs/architecture.md §263,
   docs/ai-agents.md). `CommandType` gains the provided methods
