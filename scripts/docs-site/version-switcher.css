@@ -1,0 +1,14 @@
+.version-switcher {
+  margin: 0 0.5em;
+  font-size: 0.85em;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--sidebar-spacer, #ccc);
+  border-radius: 4px;
+}
+.version-banner {
+  margin: 1em 0;
+  padding: 0.6em 1em;
+  border-left: 4px solid var(--links);
+  background: var(--quote-bg);
+}

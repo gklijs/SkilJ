@@ -1,0 +1,4 @@
+# Docs that are deliberately not on docs.skilj.dev, one repository path per
+# line, each with the reason on the line above. A link to one from a page on
+# the site goes to GitHub. Every other docs/*.md and skilj/agent-guides/**/*.md
+# is in SUMMARY.md (scripts/docs-site/build.mjs checks both).

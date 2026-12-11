@@ -56,6 +56,15 @@ cargo deny check
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
+The documentation site (docs.skilj.dev, docs/architecture.md §267) is built with mdBook from `docs/*.md` and `skilj/agent-guides/`; install the pinned version with `cargo install mdbook --locked --version 0.5.4`:
+
+```sh
+node scripts/docs-site/build.mjs
+node --test scripts/docs-site/build.test.mjs scripts/docs-site/site.test.mjs
+```
+
+A new doc goes in `scripts/docs-site/SUMMARY.md` (where it appears on the site) or `scripts/docs-site/exclude.txt` (with the reason); the build fails otherwise, and on a broken link or anchor, or an mdBook warning such as a bare `Vec<T>` outside backticks. Links outside the site become GitHub links at `--ref`. The site is written to `target/docs-site/book`, with `llms.txt`, `llms-full.txt` and each page's markdown next to its HTML. `node scripts/docs-site/site.mjs` builds the whole versioned site (each minor release from 0.5.0 under `/X.Y/`, from its tag, and `/main/`; `--main worktree` for uncommitted changes) into `target/docs-site/site`; `.github/workflows/docs.yml` deploys it to Cloudflare Pages on a release tag and on main (RELEASING.md).
+
 `skilj`, `skilj-core`, `skilj-rest`, `skilj-graphql`, `skilj-bridge`, `skilj-codegen`, `skilj-retry`, `skilj-test-fixture`, `skilj-macros` and `skilj-blob-s3` have `#![warn(missing_docs)]`, which clippy's `-D warnings` makes an error: a new public item there needs a doc comment.
 
 Every public enum of the library crates is `#[non_exhaustive]` (docs/architecture.md §217, §219), and a new one must be too: match one from another crate with a `_` arm that answers `skilj_core::Error::Unsupported` (or the bridge's `BridgeError::Unsupported`). Adding a variant therefore compiles everywhere - search for the enum's matches in the other crates and handle it there.
@@ -119,8 +128,9 @@ The full CI pipeline (see `.github/workflows/ci.yml`; GitHub Actions, docs/archi
 18. `node scripts/cga/check.mjs` — pinned partial `skilj-core` panic analysis; fails on new findings, new analysis gaps, or analyzer failures. Its Node.js regression tests run in the same job.
 19. `node scripts/bench/compare.mjs` — weekly and on manual dispatch (`.github/workflows/benchmarks.yml`), a representative set of the `#[ignore]`d benchmarks on a baseline and a candidate commit, against a durable Postgres with fixed settings. Fails when a run skips, crashes, loses a workload or a sample, or runs non-durable; throughput deltas are informational. See docs/performance.md, "Comparing two commits"
 20. `scripts/check-architecture.sh` — [Atlas](https://github.com/flowerornament/atlas), pinned to a commit, checks the change against `.config/architecture.toml`: the crate graph, files over their size, module names in more than one place, public surface per crate and module-header citations. The numbers there are ratchets: a change that fixes one lowers it in the same diff, and raising one says why. Informational (`continue-on-error`) for now. Atlas expands no macro and evaluates no `#[cfg]`
+21. `node scripts/docs-site/build.mjs` — builds the documentation site with the pinned mdBook (docs/architecture.md §267), after its tests: every doc in `scripts/docs-site/SUMMARY.md` or `exclude.txt`, every link and anchor resolving, no mdBook warning. Builds main's version only; the `Docs` workflow (`.github/workflows/docs.yml`) builds every version and deploys it to Cloudflare Pages on a release tag and on main
 
-Run `node --test scripts/ci.test.mjs scripts/cga/check.test.mjs scripts/agent-guides/check.test.mjs scripts/bench/compare.test.mjs scripts/agent-guides/eval/summarize.test.mjs scripts/architecture-index.test.mjs` after changing CI scripts.
+Run `node --test scripts/ci.test.mjs scripts/cga/check.test.mjs scripts/agent-guides/check.test.mjs scripts/bench/compare.test.mjs scripts/agent-guides/eval/summarize.test.mjs scripts/architecture-index.test.mjs scripts/docs-site/build.test.mjs scripts/docs-site/site.test.mjs` after changing CI scripts.
 The CI regression suite checks that sharding covers every integration target exactly once,
 preserves doctests and `skilj/local`, and still fails when a service-dependent test skips.
 The required `test` check also includes focused PostgreSQL 15/18/19 compatibility jobs;

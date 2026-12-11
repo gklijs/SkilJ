@@ -63,6 +63,24 @@ jobs:
       # in scripts/agent-guides/eval/results/ give.
       - run: node scripts/agent-guides/eval/summarize.mjs --check
 
+  # The documentation site (docs.skilj.dev) builds from docs/ and
+  # skilj/agent-guides/: every doc is in scripts/docs-site/SUMMARY.md or its
+  # exclude.txt, every link and anchor resolves, and mdBook warns about
+  # nothing. Builds main's version only; docs.yml builds every version and
+  # deploys them.
+  docs-site:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.4
+      - run: node --test scripts/docs-site/build.test.mjs scripts/docs-site/site.test.mjs
+      - run: node scripts/docs-site/build.mjs
+
   check-cga:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
