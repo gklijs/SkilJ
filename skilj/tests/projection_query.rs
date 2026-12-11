@@ -441,6 +441,22 @@ fn sign_jwt(subject: &str) -> String {
     jsonwebtoken::encode(&header, &claims, &key).expect("signing a well-formed JWT never fails")
 }
 
+/// A field outside the caller's tier is not in its schema
+/// (docs/architecture.md §265): validation refuses it as an unknown field,
+/// with no data and no error code, before any resolver runs.
+fn assert_unknown_field(response: &serde_json::Value, field: &str) {
+    assert!(response["data"].is_null(), "{response}");
+    let error = &response["errors"][0];
+    assert!(error["extensions"]["code"].is_null(), "{response}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&format!("Unknown field \"{field}\"")),
+        "{response}"
+    );
+}
+
 async fn graphql_request(
     router: &axum::Router,
     jwt: Option<&str>,
@@ -2233,6 +2249,262 @@ fn each_caller_sees_only_its_own_bounded_contexts_in_the_schema() {
     });
 }
 
+/// docs/architecture.md §265: every authenticated non-superadmin used to
+/// be served every root field, so introspection offered a reader
+/// `capabilityOverview`, `createRole` or `queryEvents`, each of which
+/// always failed for it. Now a reader gets the read-tier root fields only,
+/// an admin of some bounded context the admin and read ones, a superadmin
+/// all of them; types only left-out fields reach are left out too, a
+/// field outside the caller's tier fails validation as an unknown one,
+/// and granting or revoking an admin mapping changes the schema on the
+/// next request.
+#[test]
+fn each_caller_sees_only_the_root_fields_it_can_use() {
+    use skilj_graphql::root_fields::{RootFieldTier, ROOT_FIELD_TIERS};
+    use std::collections::BTreeSet;
+
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let role = |prefix: &str, superadmin: bool| Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: unique_name(prefix),
+            name: prefix.to_string(),
+            superadmin,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        let reader = role("reader", false);
+        let admin = role("admin", false);
+        let superadmin = role("superadmin", true);
+        for role in [&reader, &admin, &superadmin] {
+            skilj_core::db::insert_role(&pool, role).await.unwrap();
+        }
+        let context = |name: &str| BoundedContext {
+            name: name.to_string(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        let mapping = |role: &Role, bc: &BoundedContext, level: AccessLevel| RoleAccessMapping {
+            role: role.clone(),
+            bounded_context: bc.clone(),
+            level,
+            can_read_sensitive: false,
+            scope: None,
+            capabilities: Default::default(),
+            delegable: Default::default(),
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        let ours = context(&unique_name("ours"));
+        let other = context(&unique_name("other"));
+        for bc in [&ours, &other] {
+            skilj_core::db::insert_bounded_context(&pool, bc)
+                .await
+                .unwrap();
+        }
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &mapping(&reader, &ours, AccessLevel::Read),
+        )
+        .await
+        .unwrap();
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &mapping(&admin, &ours, AccessLevel::Admin),
+        )
+        .await
+        .unwrap();
+
+        let (skilj, _) = Skilj::builder(database_url.clone())
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(ours.name.clone())
+            .event_type::<MoneyDeposited>()
+            .projection::<AccountBalance>()
+            .reconciliation_role(admin.external_subject.clone())
+            .async_projection_poll_interval(std::time::Duration::from_secs(3600))
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+
+        const INTROSPECT: &str = "{ __schema { \
+            queryType { fields { name } } \
+            mutationType { fields { name } } \
+            subscriptionType { fields { name } } \
+            types { name } } }";
+        // The root fields and the type names a caller's schema has.
+        let schema_of = |jwt: String| {
+            let router = router.clone();
+            async move {
+                let response = graphql_request(&router, Some(&jwt), INTROSPECT, json!({})).await;
+                assert!(response.get("errors").is_none(), "{response}");
+                let schema = &response["data"]["__schema"];
+                let mut fields = BTreeSet::new();
+                for root in ["queryType", "mutationType", "subscriptionType"] {
+                    for field in schema[root]["fields"].as_array().unwrap() {
+                        fields.insert(field["name"].as_str().unwrap().to_string());
+                    }
+                }
+                let types: BTreeSet<String> = schema["types"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t["name"].as_str().unwrap().to_string())
+                    .collect();
+                (fields, types)
+            }
+        };
+        let tier = |wanted: &[RootFieldTier]| -> BTreeSet<String> {
+            ROOT_FIELD_TIERS
+                .iter()
+                .filter(|(_, tier)| wanted.contains(tier))
+                .map(|(name, _)| name.to_string())
+                .collect()
+        };
+        let read = tier(&[RootFieldTier::Read]);
+        let admin_and_read = tier(&[RootFieldTier::Admin, RootFieldTier::Read]);
+        let all = tier(&[
+            RootFieldTier::Superadmin,
+            RootFieldTier::Admin,
+            RootFieldTier::Read,
+            RootFieldTier::Bootstrap,
+        ]);
+        assert!(read.contains("submitCommand") && read.contains("projectionUpdates"));
+        assert!(!admin_and_read.contains("createSuperadmin"));
+
+        let reader_jwt = sign_jwt(&reader.external_subject);
+        let admin_jwt = sign_jwt(&admin.external_subject);
+
+        let (fields, types) = schema_of(reader_jwt.clone()).await;
+        assert_eq!(fields, read, "a reader's root fields");
+        for left_out in ["CapabilityOverviewEntry", "MasterKey", "CreatedSuperadmin"] {
+            assert!(
+                !types.contains(left_out),
+                "a reader's schema lists {left_out}"
+            );
+        }
+        assert!(
+            types.contains("Role"),
+            "private-field grants still name Role"
+        );
+
+        let (fields, types) = schema_of(admin_jwt.clone()).await;
+        assert_eq!(fields, admin_and_read, "an admin's root fields");
+        assert!(!types.contains("CapabilityOverviewEntry"));
+        assert!(!types.contains("MasterKey"));
+
+        let (fields, types) = schema_of(sign_jwt(&superadmin.external_subject)).await;
+        assert_eq!(fields, all, "a superadmin's root fields");
+        assert!(types.contains("CapabilityOverviewEntry") && types.contains("MasterKey"));
+
+        // Outside its tier: refused by validation, as an unknown field,
+        // before any resolver - no data and no error code.
+        let response = graphql_request(
+            &router,
+            Some(&reader_jwt),
+            "{ capabilityOverview { boundedContext } }",
+            json!({}),
+        )
+        .await;
+        assert_unknown_field(&response, "capabilityOverview");
+        const QUERY_EVENTS: &str = "query($bc: String!) { \
+            queryEvents(boundedContext: $bc, eventTypes: [\"MoneyDeposited\"]) { payload } }";
+        let response = graphql_request(
+            &router,
+            Some(&reader_jwt),
+            QUERY_EVENTS,
+            json!({ "bc": ours.name }),
+        )
+        .await;
+        assert_unknown_field(&response, "queryEvents");
+        let response = graphql_request(
+            &router,
+            Some(&admin_jwt),
+            "{ masterKeys { id } }",
+            json!({}),
+        )
+        .await;
+        assert_unknown_field(&response, "masterKeys");
+
+        // An admin of one bounded context still can't use another: the
+        // resolvers keep their per-bounded-context checks.
+        let response = graphql_request(
+            &router,
+            Some(&admin_jwt),
+            QUERY_EVENTS,
+            json!({ "bc": other.name }),
+        )
+        .await;
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "grant_not_active",
+            "{response}"
+        );
+        let response = graphql_request(
+            &router,
+            Some(&admin_jwt),
+            "mutation($bc: String!) { \
+                registerEventType(boundedContext: $bc, name: \"Probe\", schema: \"{}\", \
+                    tagMappings: [], sensitiveFields: [], privateFields: [], \
+                    externalCreationAllowed: false, directCreationAllowed: false, \
+                    systemTriggeredAllowed: false, eventReadAllowed: false) { name } }",
+            json!({ "bc": other.name }),
+        )
+        .await;
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "grant_not_active",
+            "{response}"
+        );
+
+        // The reach is looked up per request: an admin mapping granted
+        // shows the admin fields at once, and revoking it hides them.
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &mapping(&reader, &other, AccessLevel::Admin),
+        )
+        .await
+        .unwrap();
+        let (fields, _) = schema_of(reader_jwt.clone()).await;
+        assert_eq!(fields, admin_and_read, "after an admin mapping is granted");
+        assert!(skilj_core::db::revoke_active_role_access_mapping(
+            &pool,
+            &reader.id,
+            &other.name,
+            test_now(),
+        )
+        .await
+        .unwrap());
+        let (fields, _) = schema_of(reader_jwt.clone()).await;
+        assert_eq!(fields, read, "after the admin mapping is revoked");
+
+        // No credential: the schema is the one it always was - every root
+        // field, introspection disabled, and a superadmin-only field
+        // reaching its resolver, which refuses it.
+        let anonymous = graphql_request(&router, None, INTROSPECT, json!({})).await;
+        assert!(anonymous["data"]["__schema"].is_null(), "{anonymous}");
+        let response =
+            graphql_request(&router, None, "{ boundedContexts { name } }", json!({})).await;
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "unauthenticated",
+            "{response}"
+        );
+    });
+}
+
 /// `grantCapability`/`revokeCapability`/`setDelegableCapabilities`,
 /// `capabilityDelegation` and `capabilityOverview` end to end
 /// (docs/architecture.md §228): a superadmin delegates `support` to a
@@ -2357,7 +2629,8 @@ fn capability_mutations_and_reads_end_to_end() {
         .await;
         assert_eq!(code(&response).as_deref(), Some("capability_not_delegable"));
 
-        // The agent is no admin; a stranger in the context learns nothing.
+        // The agent is no admin anywhere, so grantCapability isn't even in
+        // its schema (docs/architecture.md §265).
         let response = graphql_request(
             &router,
             Some(&agent_jwt),
@@ -2365,13 +2638,14 @@ fn capability_mutations_and_reads_end_to_end() {
             vars(&agent_role, "support"),
         )
         .await;
-        assert_eq!(code(&response).as_deref(), Some("grant_not_active"));
+        assert_unknown_field(&response, "grantCapability");
 
-        // Only a superadmin delegates.
+        // Only a superadmin delegates: setDelegableCapabilities isn't in an
+        // admin's schema.
         let delegate_vars = json!({ "r": admin_role.id, "bc": bc_name, "d": ["support"] });
         let response =
             graphql_request(&router, Some(&admin_jwt), DELEGATE, delegate_vars.clone()).await;
-        assert_eq!(code(&response).as_deref(), Some("not_superadmin"));
+        assert_unknown_field(&response, "setDelegableCapabilities");
         let response =
             graphql_request(&router, Some(&root_jwt), DELEGATE, delegate_vars.clone()).await;
         assert!(response.get("errors").is_none(), "{response:?}");
@@ -2457,7 +2731,7 @@ fn capability_mutations_and_reads_end_to_end() {
         let overview = "{ capabilityOverview { boundedContext required held \
                          requiredButNotHeld heldButNotRequired } }";
         let response = graphql_request(&router, Some(&agent_jwt), overview, json!({})).await;
-        assert_eq!(code(&response).as_deref(), Some("not_superadmin"));
+        assert_unknown_field(&response, "capabilityOverview");
         let entry_for_bc = |response: &serde_json::Value| {
             response["data"]["capabilityOverview"]
                 .as_array()
@@ -2570,6 +2844,6 @@ fn capability_mutations_and_reads_end_to_end() {
             history_vars(&agent_role, None),
         )
         .await;
-        assert_eq!(code(&response).as_deref(), Some("not_superadmin"));
+        assert_unknown_field(&response, "capabilityHistory");
     });
 }

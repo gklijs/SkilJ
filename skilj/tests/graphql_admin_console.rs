@@ -470,7 +470,10 @@ fn full_admin_console_lifecycle_end_to_end() {
 /// their bounded context (or role) before checking the caller was a
 /// superadmin, so any authenticated Role could tell an existing bounded
 /// context - the list of which is superadmin-only - from a missing one:
-/// "not found" versus "not a superadmin". Now both answer `not_superadmin`.
+/// "not found" versus "not a superadmin". Both answered `not_superadmin`;
+/// since §265 a non-superadmin's schema doesn't carry these mutations at
+/// all, so both fail validation with the same unknown-field error, before
+/// any resolver or lookup runs.
 #[test]
 fn a_non_superadmin_cannot_tell_existing_bounded_contexts_from_missing_ones() {
     runtime().block_on(async {
@@ -517,7 +520,27 @@ fn a_non_superadmin_cannot_tell_existing_bounded_contexts_from_missing_ones() {
                 roleId: $role, boundedContext: $bc, level: READ, canReadSensitive: false) { level } }",
             "mutation($bc: String!, $role: ID!) { revokeRoleAccessMapping(roleId: $role, boundedContext: $bc) { level } }",
         ];
+        // Refused before any lookup: no data, no code, and the same error
+        // for an existing and a missing bounded context or role.
+        let refused = |response: &serde_json::Value, field: &str| {
+            assert!(response["data"].is_null(), "{response}");
+            let error = &response["errors"][0];
+            assert!(error["extensions"]["code"].is_null(), "{response}");
+            let message = error["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains(&format!("Unknown field \"{field}\"")),
+                "{response}"
+            );
+            response["errors"].clone()
+        };
         for mutation in mutations {
+            let field = mutation
+                .split(['{', '('])
+                .nth(2)
+                .unwrap()
+                .trim()
+                .to_string();
+            let mut answers = Vec::new();
             for bc in [&existing, &missing] {
                 let response = graphql_request(
                     &router,
@@ -526,12 +549,11 @@ fn a_non_superadmin_cannot_tell_existing_bounded_contexts_from_missing_ones() {
                     json!({ "bc": bc, "role": prober.id }),
                 )
                 .await;
-                assert_eq!(
-                    response["errors"][0]["extensions"]["code"], "not_superadmin",
-                    "{mutation} on {bc}: {response}"
-                );
+                answers.push(refused(&response, &field));
             }
+            assert_eq!(answers[0], answers[1], "{mutation}");
         }
+        let mut answers = Vec::new();
         for role in [prober.id.clone(), generate_token_id()] {
             let response = graphql_request(
                 &router,
@@ -540,10 +562,8 @@ fn a_non_superadmin_cannot_tell_existing_bounded_contexts_from_missing_ones() {
                 json!({ "role": role }),
             )
             .await;
-            assert_eq!(
-                response["errors"][0]["extensions"]["code"], "not_superadmin",
-                "{response}"
-            );
+            answers.push(refused(&response, "revokeRole"));
         }
+        assert_eq!(answers[0], answers[1]);
     });
 }

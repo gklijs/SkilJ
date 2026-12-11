@@ -149,8 +149,33 @@ README.md, "Status and stability").
   `default-run = "server"` to its `Cargo.toml`, so a bare `cargo run` still
   picks the server.
 
+- A non-superadmin's GraphQL schema now carries only the root fields it
+  can use (#249, docs/architecture.md §265): a caller with an active
+  admin-level mapping on some bounded context gets the admin and read
+  ones, any other authenticated caller only the read ones (`projection`,
+  `projectionSchema`, `epoch`, `listPrivateFieldGrants`, `submitCommand`,
+  `submitCommands`, the private-field grant mutations, `allEvents`,
+  `eventsByType`, `projectionUpdates`). A client calling a field outside
+  its caller's tier gets GraphQL's unknown-field validation error (no
+  `extensions.code`, no `data`) instead of `not_superadmin`,
+  `grant_not_active` or `insufficient_access_level`: an agent with a
+  write grant calling `rejectCommand` or `commandProposals`, for one.
+  A superadmin and a caller with no credential are served the same
+  schema as before, and so is the published federation description. In
+  Rust, `skilj_graphql::federation::PUBLISHED_ROOT_FIELDS` is replaced by
+  the read tier of `skilj_graphql::root_fields::ROOT_FIELD_TIERS`,
+  `projection_types::Visibility` gains `reach`, and
+  `skilj_core::db::list_accessible_grants` returns `AccessibleGrant`s
+  (with the mapping's `level`) instead of tuples.
+
 ### Changed
 
+- Introspection, GraphiQL's docs and an agent reading the schema no
+  longer offer a GraphQL root field that always fails for the caller's
+  credential: each root field has a tier (superadmin, admin, read or
+  bootstrap), declared once in `skilj_graphql::root_fields`, and both the
+  per-caller schema and federation's `@inaccessible` marking derive from
+  it. Types only the left-out fields reach are left out too. (#249)
 - skilj-demo's server and the template's server use jemalloc
   (`tikv-jemallocator`) as their global allocator, except on MSVC. glibc's
   and musl's malloc slow down when Tokio frees a value on a different

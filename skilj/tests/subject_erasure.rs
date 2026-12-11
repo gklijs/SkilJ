@@ -257,6 +257,22 @@ fn sign_jwt(subject: &str) -> String {
     jsonwebtoken::encode(&header, &claims, &key).expect("signing a well-formed JWT never fails")
 }
 
+/// A field outside the caller's tier is not in its schema
+/// (docs/architecture.md §265): validation refuses it as an unknown field,
+/// with no data and no error code, before any resolver runs.
+fn assert_unknown_field(response: &serde_json::Value, field: &str) {
+    assert!(response["data"].is_null(), "{response}");
+    let error = &response["errors"][0];
+    assert!(error["extensions"]["code"].is_null(), "{response}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&format!("Unknown field \"{field}\"")),
+        "{response}"
+    );
+}
+
 async fn graphql_request(
     router: &axum::Router,
     jwt: &str,
@@ -609,7 +625,8 @@ fn subject_erasure_end_to_end() {
         );
 
         // A caller with no grant on this bounded context at all is
-        // rejected before ever reaching the lookup.
+        // rejected before ever reaching the lookup: with no admin grant
+        // anywhere, forgetSubject isn't even in its schema.
         let stranger_subject = unique_name("stranger");
         let stranger_role = Role {
             identity_subject_key: None,
@@ -632,10 +649,7 @@ fn subject_erasure_end_to_end() {
             json!({ "bc": bc_name, "subjectKey": "user", "subjectValue": "42" }),
         )
         .await;
-        assert_eq!(
-            response["errors"][0]["extensions"]["code"],
-            "grant_not_active"
-        );
+        assert_unknown_field(&response, "forgetSubject");
     });
 }
 

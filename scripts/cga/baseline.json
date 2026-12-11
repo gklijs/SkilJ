@@ -2261,8 +2261,8 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::vec::Vec<std::string::String>), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?)",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::vec::Vec<std::string::String>, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
       "count": 1
     },
     {
@@ -2310,12 +2310,6 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "Ok(sqlx::query_as( \"SELECT bounded_context, capabilities FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\", )",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let current: Option<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT conname::text, pg_get_constraintdef(oid) FROM pg_constraint \\ WHERE conrelid = '{schema}.events'::regclass AND contype = 'c' \\ AND pg_get_constraintdef(oid) LIKE '%origin_kind%'\" )))",
       "count": 1
     },
@@ -2329,6 +2323,12 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query_as` which can panic",
       "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND bounded_context = $2 AND status = 'active'\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as( \"SELECT bounded_context, capabilities, level FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\", )",
       "count": 1
     },
     {
@@ -2700,12 +2700,6 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "Ok(sqlx::query_as( \"SELECT bounded_context, capabilities FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\", ) .bind(role_id)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND bounded_context = $2 AND status = 'active' FOR UPDATE\" ))) .bind(&listed.role.id)",
       "count": 1
     },
@@ -2725,6 +2719,12 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND bounded_context = $2 AND status = 'active'\" ))) .bind(role_id) .bind(bounded_context)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as( \"SELECT bounded_context, capabilities, level FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\", ) .bind(role_id)",
       "count": 1
     },
     {
@@ -2785,6 +2785,12 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `std::collections::HashMap::<K, V, S, A>::insert` which can panic",
       "source": "contexts.insert(row.bounded_context.clone(), bc);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_field3_finish` which can panic",
+      "source": "#[derive(Debug, Clone, PartialEq, Eq)]",
       "count": 1
     },
     {

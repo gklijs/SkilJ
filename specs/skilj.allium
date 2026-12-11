@@ -12026,6 +12026,11 @@ surface BoundedContextCreation {
 -- them, and a caller with no credential gets none and introspection
 -- disabled. Resolvers already refuse, but a type's presence is itself an
 -- oracle, so validation must not see another tenant's types either.
+-- Its root fields are per caller too (§265): each has a tier, by the
+-- guard its resolver applies (superadmin, admin, read, bootstrap for
+-- createSuperadmin), and an authenticated non-superadmin is served only
+-- the tiers it can use, so introspection offers no field that always
+-- fails for it.
 rule BuildSchemaForCaller {
     when: SchemaRequested(caller?)
     let visible_contexts =
@@ -12034,19 +12039,36 @@ rule BuildSchemaForCaller {
         else: BoundedContexts where exists RoleAccessMapping{
             role: caller, bounded_context: this, status: active
         }
+    let root_field_tiers =
+        if caller = null: {superadmin, admin, read, bootstrap}
+        else if caller.superadmin: {superadmin, admin, read, bootstrap}
+        else if exists RoleAccessMapping{
+            role: caller, status: active, level: admin
+        }: {admin, read}
+        else: {read}
     ensures:
         SchemaServed(
             caller: caller,
             bounded_contexts: visible_contexts,
+            root_field_tiers: root_field_tiers,
             introspection: caller != null
         )
 
     @guidance
-        -- Scoped schemas are cached per set of bounded contexts and the
-        -- registry generation; a schema built while a rebuild ran is
-        -- served but not cached. A context the caller cannot see fails
+        -- Scoped schemas are cached per set of bounded contexts, held
+        -- capabilities and root-field tiers, and the registry generation;
+        -- a schema built while a rebuild ran is served but not cached, and
+        -- an admin-level mapping granted or revoked changes the tiers on
+        -- the next request. A context the caller cannot see fails
         -- validation exactly as one that does not exist, which is the
-        -- point: an existence oracle is a grant too.
+        -- point: an existence oracle is a grant too. A root field outside
+        -- the caller's tiers fails validation as an unknown field, before
+        -- any resolver; the resolvers keep their own checks, which still
+        -- refuse a caller with no credential, whose schema has every root
+        -- field, and an admin of one bounded context naming another. Types
+        -- only the left-out fields reach are left out with them. The
+        -- published federation description has every tier, the ones
+        -- outside read marked inaccessible.
 }
 
 surface BoundedContextDirectory {

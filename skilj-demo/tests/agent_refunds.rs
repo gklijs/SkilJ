@@ -1063,7 +1063,9 @@ fn a_retry_while_approving_answers_the_same_proposal() {
 }
 
 /// (4) A bot with a write grant can neither list nor withdraw its own
-/// proposal: both need an Admin grant. A person can reject it.
+/// proposal: both need an Admin grant, and with none anywhere its schema
+/// doesn't carry either field (docs/architecture.md §265), so each fails
+/// validation as an unknown field. A person can reject it.
 #[test]
 fn a_write_only_agent_can_t_withdraw_its_proposal() {
     runtime().block_on(async {
@@ -1077,26 +1079,36 @@ fn a_write_only_agent_can_t_withdraw_its_proposal() {
             propose_over_mcp(fixture, "RefundOrder", &refund, &unique("key")).await;
 
         let withdraw = json!({ "bc": BOUNDED_CONTEXT, "id": proposal_id, "reason": "wrong order" });
-        assert_eq!(
-            graphql_error(
-                fixture,
-                &fixture.bot_jwt,
-                &reject_mutation(),
-                withdraw.clone()
-            )
-            .await,
-            "grant_not_active"
-        );
-        assert_eq!(
-            graphql_error(
-                fixture,
-                &fixture.bot_jwt,
-                &proposals_query(),
-                json!({ "bc": BOUNDED_CONTEXT })
-            )
-            .await,
-            "grant_not_active"
-        );
+        let unknown_field = |answer: &Value, field: &str| {
+            assert!(answer["data"].is_null(), "{answer}");
+            assert!(
+                answer["errors"][0]["extensions"]["code"].is_null(),
+                "{answer}"
+            );
+            assert!(
+                answer["errors"][0]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(&format!("Unknown field \"{field}\"")),
+                "{answer}"
+            );
+        };
+        let answer = graphql(
+            fixture,
+            &fixture.bot_jwt,
+            &reject_mutation(),
+            withdraw.clone(),
+        )
+        .await;
+        unknown_field(&answer, "rejectCommand");
+        let answer = graphql(
+            fixture,
+            &fixture.bot_jwt,
+            &proposals_query(),
+            json!({ "bc": BOUNDED_CONTEXT }),
+        )
+        .await;
+        unknown_field(&answer, "commandProposals");
         assert_eq!(stored_status(&fixture.pool, &proposal_id).await, "pending");
 
         let rejected =

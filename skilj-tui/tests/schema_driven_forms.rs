@@ -16,7 +16,7 @@
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
 use skilj_tui::app::{App, AppEvent, CommandsStage};
-use skilj_tui::graphql::Client;
+use skilj_tui::graphql::{Client, ClientError, GraphQlError};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -231,6 +231,32 @@ async fn query_events_checklist_toggles_and_runs_with_only_checked_types() {
         "Enter with something checked must run the query"
     );
     assert!(app.query_events.query_error.is_none());
+}
+
+/// A token whose schema has no `eventTypes` (docs/architecture.md §265,
+/// a read-only one) gets an unknown-field validation error: the tab stops
+/// loading and shows it, rather than spinning or panicking.
+#[tokio::test]
+async fn a_failed_event_types_fetch_stops_loading_and_shows_the_error() {
+    let mut app = new_app();
+    app.handle(key(KeyCode::Char('2')));
+    assert!(app.query_events.types_loading);
+
+    app.handle(AppEvent::QueryEventsTypesResult(Err(ClientError::Graphql(
+        vec![GraphQlError {
+            message: "Unknown field \"eventTypes\" on type \"Query\".".to_string(),
+            code: None,
+            trace_id: None,
+        }],
+    ))));
+    assert!(!app.query_events.types_loading);
+    let shown = app
+        .query_events
+        .types_error
+        .as_deref()
+        .expect("the error is shown");
+    assert!(shown.contains("Unknown field \"eventTypes\""), "{shown}");
+    assert!(app.query_events.types.is_empty());
 }
 
 /// issue #21 - `App`'s Parked Deliveries tab: entering it fetches

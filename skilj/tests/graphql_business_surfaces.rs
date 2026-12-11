@@ -960,6 +960,22 @@ async fn setup_in_database(
     (skilj, pool, bc_name, jwt, role)
 }
 
+/// A field outside the caller's tier is not in its schema
+/// (docs/architecture.md §265): validation refuses it as an unknown field,
+/// with no data and no error code, before any resolver runs.
+fn assert_unknown_field(response: &serde_json::Value, field: &str) {
+    assert!(response["data"].is_null(), "{response}");
+    let error = &response["errors"][0];
+    assert!(error["extensions"]["code"].is_null(), "{response}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&format!("Unknown field \"{field}\"")),
+        "{response}"
+    );
+}
+
 async fn graphql_request(
     router: &axum::Router,
     jwt: Option<&str>,
@@ -2249,7 +2265,8 @@ fn inspect_snapshot_is_admin_gated_null_when_cold_and_a_real_error_when_unregist
             json!({ "bc": bc_name, "name": "ThingTotalSnapshot", "tagValue": thing_id }),
         )
         .await;
-        assert_eq!(response["errors"][0]["extensions"]["code"], "grant_not_active");
+        // With no admin grant anywhere, inspectSnapshot isn't in its schema.
+        assert_unknown_field(&response, "inspectSnapshot");
     });
 }
 
@@ -3811,7 +3828,8 @@ fn dry_run_command_requires_admin_level_and_the_command_types_checks() {
 
         let response =
             graphql_request(&router, Some(&write_jwt), DRY_RUN_COMMAND_QUERY, credit.clone()).await;
-        assert_eq!(error_code(&response), "insufficient_access_level");
+        // With no admin grant anywhere, dryRunCommand isn't in its schema.
+        assert_unknown_field(&response, "dryRunCommand");
         // The same caller may submit it.
         let response =
             graphql_request(&router, Some(&write_jwt), SUBMIT_COMMAND_MUTATION, credit).await;

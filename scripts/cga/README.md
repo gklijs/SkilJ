@@ -145,6 +145,14 @@ skipped generic target multiset, tool and configuration are unchanged; the
 dependency snapshot grows with `object_store` in `skilj-blob-s3`. This accepts
 additional analyzed code, not a reduction in potential panics.
 
+The issue #249 root-field tier change re-records it after review: 4
+identities new, 3 gone. Three are `list_accessible_grants`'s
+`sqlx::query_as`, its bind and the drop of its `fetch_all` future, whose row
+type and statement now carry the mapping's `level`, one for one. The fourth is
+the derived `Debug` of the new three-field `AccessibleGrant`. No `unwrap`,
+`expect` or indexing outside tests; tool, configuration, dependencies and the
+skipped generic target multiset are unchanged.
+
 `baseline.json` records a multiset of `(file, diagnostic, normalized source
 span)`, rather than just a maximum count. Line numbers and indentation
 are excluded, also where rustc names a closure or async block by its position:

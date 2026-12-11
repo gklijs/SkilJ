@@ -152,6 +152,13 @@ resuming from its last sequence (§137, §106).
 Authentication only says who the caller is. Each operation then asks what that Role's grants on
 the named bounded context allow. Checks run top to bottom and a refusal stops the request.
 
+Before any of them, the caller's schema decides which operations exist for it at all
+(§265): a non-superadmin's schema has no superadmin-only field, and one with no
+admin grant on any bounded context has no admin field either. Calling a field outside the
+schema fails validation as an unknown field, with no code. The checks below still run for a
+caller with no credential, whose schema has every field, and for an admin of one bounded
+context naming another.
+
 ```mermaid
 flowchart TD
     START(["Authenticated Role calls an operation"]):::start --> SUPERQ{"Superadmin-only<br/>operation?"}:::decision
@@ -261,9 +268,11 @@ grant on the bounded context, and deciding also needs the type's
 `approval_role` when it names one. That holds for withdrawing one's own
 proposal too: it is `rejectCommand`, allowed even where self-approval
 isn't, but a proposer with only a write grant (an AI agent with a Role of
-its own, say) can neither see its proposals nor withdraw one, and is
-refused with `grant_not_active`. docs/ai-agents.md has what such an agent
-sees of each outcome.
+its own, say) can neither see its proposals nor withdraw one. With no
+admin grant on any bounded context, its schema doesn't carry those fields,
+so calling one fails validation as an unknown field (§265);
+an admin of another bounded context is refused with `grant_not_active`.
+docs/ai-agents.md has what such an agent sees of each outcome.
 
 ```mermaid
 sequenceDiagram

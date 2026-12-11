@@ -21,19 +21,23 @@ use crate::gql_types;
 use crate::naming::Naming;
 use crate::projection_types::{self, Visibility};
 use crate::resolvers;
+use crate::root_fields::{RootFieldReach, RootFieldTier};
 use crate::GraphqlState;
-use async_graphql::dynamic::{Field, Object, Schema, Subscription, Type};
-use skilj_core::access_control::Role;
+use async_graphql::dynamic::{
+    Field, Object, Schema, SchemaBuilder, Subscription, SubscriptionField, Type,
+};
+use skilj_core::access_control::{AccessLevel, Role};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Most per-caller schemas kept at once (one per distinct set of
-/// accessible bounded contexts and held capabilities); past it the cache starts over.
+/// accessible bounded contexts, held capabilities and root-field reach); past it the cache
+/// starts over.
 const MAX_SCOPED_SCHEMAS: usize = 1024;
 
-/// Per-caller schemas by the bounded contexts and capabilities they were built for, each with
-/// the generation it was built under.
+/// Per-caller schemas by the bounded contexts, capabilities and root-field reach they were
+/// built for, each with the generation it was built under.
 type ScopedSchemas = HashMap<Visibility, (u64, Arc<Schema>)>;
 
 /// Holds the live schema behind an `RwLock<Arc<Schema>>`, so a request in
@@ -50,8 +54,9 @@ type ScopedSchemas = HashMap<Visibility, (u64, Arc<Schema>)>;
 /// gets a schema built from just the bounded contexts they have access
 /// to - none, for a caller with no credential - so neither introspection
 /// nor a query's validation errors reveal which other bounded contexts
-/// (tenants) exist (docs/architecture.md §138). Those are built on
-/// demand and cached per set of bounded contexts until the next rebuild.
+/// (tenants) exist (docs/architecture.md §138). Nor does it carry a root
+/// field the caller can never use (§265). Those are built on demand and
+/// cached per [`Visibility`] until the next rebuild.
 pub struct SchemaRegistry {
     current: std::sync::RwLock<Arc<Schema>>,
     /// Bumped by every [`rebuild`](SchemaRegistry::rebuild); a scoped
@@ -103,7 +108,11 @@ impl SchemaRegistry {
 
     /// The schema `caller` is served: the full one for a superadmin,
     /// otherwise one with only the projection types of bounded contexts
-    /// `caller` has an active mapping to (docs/architecture.md §138).
+    /// `caller` has an active mapping to (docs/architecture.md §138), and
+    /// only the root fields it can use (§265): the admin and read ones for
+    /// a caller with an active admin-level mapping on some bounded context,
+    /// the read ones for any other. A caller with no credential gets every
+    /// root field and no projection type.
     pub async fn for_caller(
         &self,
         state: &GraphqlState,
@@ -112,12 +121,18 @@ impl SchemaRegistry {
         let visible = match caller {
             Some(role) if role.superadmin => return Ok(self.current()),
             Some(role) => {
-                let mut visible = Visibility::default();
-                for (bounded_context, capabilities) in
-                    skilj_core::db::list_accessible_grants(&state.pool, &role.id).await?
-                {
+                let mut visible = Visibility {
+                    reach: RootFieldReach::Read,
+                    ..Visibility::default()
+                };
+                for grant in skilj_core::db::list_accessible_grants(&state.pool, &role.id).await? {
+                    if grant.level == AccessLevel::Admin {
+                        visible.reach = RootFieldReach::Admin;
+                    }
+                    let bounded_context = grant.bounded_context;
                     visible.capabilities.extend(
-                        capabilities
+                        grant
+                            .capabilities
                             .into_iter()
                             .map(|c| (bounded_context.clone(), c)),
                     );
@@ -130,8 +145,9 @@ impl SchemaRegistry {
         self.scoped(state, visible).await
     }
 
-    /// The schema with only `visible`'s projection types, cached per set
-    /// until the next [`rebuild`](SchemaRegistry::rebuild).
+    /// The schema with only `visible`'s projection types and root fields,
+    /// cached per [`Visibility`] until the next
+    /// [`rebuild`](SchemaRegistry::rebuild).
     async fn scoped(
         &self,
         state: &GraphqlState,
@@ -198,6 +214,9 @@ impl SchemaRegistry {
                 .map(|bc| bc.name)
                 .collect(),
             capabilities: BTreeSet::new(),
+            // Every root field: federation marks the unpublished ones
+            // `@inaccessible` instead of leaving them out.
+            reach: RootFieldReach::All,
         };
         let schema = self.scoped(state, visible).await?;
         let sdl = Arc::new(crate::federation::published_sdl(&schema));
@@ -235,162 +254,309 @@ impl SchemaRegistry {
     }
 }
 
-/// `Query`, `Mutation` and `Subscription`. `has_projections` adds the
-/// fields that answer with a projection's generated type, which only
-/// exist once one does. `federated` marks every root field a grant
-/// doesn't face at read or write level `@inaccessible`
-/// (docs/architecture.md §194) - `admin` below, and the complement of
-/// `federation::PUBLISHED_ROOT_FIELDS`.
+/// `Query`, `Mutation` and `Subscription`, with the root fields `reach`
+/// admits (docs/architecture.md §265). `has_projections` adds the fields
+/// that answer with a projection's generated type, which only exist once
+/// one does. `federated` marks every root field outside
+/// [`RootFieldTier::Read`] `@inaccessible` (docs/architecture.md §194):
+/// the fields a grant doesn't face at read or write level.
+///
+/// Every field's tier is looked up in
+/// [`ROOT_FIELD_TIERS`](crate::root_fields::ROOT_FIELD_TIERS) whatever the
+/// reach, so a field missing from that table fails the first build, which
+/// `SkiljBuilder::build()` makes at startup, rather than a request; the
+/// unit tests below fail on it first.
 fn root_types(
     n: &Naming,
     federated: bool,
     has_projections: bool,
+    reach: RootFieldReach,
 ) -> (Object, Object, Subscription) {
-    let admin = |field: Field| {
-        if federated {
+    let tiered = |name: &str, field: Field| -> Option<Field> {
+        let tier = root_field_tier(name);
+        if !reach.admits(tier) {
+            return None;
+        }
+        Some(if federated && tier != RootFieldTier::Read {
             field.inaccessible()
         } else {
             field
-        }
+        })
     };
 
-    let mut query = Object::new("Query")
-        .field(admin(resolvers::bounded_context_directory::field(n)))
-        .field(admin(
+    let projection = tiered("projection", resolvers::projection_query::field(n));
+    let query_fields = [
+        tiered(
+            "boundedContexts",
+            resolvers::bounded_context_directory::field(n),
+        ),
+        tiered(
+            "capabilityOverview",
             resolvers::capability_management::capability_overview_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "capabilityHistory",
             resolvers::capability_management::capability_history_field(n),
-        ))
-        .field(admin(resolvers::master_key_rotation::master_keys_field(n)))
-        .field(admin(
+        ),
+        tiered(
+            "masterKeys",
+            resolvers::master_key_rotation::master_keys_field(n),
+        ),
+        tiered(
+            "capabilityDelegation",
             resolvers::capability_management::capability_delegation_field(n),
-        ))
-        .field(admin(resolvers::type_registration::projections_field(n)))
-        .field(admin(
+        ),
+        tiered(
+            "projections",
+            resolvers::type_registration::projections_field(n),
+        ),
+        tiered(
+            "scheduledEventTypes",
             resolvers::type_registration::scheduled_event_types_field(n),
-        ))
-        .field(admin(resolvers::type_registration::event_types_field(n)))
-        .field(admin(resolvers::type_registration::command_types_field(n)))
-        .field(admin(resolvers::event_query::query_events_field(n)))
-        .field(admin(resolvers::event_query::search_used_tags_field(n)))
-        .field(admin(resolvers::event_query::count_events_field(n)))
-        .field(admin(resolvers::event_query::inspect_event_field(n)))
-        .field(resolvers::event_query::epoch_field(n))
-        .field(admin(resolvers::snapshot_query::inspect_snapshot_field(n)))
-        .field(admin(resolvers::command_query::fetch_commands_field(n)))
-        .field(admin(resolvers::command_approval::command_proposals_field(
-            n,
-        )))
-        .field(admin(resolvers::command_submission::dry_run_command_field(
-            n,
-        )))
-        .field(resolvers::private_field_grant_management::list_private_field_grants_field(n))
-        .field(admin(
+        ),
+        tiered(
+            "eventTypes",
+            resolvers::type_registration::event_types_field(n),
+        ),
+        tiered(
+            "commandTypes",
+            resolvers::type_registration::command_types_field(n),
+        ),
+        tiered("queryEvents", resolvers::event_query::query_events_field(n)),
+        tiered(
+            "searchUsedTags",
+            resolvers::event_query::search_used_tags_field(n),
+        ),
+        tiered("countEvents", resolvers::event_query::count_events_field(n)),
+        tiered(
+            "inspectEvent",
+            resolvers::event_query::inspect_event_field(n),
+        ),
+        tiered("epoch", resolvers::event_query::epoch_field(n)),
+        tiered(
+            "inspectSnapshot",
+            resolvers::snapshot_query::inspect_snapshot_field(n),
+        ),
+        tiered(
+            "fetchCommands",
+            resolvers::command_query::fetch_commands_field(n),
+        ),
+        tiered(
+            "commandProposals",
+            resolvers::command_approval::command_proposals_field(n),
+        ),
+        tiered(
+            "dryRunCommand",
+            resolvers::command_submission::dry_run_command_field(n),
+        ),
+        tiered(
+            "listPrivateFieldGrants",
+            resolvers::private_field_grant_management::list_private_field_grants_field(n),
+        ),
+        tiered(
+            "parkedDeliveries",
             resolvers::parked_deliveries::parked_deliveries_field(n),
-        ))
-        .field(resolvers::projection_query::schema_field(n));
-    if has_projections {
-        query = query.field(resolvers::projection_query::field(n));
-    }
-    let mutation = Object::new("Mutation")
-        .field(admin(resolvers::superadmin_bootstrap::field(n)))
-        .field(admin(
+        ),
+        tiered(
+            "projectionSchema",
+            resolvers::projection_query::schema_field(n),
+        ),
+        projection.filter(|_| has_projections),
+    ];
+    let mutation_fields = [
+        tiered(
+            "createSuperadmin",
+            resolvers::superadmin_bootstrap::field(n),
+        ),
+        tiered(
+            "rotateMasterKey",
             resolvers::master_key_rotation::rotate_master_key_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "assignMasterKey",
             resolvers::master_key_rotation::assign_master_key_field(n),
-        ))
-        .field(admin(resolvers::access_management::create_role_field(n)))
-        .field(admin(
+        ),
+        tiered(
+            "createRole",
+            resolvers::access_management::create_role_field(n),
+        ),
+        tiered(
+            "setRoleIdentitySubjectKey",
             resolvers::access_management::set_role_identity_subject_key_field(n),
-        ))
-        .field(admin(resolvers::access_management::revoke_role_field(n)))
-        .field(admin(
+        ),
+        tiered(
+            "revokeRole",
+            resolvers::access_management::revoke_role_field(n),
+        ),
+        tiered(
+            "grantRoleAccessMapping",
             resolvers::access_management::grant_role_access_mapping_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "revokeRoleAccessMapping",
             resolvers::access_management::revoke_role_access_mapping_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "grantCapability",
             resolvers::capability_management::grant_capability_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "revokeCapability",
             resolvers::capability_management::revoke_capability_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "setDelegableCapabilities",
             resolvers::capability_management::set_delegable_capabilities_field(n),
-        ))
-        .field(admin(resolvers::bounded_context_creation::field(n)))
-        .field(admin(
+        ),
+        tiered(
+            "addBoundedContext",
+            resolvers::bounded_context_creation::field(n),
+        ),
+        tiered(
+            "createBoundedContextFromTemplate",
             resolvers::bounded_context_templating::create_bounded_context_from_template_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "resyncBoundedContextFromTemplate",
             resolvers::bounded_context_templating::resync_bounded_context_from_template_field(n),
-        ))
-        .field(admin(resolvers::bounded_context_archival::field(n)))
-        .field(admin(resolvers::bounded_context_deletion::field(n)))
-        .field(admin(resolvers::payload_limits::set_payload_limits_field(
-            n,
-        )))
-        .field(admin(
+        ),
+        tiered(
+            "archiveBoundedContext",
+            resolvers::bounded_context_archival::field(n),
+        ),
+        tiered(
+            "deleteBoundedContext",
+            resolvers::bounded_context_deletion::field(n),
+        ),
+        tiered(
+            "setPayloadLimits",
+            resolvers::payload_limits::set_payload_limits_field(n),
+        ),
+        tiered(
+            "registerEventType",
             resolvers::type_registration::register_event_type_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "registerCommandType",
             resolvers::type_registration::register_command_type_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "registerProjection",
             resolvers::type_registration::register_projection_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "rebuildProjection",
             resolvers::type_registration::rebuild_projection_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "discardProjectionRebuild",
             resolvers::type_registration::discard_projection_rebuild_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "retryParkedDelivery",
             resolvers::parked_deliveries::retry_parked_delivery_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "discardParkedDelivery",
             resolvers::parked_deliveries::discard_parked_delivery_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "createExternalEventToken",
             resolvers::event_type_admin_operations::create_external_event_token_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "createDirectCreationToken",
             resolvers::event_type_admin_operations::create_direct_creation_token_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "createEventReadToken",
             resolvers::event_type_admin_operations::create_event_read_token_field(n),
-        ))
-        .field(admin(
+        ),
+        tiered(
+            "createCommandToken",
             resolvers::command_type_admin_operations::create_command_token_field(n),
-        ))
-        .field(admin(resolvers::token_revocation::revoke_token_field(n)))
-        .field(resolvers::command_submission::submit_command_field(n))
-        .field(resolvers::command_submission::submit_commands_field(n))
-        .field(admin(resolvers::command_approval::approve_command_field(n)))
-        .field(admin(resolvers::command_approval::reject_command_field(n)))
-        .field(admin(resolvers::subject_erasure::field(n)))
-        .field(
+        ),
+        tiered(
+            "revokeToken",
+            resolvers::token_revocation::revoke_token_field(n),
+        ),
+        tiered(
+            "submitCommand",
+            resolvers::command_submission::submit_command_field(n),
+        ),
+        tiered(
+            "submitCommands",
+            resolvers::command_submission::submit_commands_field(n),
+        ),
+        tiered(
+            "approveCommand",
+            resolvers::command_approval::approve_command_field(n),
+        ),
+        tiered(
+            "rejectCommand",
+            resolvers::command_approval::reject_command_field(n),
+        ),
+        tiered("forgetSubject", resolvers::subject_erasure::field(n)),
+        tiered(
+            "grantPrivateFieldAccessForEvent",
             resolvers::private_field_grant_management::grant_private_field_access_for_event_field(
                 n,
             ),
-        )
-        .field(
+        ),
+        tiered(
+            "grantPrivateFieldAccessForCommand",
             resolvers::private_field_grant_management::grant_private_field_access_for_command_field(
                 n,
             ),
-        )
-        .field(resolvers::private_field_grant_management::revoke_private_field_access_field(n));
-    let mut subscription = Subscription::new("Subscription")
-        .field(resolvers::event_subscription::all_events_field(n))
-        .field(resolvers::event_subscription::events_by_type_field(n));
-    if has_projections {
-        subscription =
-            subscription.field(resolvers::projection_subscription::projection_updates_field(n));
-    }
+        ),
+        tiered(
+            "revokePrivateFieldAccess",
+            resolvers::private_field_grant_management::revoke_private_field_access_field(n),
+        ),
+    ];
+    // A subscription field can't be marked `@inaccessible`, so every one
+    // is published (`RootFieldTier::Read`); the unit tests check it.
+    let subscribed =
+        |name: &str, field: SubscriptionField| reach.admits(root_field_tier(name)).then_some(field);
+    let projection_updates = subscribed(
+        "projectionUpdates",
+        resolvers::projection_subscription::projection_updates_field(n),
+    );
+    let subscription_fields = [
+        subscribed(
+            "allEvents",
+            resolvers::event_subscription::all_events_field(n),
+        ),
+        subscribed(
+            "eventsByType",
+            resolvers::event_subscription::events_by_type_field(n),
+        ),
+        projection_updates.filter(|_| has_projections),
+    ];
+
+    let query = query_fields
+        .into_iter()
+        .flatten()
+        .fold(Object::new("Query"), Object::field);
+    let mutation = mutation_fields
+        .into_iter()
+        .flatten()
+        .fold(Object::new("Mutation"), Object::field);
+    let subscription = subscription_fields
+        .into_iter()
+        .flatten()
+        .fold(Subscription::new("Subscription"), Subscription::field);
     (query, mutation, subscription)
+}
+
+/// The tier [`ROOT_FIELD_TIERS`](crate::root_fields::ROOT_FIELD_TIERS)
+/// gives `name`. Every root field [`root_types`] builds is listed there;
+/// one that isn't is a bug the unit tests catch, and the first build at
+/// startup refuses to go on with.
+fn root_field_tier(name: &str) -> RootFieldTier {
+    crate::root_fields::tier_of(name).unwrap_or_else(|| {
+        panic!("root field {name:?} has no tier in skilj_graphql::root_fields::ROOT_FIELD_TIERS")
+    })
 }
 
 /// Every type of the schema that doesn't depend on what's registered:
@@ -465,6 +631,19 @@ fn static_types(n: &Naming) -> Vec<Type> {
     ]
 }
 
+/// The SDL of a schema of the root types and static types alone, every
+/// root field included and no prefix: what [`admin_only_types`] and
+/// [`unreachable_static_types`] walk. Fixed at compile time.
+fn static_sdl() -> &'static str {
+    static SDL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SDL.get_or_init(|| {
+        static_builder(&Naming::default(), false, false, RootFieldReach::All)
+            .finish()
+            .expect("the static schema is fixed at compile time")
+            .sdl()
+    })
+}
+
 /// The static types no published root field reaches, before the prefix:
 /// what a federated schema marks `@inaccessible` with the admin root
 /// fields (docs/architecture.md §194). Fixed at compile time, so worked
@@ -474,25 +653,85 @@ fn static_types(n: &Naming) -> Vec<Type> {
 fn admin_only_types() -> &'static HashSet<String> {
     static ADMIN_ONLY: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
     ADMIN_ONLY.get_or_init(|| {
-        let n = Naming::default();
-        let (query, mutation, subscription) = root_types(&n, false, false);
-        let mut builder = Schema::build(
-            query.type_name(),
-            Some(mutation.type_name()),
-            Some(subscription.type_name()),
-        )
-        .register(query)
-        .register(mutation)
-        .register(subscription);
-        for ty in static_types(&n) {
-            builder = builder.register(ty);
-        }
-        let schema = builder
-            .finish()
-            .expect("the static schema is fixed at compile time");
-        crate::federation::unreachable_from_published(&schema.sdl(), &n)
+        crate::federation::unreachable_from_published(static_sdl(), &Naming::default())
             .expect("async-graphql's own SDL parses")
     })
+}
+
+/// The static types none of the root fields `reach` admits reaches,
+/// before the prefix: what a schema of that reach leaves out, so
+/// introspection doesn't list them (docs/architecture.md §265). Empty for
+/// [`RootFieldReach::All`]. Worked out once per reach, like
+/// [`admin_only_types`]; scalars are never in it (async-graphql's SDL
+/// lists only those a field uses, and projection types use their own).
+fn unreachable_static_types(reach: RootFieldReach) -> &'static HashSet<String> {
+    static ALL: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    static ADMIN: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    static READ: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    let cell = match reach {
+        RootFieldReach::All => return ALL.get_or_init(HashSet::new),
+        RootFieldReach::Admin => &ADMIN,
+        RootFieldReach::Read => &READ,
+    };
+    cell.get_or_init(|| {
+        crate::federation::unreachable_from(static_sdl(), &Naming::default(), |field| {
+            crate::root_fields::tier_of(field).is_some_and(|tier| reach.admits(tier))
+        })
+        .expect("async-graphql's own SDL parses")
+    })
+}
+
+/// Whether `ty` is one of skilj's object, input object, enum or union
+/// types named in `names` (after the prefix). Scalars are never left out.
+fn named_in(ty: &Type, names: &HashSet<String>) -> bool {
+    match ty {
+        Type::Object(o) => names.contains(o.type_name()),
+        Type::InputObject(i) => names.contains(i.type_name()),
+        Type::Enum(e) => names.contains(e.type_name()),
+        Type::Union(u) => names.contains(u.type_name()),
+        _ => false,
+    }
+}
+
+/// A schema builder with the root types for `reach` and the static types
+/// they use - everything [`build`] registers but the generated projection
+/// types, which `has_projections` says will follow.
+fn static_builder(
+    n: &Naming,
+    federated: bool,
+    has_projections: bool,
+    reach: RootFieldReach,
+) -> SchemaBuilder {
+    let (query, mutation, subscription) = root_types(n, federated, has_projections, reach);
+    // docs/architecture.md §265: types only root fields outside the
+    // caller's reach use are left out with them.
+    let left_out: HashSet<String> = unreachable_static_types(reach)
+        .iter()
+        .map(|name| n.ty(name))
+        .collect();
+    // docs/architecture.md §194: types only the admin surface reaches are
+    // kept out of the supergraph with it.
+    let hidden: HashSet<String> = if federated {
+        admin_only_types().iter().map(|name| n.ty(name)).collect()
+    } else {
+        HashSet::new()
+    };
+
+    let mut builder = Schema::build(
+        query.type_name(),
+        Some(mutation.type_name()),
+        Some(subscription.type_name()),
+    )
+    .register(query)
+    .register(mutation)
+    .register(subscription);
+    for ty in static_types(n) {
+        if named_in(&ty, &left_out) {
+            continue;
+        }
+        builder = builder.register(crate::federation::hide_if(ty, &hidden));
+    }
+    builder
 }
 
 /// Builds one schema value from scratch - [`SchemaRegistry::build`]/
@@ -515,34 +754,17 @@ fn admin_only_types() -> &'static HashSet<String> {
 /// invalid zero-member union.
 ///
 /// `visible` limits the projection types to those bounded contexts'
-/// (docs/architecture.md §138); `None` includes all of them.
+/// (docs/architecture.md §138) and the root fields to its reach (§265);
+/// `None` includes all of them.
 async fn build(
     state: GraphqlState,
     visible: Option<&Visibility>,
 ) -> skilj_core::error::Result<Schema> {
     let federated = state.federation.is_some();
     let n = &state.naming.clone();
+    let reach = visible.map_or(RootFieldReach::All, |visible| visible.reach);
     let projection_types = projection_types::build(&state.pool, visible, n, federated).await?;
-    let (query, mutation, subscription) = root_types(n, federated, projection_types.is_some());
-    // docs/architecture.md §194: types only the admin surface reaches are
-    // kept out of the supergraph with it.
-    let hidden: HashSet<String> = if federated {
-        admin_only_types().iter().map(|name| n.ty(name)).collect()
-    } else {
-        HashSet::new()
-    };
-
-    let mut builder = Schema::build(
-        query.type_name(),
-        Some(mutation.type_name()),
-        Some(subscription.type_name()),
-    )
-    .register(query)
-    .register(mutation)
-    .register(subscription);
-    for ty in static_types(n) {
-        builder = builder.register(crate::federation::hide_if(ty, &hidden));
-    }
+    let mut builder = static_builder(n, federated, projection_types.is_some(), reach);
 
     // ProjectionQuery's own per-projection types (§5.1) - data-dependent,
     // unlike everything registered above, which is why this is the one
@@ -585,4 +807,192 @@ async fn build(
          the single source both registration and resolution agree on - a SchemaError here \
          would mean a bug in one of those two modules, not a runtime condition",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::root_fields::ROOT_FIELD_TIERS;
+    use async_graphql::dynamic::{TypeRef, Union};
+    use async_graphql::parser::types::{TypeKind, TypeSystemDefinition};
+
+    /// The static schema for `reach`, with a stand-in `ProjectionResult`
+    /// when `has_projections`, built as [`build`] builds it.
+    fn static_schema(reach: RootFieldReach, federated: bool, has_projections: bool) -> Schema {
+        let n = Naming::default();
+        let mut builder = static_builder(&n, federated, has_projections, reach);
+        if has_projections {
+            builder = builder
+                .register(Object::new("Stand_In").field(Field::new(
+                    "x",
+                    TypeRef::named(TypeRef::INT),
+                    |_| async_graphql::dynamic::FieldFuture::from_value(None),
+                )))
+                .register(Union::new("ProjectionResult").possible_type("Stand_In"));
+        }
+        if federated {
+            builder = builder.enable_federation();
+        }
+        builder
+            .finish()
+            .unwrap_or_else(|e| panic!("{reach:?}, federated {federated}: {e:?}"))
+    }
+
+    /// The fields of `Query`, `Mutation` and `Subscription` in `sdl`.
+    fn root_field_names(sdl: &str) -> BTreeSet<String> {
+        let document = async_graphql::parser::parse_schema(sdl).unwrap();
+        let mut names = BTreeSet::new();
+        for definition in &document.definitions {
+            if let TypeSystemDefinition::Type(ty) = definition {
+                if !["Query", "Mutation", "Subscription"].contains(&ty.node.name.node.as_str()) {
+                    continue;
+                }
+                if let TypeKind::Object(object) = &ty.node.kind {
+                    names.extend(
+                        object
+                            .fields
+                            .iter()
+                            .map(|f| f.node.name.node.to_string())
+                            .filter(|name| !name.starts_with('_')),
+                    );
+                }
+            }
+        }
+        names
+    }
+
+    fn type_names(sdl: &str) -> BTreeSet<String> {
+        let document = async_graphql::parser::parse_schema(sdl).unwrap();
+        document
+            .definitions
+            .iter()
+            .filter_map(|definition| match definition {
+                TypeSystemDefinition::Type(ty) => Some(ty.node.name.node.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_reach_carries_exactly_the_root_fields_the_table_admits() {
+        for reach in RootFieldReach::EVERY {
+            for has_projections in [false, true] {
+                for federated in [false, true] {
+                    let schema = static_schema(reach, federated, has_projections);
+                    let expected: BTreeSet<String> = ROOT_FIELD_TIERS
+                        .iter()
+                        .filter(|(_, tier)| reach.admits(*tier))
+                        .map(|(name, _)| name.to_string())
+                        .filter(|name| {
+                            has_projections
+                                || !["projection", "projectionUpdates"].contains(&name.as_str())
+                        })
+                        .collect();
+                    assert_eq!(
+                        root_field_names(&schema.sdl()),
+                        expected,
+                        "{reach:?}, projections {has_projections}, federated {federated}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_federated_schema_marks_every_root_field_but_the_read_ones_inaccessible() {
+        let sdl = static_schema(RootFieldReach::All, true, true).sdl_with_options(
+            async_graphql::SDLExportOptions::new()
+                .federation()
+                .compose_directive(),
+        );
+        let document = async_graphql::parser::parse_schema(&sdl).unwrap();
+        let mut seen = 0;
+        for definition in &document.definitions {
+            let TypeSystemDefinition::Type(ty) = definition else {
+                continue;
+            };
+            if !["Query", "Mutation"].contains(&ty.node.name.node.as_str()) {
+                continue;
+            }
+            let TypeKind::Object(object) = &ty.node.kind else {
+                continue;
+            };
+            for field in &object.fields {
+                let name = field.node.name.node.as_str();
+                let Some(tier) = crate::root_fields::tier_of(name) else {
+                    continue;
+                };
+                seen += 1;
+                let inaccessible = field
+                    .node
+                    .directives
+                    .iter()
+                    .any(|d| d.node.name.node == "inaccessible");
+                assert_eq!(inaccessible, tier != RootFieldTier::Read, "{name}");
+            }
+        }
+        assert!(seen > 50, "only {seen} root fields checked");
+        // A subscription field can't be marked, so every one is published.
+        for name in ["allEvents", "eventsByType", "projectionUpdates"] {
+            assert_eq!(crate::root_fields::tier_of(name), Some(RootFieldTier::Read));
+        }
+    }
+
+    #[test]
+    fn a_reader_schema_leaves_out_what_the_federated_one_hides() {
+        assert_eq!(
+            unreachable_static_types(RootFieldReach::Read),
+            admin_only_types()
+        );
+        assert!(unreachable_static_types(RootFieldReach::All).is_empty());
+        let names: Vec<&str> = ROOT_FIELD_TIERS
+            .iter()
+            .filter(|(_, tier)| *tier == RootFieldTier::Read)
+            .map(|(name, _)| *name)
+            .collect();
+        for (name, _) in ROOT_FIELD_TIERS {
+            assert_eq!(
+                crate::federation::is_published_root_field(name),
+                names.contains(name),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn types_only_left_out_fields_use_are_left_out() {
+        let read = unreachable_static_types(RootFieldReach::Read);
+        let admin = unreachable_static_types(RootFieldReach::Admin);
+        for superadmin_only in [
+            "CapabilityOverviewEntry",
+            "CapabilityHistory",
+            "MasterKey",
+            "CreatedSuperadmin",
+        ] {
+            assert!(read.contains(superadmin_only), "{superadmin_only}");
+            assert!(admin.contains(superadmin_only), "{superadmin_only}");
+        }
+        // Private-field grants return a Role; grantCapability a grant.
+        assert!(!read.contains("Role"));
+        assert!(!admin.contains("Role"));
+        assert!(!admin.contains("CapabilityGrant"));
+        // Admin fields reach types a reader never sees.
+        assert!(read.contains("ParkedDelivery"));
+        assert!(!admin.contains("ParkedDelivery"));
+
+        for reach in RootFieldReach::EVERY {
+            let types = type_names(&static_schema(reach, false, true).sdl());
+            for name in unreachable_static_types(reach) {
+                assert!(!types.contains(name), "{reach:?} lists {name}");
+            }
+        }
+        let all = type_names(&static_schema(RootFieldReach::All, false, true).sdl());
+        assert!(all.contains("CapabilityOverviewEntry") && all.contains("MasterKey"));
+    }
+
+    #[test]
+    fn a_root_field_missing_from_the_table_is_refused() {
+        let missing = std::panic::catch_unwind(|| root_field_tier("noSuchRootField"));
+        assert!(missing.is_err());
+    }
 }
