@@ -191,6 +191,13 @@ struct AccountBalanceState {
 /// also need to tolerate the background consumer's own poll cadence.
 struct AccountBalance;
 
+/// `projection_query_wait_timeout` in `projection_query_end_to_end`. The
+/// test waits it out once (`LaggingBalance`), and it must be long enough
+/// that a request refused at once (§88) still answers within it on a loaded
+/// CI runner: at 150 ms, a slow refusal failed the assertion that it didn't
+/// wait.
+const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// An async projection that never catches up, so waiting for a committed
 /// sequence genuinely times out (docs/architecture.md §88). Its `project`
 /// panics: `contain_panic` (§80) rolls that tick's catch-up back, so
@@ -553,7 +560,7 @@ fn projection_query_end_to_end() {
             .projection::<AccountBalance>()
             .projection::<LaggingBalance>()
             .reconciliation_role(admin_subject)
-            .projection_query_wait_timeout(std::time::Duration::from_millis(150))
+            .projection_query_wait_timeout(WAIT_TIMEOUT)
             .async_projection_poll_interval(std::time::Duration::from_secs(3600))
             .build()
             .await
@@ -646,7 +653,7 @@ fn projection_query_end_to_end() {
             response["errors"][0]["extensions"]["code"],
             "projection_caught_up_timed_out"
         );
-        assert!(started.elapsed() >= std::time::Duration::from_millis(150));
+        assert!(started.elapsed() >= WAIT_TIMEOUT);
 
         // docs/architecture.md §88: a sequence nothing has committed yet
         // can't be one the caller knows - refused at once rather than
@@ -663,7 +670,11 @@ fn projection_query_end_to_end() {
             response["errors"][0]["extensions"]["code"],
             "wait_for_sequence_not_committed"
         );
-        assert!(started.elapsed() < std::time::Duration::from_millis(150));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < WAIT_TIMEOUT,
+            "the refusal took {elapsed:?}, as long as waiting out the {WAIT_TIMEOUT:?} timeout"
+        );
 
         // A Read-level-only grant still succeeds - ProjectionQuery faces
         // ReadAccess, not AdminAccess (require_read_mapping, not
