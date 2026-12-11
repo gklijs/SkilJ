@@ -245,6 +245,9 @@ pub fn now() -> jiff::Timestamp {
 pub struct Setup {
     #[allow(dead_code, reason = "used by command_throughput.rs only")]
     pub linked_credential: String,
+    /// The bounded context's name.
+    #[allow(dead_code, reason = "used by command_throughput.rs only")]
+    pub bc_name: String,
     /// Owns the background tasks `router` relies on.
     pub skilj: Skilj,
     pub router: axum::Router,
@@ -383,6 +386,7 @@ pub async fn setup_instances(database_url: String, pool: &Pool, instances: usize
     }
 
     Setup {
+        bc_name,
         linked_credential: credentials.pop().unwrap(),
         router: skilj.rest_router(),
         skilj,

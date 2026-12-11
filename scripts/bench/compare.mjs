@@ -16,14 +16,27 @@
 // Output (default target/bench-compare/<timestamp>): raw/*.jsonl, the
 // benchmarks' records; logs/*.log, their output; summary.json and
 // summary.md. With GITHUB_STEP_SUMMARY set, summary.md is appended there.
+//
+// The same script compares one commit on two Postgres servers (issue
+// #208, docs/performance.md "Comparing two Postgres servers"):
+//
+//   node scripts/bench/compare.mjs --baseline-image postgres:18.6-alpine \
+//     --candidate-image postgres:19-alpine --trials 3
+//
+// It starts both servers itself from local images (never pulling), with
+// identical durable and pinned settings, or takes two servers the caller
+// runs from SKILJ_BENCH_BASELINE_URL and SKILJ_BENCH_CANDIDATE_URL. The
+// benchmark binaries are built once from the checkout, without a
+// worktree, and every run also records the server's statistics
+// (skilj_test_support::bench::ServerStats).
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cpus, platform, release, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compare, parseRecords, toMarkdown, validateRun } from './report.mjs';
+import { compare, compareServers, parseRecords, toMarkdown, validateRun } from './report.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -52,6 +65,13 @@ export const BENCHMARKS = {
     env: {},
     scenarios: ['total', 'per-account', 'both', 'partitioned'],
   },
+  tag_read_bench: {
+    package: 'skilj',
+    test: 'tag_read_bench',
+    env: {},
+    scenarios: ['tags/short', 'tags/short-2-customers', 'tags/hot', 'tags/hot-after', 'tags/short-after',
+      'items/short', 'items/hot-latest', 'items/hot-latest-all', 'items/hot-after'],
+  },
 };
 // The test binary is named after its file; the projection benchmark's test
 // function is not.
@@ -59,37 +79,82 @@ const BINARY = {
   command_throughput: 'command_throughput',
   inbound_throughput: 'inbound_throughput',
   projection_catch_up_throughput: 'projection_catch_up_throughput',
+  tag_read_bench: 'tag_read_bench',
 };
 
-const USAGE = `usage: node scripts/bench/compare.mjs --baseline <rev> --candidate <rev> [options]
+/**
+ * What each mode runs unless --benchmarks says otherwise. The two-commit
+ * default stays the set it always was, so a baseline from before
+ * tag_read_bench recorded anything still compares.
+ */
+export const DEFAULT_BENCHMARKS = {
+  commits: ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput'],
+  servers: Object.keys(BENCHMARKS),
+};
 
-  --trials <n>              trials per commit (default 3; fewer gives no verdict)
+/** The application_name every benchmark connection carries (bench::APPLICATION_NAME). */
+export const APPLICATION_NAME = 'skilj-bench';
+
+/** Settings that must be on for every run of a server comparison. */
+const DURABLE = ['fsync', 'synchronous_commit', 'full_page_writes'];
+
+/**
+ * Settings that must be equal on both servers of a comparison: the ones
+ * whose defaults changed between majors, and the ones that shape what is
+ * measured. `io_workers` stands for the effective I/O worker count.
+ */
+export const PINNED = ['jit', 'default_toast_compression', 'io_method', 'io_workers', 'shared_buffers',
+  'max_connections', 'wal_level', 'wal_compression', 'wal_keep_size'];
+
+const USAGE = `usage: node scripts/bench/compare.mjs --baseline <rev> --candidate <rev> [options]
+       node scripts/bench/compare.mjs --baseline-image <image> --candidate-image <image> [options]
+       SKILJ_BENCH_BASELINE_URL=... SKILJ_BENCH_CANDIDATE_URL=... node scripts/bench/compare.mjs [options]
+
+  Two commits on DATABASE_URL, or the checkout on two Postgres servers: two
+  local images the script starts and removes (never pulled), or two
+  dedicated servers the caller runs, from the environment so credentials
+  stay off the command line. The role needs superuser for the WAL figures.
+
+  --trials <n>              trials per side (default 3; fewer gives no verdict)
   --rounds <n>              measured rounds per run (SKILJ_BENCH_ROUNDS, default 2)
   --commands <n>            commands per command_throughput scenario (default 800)
   --benchmarks <a,b>        subset of: ${Object.keys(BENCHMARKS).join(', ')}
+                            (default: ${DEFAULT_BENCHMARKS.commits.join(', ')} for commits, all for servers)
   --baseline-env K=V        extra environment for the baseline's runs (repeatable)
   --candidate-env K=V       extra environment for the candidate's runs (repeatable),
                             e.g. SKILJ_BENCH_SLOWDOWN_US=1000 for a known slowdown
   --require-durable         SKILJ_BENCH_REQUIRE_DURABLE=1, and fail unless every run
                             reports fsync, synchronous_commit and full_page_writes on
   --allow-embedded          run without DATABASE_URL, on the embedded server
-  --run-timeout <minutes>   per benchmark run (default 20)
+  --run-timeout <minutes>   per benchmark run (default 20; 60 comparing servers)
   --out <dir>               output directory (default target/bench-compare/<timestamp>)
   --target-dir <dir>        Cargo target directory for the builds
                             (default target/bench-compare/build)
-  --binaries <dir>          use <dir>/<baseline|candidate>/<binary> instead of building;
-                            --baseline/--candidate are then only labels`;
+  --binaries <dir>          use <dir>/<baseline|candidate>/<binary> (commits) or
+                            <dir>/<binary> (servers) instead of building;
+                            --baseline/--candidate are then only labels
 
-export function parseArgs(argv) {
+  Comparing servers:
+  --baseline-label <text>   name of the baseline in the report (default the image or redacted URL)
+  --candidate-label <text>  likewise for the candidate
+  --io-workers <n>          I/O workers on both started servers (default 3): io_workers on 18,
+                            io_min_workers = io_max_workers on 19 and later
+  --tag-events <n>          history size of tag_read_bench (SKILJ_BENCH_EVENTS, default 1000000)
+  --no-lock-pass            skip the untimed command_throughput run per side and trial with
+                            deadlock_timeout=1ms that reads pg_stat_lock (19 and later)
+  --allow-same-version      compare two servers that report the same server_version_num`;
+
+export function parseArgs(argv, env = process.env) {
   const options = {
-    trials: 3, rounds: 2, commands: 800, benchmarks: Object.keys(BENCHMARKS),
-    baselineEnv: {}, candidateEnv: {}, requireDurable: false, allowEmbedded: false, runTimeout: 20,
+    trials: 3, rounds: 2, commands: 800,
+    baselineEnv: {}, candidateEnv: {}, requireDurable: false, allowEmbedded: false,
+    ioWorkers: 3, lockPass: true, allowSameVersion: false, images: {}, labels: {},
   };
   const value = (i, name) => {
     if (i >= argv.length) throw new Error(`${name} needs a value\n\n${USAGE}`);
     return argv[i];
   };
-  const env = (text, name) => {
+  const pair = (text, name) => {
     const eq = text.indexOf('=');
     if (eq < 1) throw new Error(`${name} takes K=V, got ${text}`);
     return [text.slice(0, eq), text.slice(eq + 1)];
@@ -104,20 +169,28 @@ export function parseArgs(argv) {
     switch (arg) {
       case '--baseline': options.baseline = value(++i, arg); break;
       case '--candidate': options.candidate = value(++i, arg); break;
+      case '--baseline-image': options.images.baseline = value(++i, arg); break;
+      case '--candidate-image': options.images.candidate = value(++i, arg); break;
+      case '--baseline-label': options.labels.baseline = value(++i, arg); break;
+      case '--candidate-label': options.labels.candidate = value(++i, arg); break;
       case '--trials': options.trials = count(value(++i, arg), arg); break;
       case '--rounds': options.rounds = count(value(++i, arg), arg); break;
       case '--commands': options.commands = count(value(++i, arg), arg); break;
       case '--run-timeout': options.runTimeout = count(value(++i, arg), arg); break;
+      case '--io-workers': options.ioWorkers = count(value(++i, arg), arg); break;
+      case '--tag-events': options.tagEvents = count(value(++i, arg), arg); break;
       case '--benchmarks': {
         options.benchmarks = value(++i, arg).split(',').filter(Boolean);
         const unknown = options.benchmarks.filter(b => !BENCHMARKS[b]);
         if (unknown.length) throw new Error(`unknown benchmark(s) ${unknown.join(', ')}\n\n${USAGE}`);
         break;
       }
-      case '--baseline-env': { const [k, v] = env(value(++i, arg), arg); options.baselineEnv[k] = v; break; }
-      case '--candidate-env': { const [k, v] = env(value(++i, arg), arg); options.candidateEnv[k] = v; break; }
+      case '--baseline-env': { const [k, v] = pair(value(++i, arg), arg); options.baselineEnv[k] = v; break; }
+      case '--candidate-env': { const [k, v] = pair(value(++i, arg), arg); options.candidateEnv[k] = v; break; }
       case '--require-durable': options.requireDurable = true; break;
       case '--allow-embedded': options.allowEmbedded = true; break;
+      case '--no-lock-pass': options.lockPass = false; break;
+      case '--allow-same-version': options.allowSameVersion = true; break;
       case '--out': options.out = resolve(value(++i, arg)); break;
       case '--target-dir': options.targetDir = resolve(value(++i, arg)); break;
       case '--binaries': options.binaries = resolve(value(++i, arg)); break;
@@ -126,8 +199,64 @@ export function parseArgs(argv) {
     }
   }
   if (options.help) return options;
-  if (!options.baseline || !options.candidate) throw new Error(`--baseline and --candidate are required\n\n${USAGE}`);
+  const commits = options.baseline !== undefined || options.candidate !== undefined;
+  const images = options.images.baseline !== undefined || options.images.candidate !== undefined;
+  const urls = { baseline: env.SKILJ_BENCH_BASELINE_URL, candidate: env.SKILJ_BENCH_CANDIDATE_URL };
+  const anyUrl = Boolean(urls.baseline || urls.candidate);
+  if ([commits, images, anyUrl].filter(Boolean).length > 1) {
+    throw new Error('--baseline/--candidate, --baseline-image/--candidate-image and ' +
+      `SKILJ_BENCH_BASELINE_URL/SKILJ_BENCH_CANDIDATE_URL are exclusive: choose one\n\n${USAGE}`);
+  }
+  if (images) {
+    if (!options.images.baseline || !options.images.candidate) {
+      throw new Error(`--baseline-image and --candidate-image go together\n\n${USAGE}`);
+    }
+    options.mode = 'images';
+  } else if (anyUrl) {
+    if (!urls.baseline || !urls.candidate) {
+      throw new Error(`SKILJ_BENCH_BASELINE_URL and SKILJ_BENCH_CANDIDATE_URL go together\n\n${USAGE}`);
+    }
+    options.mode = 'urls';
+    options.urls = urls;
+  } else {
+    if (!options.baseline || !options.candidate) throw new Error(`--baseline and --candidate are required\n\n${USAGE}`);
+    options.mode = 'commits';
+  }
+  const servers = options.mode !== 'commits';
+  options.benchmarks ??= servers ? DEFAULT_BENCHMARKS.servers : DEFAULT_BENCHMARKS.commits;
+  options.runTimeout ??= servers ? 60 : 20;
+  if (servers) {
+    // Every server run must be durable; the comparison checks the settings itself.
+    options.requireDurable = true;
+    for (const side of ['baseline', 'candidate']) {
+      options.labels[side] ??= options.mode === 'images' ? options.images[side] : redact(urls[side]);
+    }
+  } else {
+    for (const flag of ['tagEvents']) {
+      if (options[flag] !== undefined) throw new Error(`--tag-events applies to comparing servers only\n\n${USAGE}`);
+    }
+  }
   return options;
+}
+
+/**
+ * Refuses two URLs for the same server and database: comparing a server
+ * with itself would compare nothing, and would run both sides' benchmarks
+ * into one database.
+ */
+export function checkUrls(urls) {
+  const key = url => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new Error(`a server URL is not a URL: ${redact(url)}`);
+    }
+    return `${parsed.hostname}:${parsed.port || '5432'}/${decodeURIComponent(parsed.pathname.replace(/^\//, '')) || 'postgres'}`;
+  };
+  if (key(urls.baseline) === key(urls.candidate)) {
+    throw new Error(`SKILJ_BENCH_BASELINE_URL and SKILJ_BENCH_CANDIDATE_URL name the same server and database (${key(urls.baseline)})`);
+  }
 }
 
 function run(command, args, opts = {}) {
@@ -139,20 +268,13 @@ function run(command, args, opts = {}) {
   return result.stdout.trim();
 }
 
-/** Builds `side`'s benchmark binaries at `commit` and copies them into `bin`. */
-function build(side, commit, options, work) {
-  const tree = join(work, 'src', side);
-  rmSync(tree, { recursive: true, force: true });
-  run('git', ['-C', ROOT, 'worktree', 'add', '--detach', '--force', tree, commit]);
-  // The workspace commits no Cargo.lock. Starting both commits from the
-  // same one keeps a dependency release published between their builds
-  // from becoming a difference between them.
-  const lock = join(ROOT, 'Cargo.lock');
-  if (existsSync(lock)) copyFileSync(lock, join(tree, 'Cargo.lock'));
-  const started = Date.now();
-  const targets = options.benchmarks.map(b => BENCHMARKS[b]);
-  const bin = join(work, 'bin', side);
+/**
+ * Builds the benchmark binaries of `tree` (a worktree, or the checkout
+ * itself) with `--release` and copies them into `bin`.
+ */
+function buildBinaries(tree, label, options, bin) {
   mkdirSync(bin, { recursive: true });
+  const targets = options.benchmarks.map(b => BENCHMARKS[b]);
   for (const pkg of new Set(targets.map(t => t.package))) {
     const tests = options.benchmarks.filter(b => BENCHMARKS[b].package === pkg);
     const out = run('cargo', ['test', '--release', '-p', pkg,
@@ -170,8 +292,23 @@ function build(side, commit, options, work) {
     }
   }
   for (const b of options.benchmarks) {
-    if (!existsSync(join(bin, BINARY[b]))) throw new Error(`${side}: building ${commit} produced no ${BINARY[b]} binary`);
+    if (!existsSync(join(bin, BINARY[b]))) throw new Error(`${label}: the build produced no ${BINARY[b]} binary`);
   }
+}
+
+/** Builds `side`'s benchmark binaries at `commit` and copies them into `bin`. */
+function build(side, commit, options, work) {
+  const tree = join(work, 'src', side);
+  rmSync(tree, { recursive: true, force: true });
+  run('git', ['-C', ROOT, 'worktree', 'add', '--detach', '--force', tree, commit]);
+  // The workspace commits no Cargo.lock. Starting both commits from the
+  // same one keeps a dependency release published between their builds
+  // from becoming a difference between them.
+  const lock = join(ROOT, 'Cargo.lock');
+  if (existsSync(lock)) copyFileSync(lock, join(tree, 'Cargo.lock'));
+  const started = Date.now();
+  const bin = join(work, 'bin', side);
+  buildBinaries(tree, `${side}: building ${commit}`, options, bin);
   return {
     tree,
     bin,
@@ -181,30 +318,255 @@ function build(side, commit, options, work) {
   };
 }
 
-const DURABLE = ['fsync', 'synchronous_commit', 'full_page_writes'];
+/**
+ * The checkout's benchmark binaries for a server comparison: built once,
+ * from ROOT itself (no worktree), or taken from --binaries.
+ */
+function buildCheckout(options, work, runner = run) {
+  if (options.binaries) return { bin: options.binaries, build_seconds: 0, rustc: null };
+  const started = Date.now();
+  const bin = join(work, 'bin', 'checkout');
+  buildBinaries(ROOT, 'the checkout', options, bin);
+  const lock = join(ROOT, 'Cargo.lock');
+  return {
+    bin,
+    build_seconds: (Date.now() - started) / 1000,
+    rustc: runner('rustc', ['-V'], { cwd: ROOT }),
+    commit: runner('git', ['-C', ROOT, 'rev-parse', 'HEAD']),
+    dirty: runner('git', ['-C', ROOT, 'status', '--porcelain']) !== '',
+    cargo_lock_sha256: existsSync(lock) ? createHash('sha256').update(readFileSync(lock)).digest('hex') : null,
+  };
+}
 
-/** One benchmark run of one side in one trial. Returns its records, or throws. */
-function runOnce({ side, benchmark, trial, prepared, options, work }) {
+/** Waits `ms` milliseconds without blocking, so a signal handler can run meanwhile. */
+function sleep(ms) {
+  return new Promise(done => setTimeout(done, ms));
+}
+
+/**
+ * Runs `command` like spawnSync, but without blocking the event loop, so
+ * the SIGINT/SIGTERM handlers of a server comparison can run while a
+ * benchmark does. `onChild` gets the child process as soon as it exists.
+ * Resolves to `{ stdout, stderr, status, signal, error }`; `error` is set
+ * when the command could not start or ran past `timeout` (ms).
+ */
+function spawnAsync(command, args, { timeout, onChild, ...opts } = {}) {
+  return new Promise(done => {
+    const child = spawn(command, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
+    onChild?.(child);
+    const out = { stdout: [], stderr: [] };
+    child.stdout.on('data', chunk => out.stdout.push(chunk));
+    child.stderr.on('data', chunk => out.stderr.push(chunk));
+    let error;
+    const timer = timeout ? setTimeout(() => {
+      error = new Error(`timed out after ${timeout / 60_000} min`);
+      child.kill('SIGKILL');
+    }, timeout) : null;
+    child.on('error', e => { error ??= e; });
+    child.on('close', (status, signal) => {
+      if (timer) clearTimeout(timer);
+      done({
+        stdout: Buffer.concat(out.stdout).toString('utf8'), stderr: Buffer.concat(out.stderr).toString('utf8'),
+        status, signal, error,
+      });
+    });
+  });
+}
+
+/**
+ * A benchmark's output with secrets taken out before it is written to
+ * logs/: skilj prints a once-only superadmin bootstrap secret when a
+ * database has no superadmin yet, which every fresh benchmark database is.
+ */
+export function redactLog(text) {
+  return text.replace(/(bootstrap secret[^:\n]*: )\S+/g, '$1<redacted>');
+}
+
+/** The `-c` settings a started server runs with, for its major version. */
+export function serverFlags(major, ioWorkers) {
+  const settings = [
+    'fsync=on', 'synchronous_commit=on', 'full_page_writes=on',
+    'shared_buffers=512MB', 'max_connections=200',
+    // Defaults that changed between 18 and 19, pinned to one value on both.
+    'jit=off', 'default_toast_compression=lz4',
+    // Keeps every scenario's WAL readable for pg_walinspect after checkpoints.
+    'wal_keep_size=4GB',
+  ];
+  if (major >= 18) settings.push('io_method=worker');
+  if (major >= 19) settings.push(`io_min_workers=${ioWorkers}`, `io_max_workers=${ioWorkers}`);
+  else if (major === 18) settings.push(`io_workers=${ioWorkers}`);
+  return settings.flatMap(setting => ['-c', setting]);
+}
+
+/**
+ * Starts the two servers of an image comparison. `runner(command, args)`
+ * returns a command's stdout and throws when it fails; compare.test.mjs
+ * injects one, so the steps are tested without Docker. Images are never
+ * pulled: a missing one fails before anything starts. Returns the
+ * servers and a `stop()` that removes every container started, which the
+ * caller runs on success, on failure and on a signal. `onStop(stop)` gets
+ * that function before the first container starts, so a signal while the
+ * servers start removes them too.
+ */
+export async function startServers({ images, ioWorkers, stamp, readyTimeoutMs = 120_000, pollMs = 500, onStop },
+  runner = run) {
+  const started = [];
+  const stop = () => {
+    while (started.length) {
+      const name = started.pop();
+      try {
+        runner('docker', ['rm', '-f', name]);
+      } catch (e) {
+        console.error(`removing ${name}: ${e.message}`);
+      }
+    }
+  };
+  onStop?.(stop);
+  const servers = {};
+  try {
+    for (const side of ['baseline', 'candidate']) {
+      try {
+        runner('docker', ['image', 'inspect', '--format', '{{.Id}}', images[side]]);
+      } catch {
+        throw new Error(`${side} image ${images[side]} is not a local image (docker images lists them; ` +
+          'this script never pulls)');
+      }
+    }
+    for (const side of ['baseline', 'candidate']) {
+      const image = images[side];
+      const versionText = runner('docker', ['run', '--rm', '--pull', 'never', image, 'postgres', '--version']);
+      const major = Number(/(\d+)(?:\.\d+)?/.exec(versionText.replace(/^[^0-9]*/, ''))?.[1]);
+      if (!Number.isInteger(major)) throw new Error(`${image}: cannot read the major version from ${versionText}`);
+      const [id, digests] = runner('docker', ['image', 'inspect', '--format', '{{.Id}} {{json .RepoDigests}}', image])
+        .split(' ');
+      const name = `skilj-bench-${side}-${stamp}`;
+      // Tracked before the run: Docker can create the container and then
+      // fail to start it (a port already bound), and it must still go.
+      started.push(name);
+      runner('docker', ['run', '-d', '--pull', 'never', '--name', name, '-p', '127.0.0.1::5432', '--shm-size=1g',
+        '-e', 'POSTGRES_PASSWORD=postgres', image, 'postgres', ...serverFlags(major, ioWorkers)]);
+      const port = Number(runner('docker', ['port', name, '5432/tcp']).split('\n')[0].split(':').pop());
+      servers[side] = {
+        image, image_id: id, repo_digests: JSON.parse(digests ?? '[]'), major, version: versionText.trim(),
+        container: name, port, url: `postgres://postgres:postgres@127.0.0.1:${port}/postgres`,
+      };
+    }
+    for (const server of Object.values(servers)) {
+      // Ready inside the container (the entrypoint's init server listens
+      // on no TCP port, so this is the real one), then from the host.
+      const deadline = Date.now() + readyTimeoutMs;
+      const attempt = async (args, what) => {
+        for (;;) {
+          try {
+            runner(...args);
+            return;
+          } catch (e) {
+            if (Date.now() > deadline) throw new Error(`${server.container}: ${what} not ready: ${e.message}`);
+            await sleep(pollMs);
+          }
+        }
+      };
+      await attempt(['docker', ['exec', server.container, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']], 'Postgres');
+      await attempt([process.execPath, ['-e', `require('net').connect(${server.port}, '127.0.0.1')` +
+        `.on('connect', () => process.exit(0)).on('error', () => process.exit(1))`]], 'the published port');
+    }
+  } catch (e) {
+    stop();
+    throw e;
+  }
+  return { servers, stop };
+}
+
+/** The effective I/O worker count a complete record's settings show. */
+export function ioWorkersOf(postgres) {
+  if (postgres.io_workers !== undefined) return postgres.io_workers;
+  if (postgres.io_min_workers === undefined && postgres.io_max_workers === undefined) return undefined;
+  return postgres.io_min_workers === postgres.io_max_workers
+    ? postgres.io_min_workers : `${postgres.io_min_workers}-${postgres.io_max_workers}`;
+}
+
+/** The pinned settings of a complete record, the I/O workers folded into one. */
+export function pinnedOf(postgres) {
+  return Object.fromEntries(PINNED.map(name => [name, name === 'io_workers' ? ioWorkersOf(postgres) : postgres[name]]));
+}
+
+/**
+ * Checks a server comparison's run against the other side's and against
+ * what a started server was given: durable settings on, the pinned
+ * settings equal on both sides (and as pinned for started servers), two
+ * different server versions unless allowed. Returns the problems.
+ * `seen` keeps each side's first settings between calls.
+ */
+export function checkServerSettings(side, postgres, seen, options) {
+  const problems = [];
+  for (const name of DURABLE) {
+    if (postgres[name] !== 'on') problems.push(`${side}: ${name}=${postgres[name]}, a server comparison needs on`);
+  }
+  const pinned = pinnedOf(postgres);
+  if (options.mode === 'images') {
+    const expected = { jit: 'off', default_toast_compression: 'lz4' };
+    if (postgres.io_method !== undefined) {
+      Object.assign(expected, { io_method: 'worker', io_workers: String(options.ioWorkers) });
+    }
+    for (const [name, value] of Object.entries(expected)) {
+      if (pinned[name] !== value) problems.push(`${side}: ${name}=${pinned[name]}, the server was started with ${value}`);
+    }
+  }
+  if (!seen[side]) seen[side] = { pinned, version: postgres.server_version_num, postgres };
+  for (const name of PINNED) {
+    if (pinned[name] !== seen[side].pinned[name]) {
+      problems.push(`${side}: ${name} changed between runs, ${seen[side].pinned[name]} then ${pinned[name]}`);
+    }
+  }
+  const other = seen[side === 'baseline' ? 'candidate' : 'baseline'];
+  if (other) {
+    const [b, c] = side === 'baseline' ? [pinned, other.pinned] : [other.pinned, pinned];
+    for (const name of PINNED) {
+      if (b[name] !== c[name]) problems.push(`${name} differs between the servers: baseline ${b[name]}, candidate ${c[name]}`);
+    }
+    if (!options.allowSameVersion && postgres.server_version_num === other.version) {
+      problems.push(`both servers report server_version_num ${other.version}; pass --allow-same-version to compare them`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * One benchmark run of one side in one trial. Returns its records, or
+ * throws. `onChild` gets the benchmark's process, so a signal can stop it.
+ */
+async function runOnce({ side, benchmark, trial, prepared, options, work, lockPass = false, seen = {}, onChild }) {
   const spec = BENCHMARKS[benchmark];
-  const label = `${side}-${benchmark}-t${trial}`;
+  const label = lockPass ? `lock-${side}-t${trial}` : `${side}-${benchmark}-t${trial}`;
   const record = join(work, 'raw', `${label}.jsonl`);
   rmSync(record, { force: true });
+  const servers = options.mode !== 'commits';
+  const rounds = lockPass ? 1 : options.rounds;
   const env = {
     ...process.env,
     ...spec.env,
     SKILJ_BENCH_RECORD: record,
-    SKILJ_BENCH_ROUNDS: String(options.rounds),
+    SKILJ_BENCH_ROUNDS: String(rounds),
     SKILJ_BENCH_COMMANDS: String(options.commands),
+    // The benchmark's sessions name themselves, so ServerStats can tell
+    // its own connections in other databases from anyone else's.
+    PGAPPNAME: APPLICATION_NAME,
     ...(options.requireDurable ? { SKILJ_BENCH_REQUIRE_DURABLE: '1' } : {}),
+    ...(servers ? {
+      DATABASE_URL: prepared.url,
+      SKILJ_BENCH_SERVER_STATS: '1',
+      ...(benchmark === 'tag_read_bench' && options.tagEvents ? { SKILJ_BENCH_EVENTS: String(options.tagEvents) } : {}),
+    } : {}),
+    ...(lockPass ? { SKILJ_BENCH_LOCK_PASS: '1', PGOPTIONS: '-c deadlock_timeout=1ms' } : {}),
     ...(side === 'baseline' ? options.baselineEnv : options.candidateEnv),
   };
   const started = Date.now();
-  const result = spawnSync(join(prepared.bin, BINARY[benchmark]),
+  const result = await spawnAsync(join(prepared.bin, BINARY[benchmark]),
     ['--ignored', '--exact', spec.test, '--nocapture', '--test-threads=1'], {
-      cwd: prepared.tree ? join(prepared.tree, spec.package) : work,
-      env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: options.runTimeout * 60_000,
+      cwd: servers ? join(ROOT, spec.package) : prepared.tree ? join(prepared.tree, spec.package) : work,
+      env, timeout: options.runTimeout * 60_000, onChild,
     });
-  const log = `${result.stdout ?? ''}\n--- stderr ---\n${result.stderr ?? ''}`;
+  const log = redactLog(`${result.stdout ?? ''}\n--- stderr ---\n${result.stderr ?? ''}`);
   writeFileSync(join(work, 'logs', `${label}.log`), log);
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   if (result.error) throw new Error(`${label}: ${result.error.message} after ${seconds} s (see logs/${label}.log)`);
@@ -216,19 +578,28 @@ function runOnce({ side, benchmark, trial, prepared, options, work }) {
     throw new Error(`${label}: the benchmark test did not run (see logs/${label}.log)`);
   }
   const records = existsSync(record) ? parseRecords(readFileSync(record, 'utf8')) : [];
-  const problems = validateRun(records, { benchmark, scenarios: spec.scenarios, rounds: options.rounds });
-  if (options.requireDurable) {
-    const postgres = records.find(r => r.kind === 'complete')?.environment?.postgres ?? {};
+  const problems = validateRun(records, { benchmark, scenarios: spec.scenarios, rounds });
+  const postgres = records.find(r => r.kind === 'complete')?.environment?.postgres ?? {};
+  if (servers) {
+    problems.push(...checkServerSettings(side, postgres, seen, options).map(p => `${benchmark}: ${p}`));
+    if (lockPass && postgres.deadlock_timeout !== '1') {
+      problems.push(`${benchmark}: deadlock_timeout=${postgres.deadlock_timeout}ms, the lock pass needs 1ms (did PGOPTIONS reach the benchmark?)`);
+    }
+  } else if (options.requireDurable) {
     for (const name of DURABLE) {
       if (postgres[name] !== 'on') problems.push(`${benchmark}: ${name}=${postgres[name]}, --require-durable needs on`);
     }
   }
   if (problems.length) throw new Error(`${label}:\n  ${problems.join('\n  ')}`);
+  if (servers && postgres.application_name !== undefined && postgres.application_name !== APPLICATION_NAME) {
+    console.warn(`${label}: the benchmark's sessions are named ${postgres.application_name}, not ${APPLICATION_NAME} ` +
+      '(does the URL set application_name?): its own connections in other databases count as outside activity');
+  }
   console.log(`${label}: ${records.length - 1} scenarios in ${seconds} s`);
   return records;
 }
 
-function environment() {
+function environment(options) {
   return {
     runner: process.env.RUNNER_NAME ? `${process.env.RUNNER_NAME} (${process.env.RUNNER_OS ?? '?'})` : null,
     cpus: cpus().length,
@@ -236,7 +607,8 @@ function environment() {
     memory_kb: Math.round(totalmem() / 1024),
     os: `${platform()} ${release()}`,
     node: process.version,
-    database: process.env.DATABASE_URL ? redact(process.env.DATABASE_URL) : 'embedded',
+    database: options.mode !== 'commits' ? 'two servers, below'
+      : process.env.DATABASE_URL ? redact(process.env.DATABASE_URL) : 'embedded',
     database_memory: 'not measured',
   };
 }
@@ -251,15 +623,48 @@ function redact(url) {
   }
 }
 
-export function main(argv = process.argv.slice(2)) {
+/**
+ * Runs every trial: each benchmark once per side, alternating which side
+ * goes first, and in a server comparison with a lock pass, one untimed
+ * command_throughput run per side after both sides' timed runs.
+ */
+async function runTrials(sides, options, work, onChild) {
+  const runs = { baseline: {}, candidate: {} };
+  const lockRuns = { baseline: [], candidate: [] };
+  const seen = {};
+  const lockPass = options.mode !== 'commits' && options.lockPass && options.benchmarks.includes('command_throughput');
+  for (let trial = 1; trial <= options.trials; trial++) {
+    // Alternating which side runs first spreads warm caches, a
+    // growing server and the runner's drift over both.
+    const order = trial % 2 ? ['baseline', 'candidate'] : ['candidate', 'baseline'];
+    for (const side of order) {
+      for (const benchmark of options.benchmarks) {
+        const records = await runOnce({ side, benchmark, trial, prepared: sides[side], options, work, seen, onChild });
+        (runs[side][benchmark] ??= []).push({ trial, records });
+      }
+    }
+    if (lockPass) {
+      for (const side of order) {
+        const records = await runOnce({ side, benchmark: 'command_throughput', trial, prepared: sides[side], options,
+          work, lockPass: true, seen, onChild });
+        lockRuns[side].push({ trial, records });
+      }
+    }
+  }
+  return { runs, lockRuns: lockPass ? lockRuns : null };
+}
+
+export async function main(argv = process.argv.slice(2), runner = run) {
   const options = parseArgs(argv);
   if (options.help) {
     console.log(USAGE);
     return 0;
   }
-  if (!process.env.DATABASE_URL && !options.allowEmbedded && !options.binaries) {
+  const servers = options.mode !== 'commits';
+  if (!servers && !process.env.DATABASE_URL && !options.allowEmbedded && !options.binaries) {
     throw new Error('DATABASE_URL is not set: compare on a dedicated Postgres, or pass --allow-embedded');
   }
+  if (options.mode === 'urls') checkUrls(options.urls);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const work = options.out ?? join(ROOT, 'target', 'bench-compare', stamp);
   options.targetDir ??= join(ROOT, 'target', 'bench-compare', 'build');
@@ -267,45 +672,98 @@ export function main(argv = process.argv.slice(2)) {
   mkdirSync(join(work, 'logs'), { recursive: true });
 
   const sides = {};
-  const report = { trials: options.trials, rounds: options.rounds, environment: environment(), status: 'running' };
+  const report = {
+    mode: options.mode, trials: options.trials, rounds: options.rounds, environment: environment(options),
+    status: 'running',
+  };
   const finish = (status, error) => {
     report.status = status;
     if (error) report.error = error;
     writeFileSync(join(work, 'summary.json'), JSON.stringify(report, null, 2) + '\n');
   };
+  let stopServers = () => {};
+  // The benchmark running now, if any: a signal stops it with the servers.
+  let child = null;
+  const onChild = c => {
+    child = c;
+    c.on('close', () => { if (child === c) child = null; });
+  };
+  // Comparing servers, SIGINT and SIGTERM stop the running benchmark and
+  // remove the started containers before exiting. The handlers go in
+  // after the build: the build blocks the event loop, so a handler could
+  // not run during it, and would only take away the default exit. The
+  // trials and the servers' start wait without blocking, so from then on
+  // a signal is handled at once.
+  const onSignal = signal => {
+    child?.kill('SIGTERM');
+    stopServers();
+    finish('failed', `interrupted by ${signal}`);
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  let handling = false;
+  const handleSignals = () => {
+    handling = true;
+    process.on('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
+  };
   try {
-    for (const side of ['baseline', 'candidate']) {
-      const rev = options[side];
-      if (options.binaries) {
-        sides[side] = { commit: rev, bin: join(options.binaries, side), tree: null };
-      } else {
-        const commit = run('git', ['-C', ROOT, 'rev-parse', '--verify', `${rev}^{commit}`]);
-        const same = side === 'candidate' && commit === sides.baseline.commit;
-        console.log(`${side}: ${rev} = ${commit}${same ? ' (same commit as the baseline: reusing its build)' : ''}`);
-        sides[side] = { commit, ...(same ? { ...sides.baseline } : build(side, commit, options, work)) };
-        sides[side].commit = commit;
-      }
-      report[side] = {
-        commit: sides[side].commit, rev, env: side === 'baseline' ? options.baselineEnv : options.candidateEnv,
-        rustc: sides[side].rustc, build_seconds: sides[side].build_seconds,
-        cargo_lock_sha256: sides[side].cargo_lock_sha256,
+    if (servers) {
+      // Built before any server starts: the build is never measured, and
+      // an idle server would only wait.
+      const checkout = buildCheckout(options, work, runner);
+      report.checkout = {
+        commit: checkout.commit ?? null, dirty: checkout.dirty ?? null, rustc: checkout.rustc,
+        build_seconds: checkout.build_seconds, cargo_lock_sha256: checkout.cargo_lock_sha256 ?? null,
       };
+      report.lock_pass_settings = options.lockPass && options.benchmarks.includes('command_throughput')
+        ? { deadlock_timeout: '1ms', rounds: 1, benchmark: 'command_throughput' } : null;
+      let urls;
+      handleSignals();
+      if (options.mode === 'images') {
+        const started = await startServers({
+          images: options.images, ioWorkers: options.ioWorkers, stamp, onStop: stop => { stopServers = stop; },
+        }, runner);
+        urls = started.servers;
+        for (const side of ['baseline', 'candidate']) console.log(`${side}: ${urls[side].image} on port ${urls[side].port}`);
+      } else {
+        urls = { baseline: { url: options.urls.baseline }, candidate: { url: options.urls.candidate } };
+      }
+      for (const side of ['baseline', 'candidate']) {
+        const server = urls[side];
+        sides[side] = { bin: checkout.bin, url: server.url };
+        report[side] = {
+          label: options.labels[side], env: side === 'baseline' ? options.baselineEnv : options.candidateEnv,
+          ...(options.mode === 'images' ? {
+            image: server.image, image_id: server.image_id, repo_digests: server.repo_digests,
+            version: server.version, io_workers: options.ioWorkers,
+            flags: serverFlags(server.major, options.ioWorkers).filter(f => f !== '-c'),
+          } : { url: redact(server.url) }),
+        };
+      }
+    } else {
+      for (const side of ['baseline', 'candidate']) {
+        const rev = options[side];
+        if (options.binaries) {
+          sides[side] = { commit: rev, bin: join(options.binaries, side), tree: null };
+        } else {
+          const commit = run('git', ['-C', ROOT, 'rev-parse', '--verify', `${rev}^{commit}`]);
+          const same = side === 'candidate' && commit === sides.baseline.commit;
+          console.log(`${side}: ${rev} = ${commit}${same ? ' (same commit as the baseline: reusing its build)' : ''}`);
+          sides[side] = { commit, ...(same ? { ...sides.baseline } : build(side, commit, options, work)) };
+          sides[side].commit = commit;
+        }
+        report[side] = {
+          commit: sides[side].commit, rev, env: side === 'baseline' ? options.baselineEnv : options.candidateEnv,
+          rustc: sides[side].rustc, build_seconds: sides[side].build_seconds,
+          cargo_lock_sha256: sides[side].cargo_lock_sha256,
+        };
+      }
     }
 
-    const runs = { baseline: {}, candidate: {} };
-    for (let trial = 1; trial <= options.trials; trial++) {
-      // Alternating which commit runs first spreads warm caches, a
-      // growing server and the runner's drift over both.
-      const order = trial % 2 ? ['baseline', 'candidate'] : ['candidate', 'baseline'];
-      for (const side of order) {
-        for (const benchmark of options.benchmarks) {
-          const records = runOnce({ side, benchmark, trial, prepared: sides[side], options, work });
-          (runs[side][benchmark] ??= []).push({ trial, records });
-        }
-      }
-    }
+    const { runs, lockRuns } = await runTrials(sides, options, work, onChild);
     const benchmarks = Object.fromEntries(options.benchmarks.map(b => [b, BENCHMARKS[b]]));
     Object.assign(report, compare(runs, benchmarks, {}));
+    Object.assign(report, compareServers(runs, lockRuns, benchmarks));
     const nonComparable = report.benchmarks.filter(b => !b.comparable).map(b => b.benchmark);
     finish('ok');
     const markdown = toMarkdown(report);
@@ -321,6 +779,11 @@ export function main(argv = process.argv.slice(2)) {
     finish('failed', e.message);
     throw e;
   } finally {
+    stopServers();
+    if (handling) {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+    }
     for (const side of Object.values(sides)) {
       if (side.tree && existsSync(side.tree)) {
         spawnSync('git', ['-C', ROOT, 'worktree', 'remove', '--force', side.tree]);
@@ -331,7 +794,7 @@ export function main(argv = process.argv.slice(2)) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    process.exitCode = main();
+    process.exitCode = await main();
   } catch (e) {
     console.error(`bench compare failed: ${e.message}`);
     process.exitCode = 1;

@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { BENCHMARKS, parseArgs } from './compare.mjs';
-import { coefficientOfVariation, compare, median, percentile, toMarkdown, validateRun, verdict } from './report.mjs';
+import { BENCHMARKS, checkServerSettings, checkUrls, DEFAULT_BENCHMARKS, main, parseArgs, redactLog, serverFlags,
+  startServers } from './compare.mjs';
+import { coefficientOfVariation, compare, compareServers, median, percentile, toMarkdown, validateRun, valueVerdict,
+  verdict } from './report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -14,11 +17,17 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // skilj_test_support::bench would, for the scenarios compare.mjs asks for,
 // with a few percent of trial-to-trial noise and SKILJ_BENCH_SLOWDOWN_US
 // added to every operation, as the real benchmarks do. FAKE_* make it
-// misbehave the ways a real run can.
+// misbehave the ways a real run can. Comparing servers, it reads the
+// server from DATABASE_URL (pg19 or port 5419: a 19-like server with
+// pg_stat_lock, anything else 18-like) and writes the server statistics
+// SKILJ_BENCH_SERVER_STATS asks for, as skilj_test_support::bench does.
 const FAKE = `
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 const [benchmark, scenarios] = [process.env.FAKE_BENCHMARK, process.env.FAKE_SCENARIOS.split(',')];
 const env = process.env;
+// What skilj prints on a database without a superadmin; compare.mjs redacts it in logs/.
+console.log('skilj: no active superadmin Role exists yet - bootstrap secret (use once, via the createSuperadmin GraphQL mutation): 0123456789abcdef');
+if (env.FAKE_HANG === benchmark) { writeFileSync(env.FAKE_HANG_FILE, String(process.pid)); setInterval(() => {}, 1e6); await new Promise(() => {}); }
 if (env.FAKE_SKIP === benchmark) { console.error('skipping: no test database'); console.log('test result: ok. 1 passed; 0 failed'); process.exit(0); }
 if (env.FAKE_FILTERED === benchmark) { console.log('test result: ok. 0 passed; 0 failed; 1 filtered out'); process.exit(0); }
 if (env.FAKE_CRASH === benchmark) { console.error('thread panicked'); process.exit(101); }
@@ -29,20 +38,50 @@ const version = Number(env.FAKE_VERSION ?? 1);
 const rounds = Number(env.SKILJ_BENCH_ROUNDS);
 let count = 0;
 const write = record => appendFileSync(env.SKILJ_BENCH_RECORD, JSON.stringify({ format: 1, benchmark, benchmark_version: version, ...record }) + '\\n');
+const nineteen = /pg19|:5419/.test(env.DATABASE_URL ?? '');
+const versionNum = env.FAKE_SERVER_VERSION_NUM ?? (nineteen ? '190000' : '180006');
+const lockPass = env.SKILJ_BENCH_LOCK_PASS === '1';
+const appends = ['command_throughput', 'inbound_throughput'].includes(benchmark);
+const server = scenario => env.SKILJ_BENCH_SERVER_STATS !== '1' ? undefined : {
+  wal_bytes: 100000, wal: { records: 500, record_bytes: 60000, fpi_bytes: nineteen ? 30000 : 36000, combined_bytes: 96000 },
+  wal_error: null, fpi_share: nineteen ? 0.31 : 0.375, settle: 'idle', settle_ms: 11000, settle_wal_bytes: 128,
+  appended_events: appends ? 50 : 0,
+  per_event: appends ? { wal_bytes: 2000, fpi_bytes: nineteen ? 600 : 720 } : null,
+  per_event_reason: appends ? null : 'no events appended', operations: 50,
+  per_operation: { wal_bytes: 2000, fpi_bytes: 600, heap_fetches: benchmark === 'tag_read_bench' ? 0 : 1.5 },
+  heap_fetches: 75, index_scans: 25, vacuums: 0, outside_activity: env.FAKE_OUTSIDE === scenario,
+  lock: lockPass && nineteen ? { transactionid: { waits: 12, wait_time_ms: 30.5 }, tuple: { waits: 1, wait_time_ms: 2 }, all: { waits: 13, wait_time_ms: 32.5 } } : null,
+  lock_reason: !lockPass ? 'not read: no lock pass' : nineteen ? null : 'not measured: no pg_stat_lock on 18.6',
+};
 for (let round = 1; round <= rounds; round++) {
   for (const scenario of scenarios) {
     if (env.FAKE_DROP === scenario) continue;
     const trial = noise();
     const samples = Array.from({ length: 50 }, () => Math.round(1000 * trial * noise() + slowdown));
     const operations = env.FAKE_SHORT === scenario ? 49 : 50;
+    const batcher = benchmark === 'command_throughput' && env.FAKE_OLD !== '1' ? {
+      sequence_statement: { batches: 10, sum_us: 4000, sum_us_per_command: 80 * trial * (nineteen ? 0.5 : 1), p50_us: 300, p99_us: 900 },
+      leader_acquire: { batches: 10, sum_us: 9000 },
+    } : {};
     write({ kind: 'scenario', scenario, round, unit: 'command', operations, expected_operations: 50,
-      elapsed_us: samples.reduce((a, b) => a + b, 0), samples_us: samples, settings: {}, peak_rss_kb: 40960 });
+      elapsed_us: samples.reduce((a, b) => a + b, 0), samples_us: samples,
+      settings: benchmark === 'command_throughput' ? { commands_in_batches: 50 } : {}, peak_rss_kb: 40960,
+      ...batcher, ...(server(scenario) ? { server: server(scenario) } : {}) });
     count++;
   }
 }
 if (env.FAKE_INCOMPLETE !== benchmark) {
-  write({ kind: 'complete', scenarios: count, peak_rss_kb: 51200,
-    environment: { postgres: { fsync: env.FAKE_FSYNC ?? 'on', synchronous_commit: 'on', full_page_writes: 'on', server_version: '17.6' } } });
+  const postgres = env.FAKE_OLD === '1'
+    ? { fsync: env.FAKE_FSYNC ?? 'on', synchronous_commit: 'on', full_page_writes: 'on', server_version: '17.6' }
+    : { fsync: env.FAKE_FSYNC ?? 'on', synchronous_commit: 'on', full_page_writes: 'on',
+      server_version: nineteen ? '19.0' : '18.6', server_version_num: versionNum,
+      jit: env.FAKE_JIT ?? 'off', default_toast_compression: 'lz4', io_method: 'worker',
+      ...(nineteen ? { io_min_workers: '3', io_max_workers: '3' } : { io_workers: '3' }),
+      shared_buffers: '65536', max_connections: '200', wal_level: 'replica', wal_compression: 'off',
+      wal_keep_size: '4096',
+      deadlock_timeout: /deadlock_timeout=1ms/.test(env.PGOPTIONS ?? '') && env.FAKE_IGNORE_PGOPTIONS !== '1' ? '1' : '1000',
+      application_name: env.PGAPPNAME ?? '' };
+  write({ kind: 'complete', scenarios: count, peak_rss_kb: 51200, environment: { postgres, cwd: process.cwd() } });
 }
 console.log('test result: ok. 1 passed; 0 failed');
 `;
@@ -52,8 +91,9 @@ function fakeBinaries(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'fake-bench.mjs'), FAKE);
   const binaries = { command_throughput: 'command_throughput', inbound_throughput: 'inbound_throughput',
-    projection_catch_up_throughput: 'projection_catch_up_throughput' };
-  for (const side of ['baseline', 'candidate']) {
+    projection_catch_up_throughput: 'projection_catch_up_throughput', tag_read_bench: 'tag_read_bench' };
+  // <side>/ for two commits, the directory itself for two servers.
+  for (const side of ['baseline', 'candidate', '.']) {
     mkdirSync(join(dir, 'bin', side), { recursive: true });
     for (const [benchmark, binary] of Object.entries(binaries)) {
       const path = join(dir, 'bin', side, binary);
@@ -192,4 +232,382 @@ test('a run without records is not usable', () => {
   const report = compare({ baseline: {}, candidate: {} }, { b: { scenarios: [] } });
   assert.equal(report.benchmarks[0].comparable, false);
   assert.match(toMarkdown(report), /non-comparable/);
+});
+
+// Comparing two Postgres servers.
+
+const URLS = {
+  SKILJ_BENCH_BASELINE_URL: 'postgres://postgres:secret@pg18.test:5432/postgres',
+  SKILJ_BENCH_CANDIDATE_URL: 'postgres://postgres:secret@pg19.test:5432/postgres',
+};
+
+function serverRun(dir, args, env = URLS) {
+  const out = join(dir, `out-${Math.random().toString(36).slice(2)}`);
+  const childEnv = { ...process.env, ...env };
+  delete childEnv.GITHUB_STEP_SUMMARY;
+  const result = spawnSync('node', [join(HERE, 'compare.mjs'), '--binaries', join(dir, 'bin'), '--out', out, ...args],
+    { encoding: 'utf8', env: childEnv });
+  const read = name => { try { return readFileSync(join(out, name), 'utf8'); } catch { return null; } };
+  return { ...result, out, read, summary: read('summary.json') && JSON.parse(read('summary.json')), markdown: read('summary.md') };
+}
+
+test('server mode arguments: exclusive modes, URLs from the environment, defaults per mode', () => {
+  const images = parseArgs(['--baseline-image', 'postgres:18.6-alpine', '--candidate-image', 'postgres:19-alpine'], {});
+  assert.equal(images.mode, 'images');
+  assert.deepEqual(images.benchmarks, DEFAULT_BENCHMARKS.servers);
+  assert.ok(images.benchmarks.includes('tag_read_bench'));
+  assert.equal(images.runTimeout, 60);
+  assert.equal(images.ioWorkers, 3);
+  assert.equal(images.lockPass, true);
+  assert.equal(images.requireDurable, true);
+  assert.deepEqual(images.labels, { baseline: 'postgres:18.6-alpine', candidate: 'postgres:19-alpine' });
+
+  const urls = parseArgs(['--candidate-label', 'nineteen', '--no-lock-pass', '--io-workers', '4', '--tag-events', '5000'], URLS);
+  assert.equal(urls.mode, 'urls');
+  assert.equal(urls.labels.baseline, 'postgres://postgres:***@pg18.test:5432/postgres');
+  assert.equal(urls.labels.candidate, 'nineteen');
+  assert.equal(urls.lockPass, false);
+  assert.equal(urls.ioWorkers, 4);
+  assert.equal(urls.tagEvents, 5000);
+
+  const commits = parseArgs(['--baseline', 'a', '--candidate', 'b'], {});
+  assert.equal(commits.mode, 'commits');
+  assert.deepEqual(commits.benchmarks, DEFAULT_BENCHMARKS.commits);
+  assert.ok(!commits.benchmarks.includes('tag_read_bench'));
+  assert.equal(commits.runTimeout, 20);
+  assert.equal(parseArgs(['--baseline-image', 'a', '--candidate-image', 'b', '--run-timeout', '5'], {}).runTimeout, 5);
+
+  assert.throws(() => parseArgs(['--baseline', 'a', '--candidate', 'b', '--baseline-image', 'x', '--candidate-image', 'y'], {}), /exclusive/);
+  assert.throws(() => parseArgs(['--baseline', 'a', '--candidate', 'b'], URLS), /exclusive/);
+  assert.throws(() => parseArgs(['--baseline-image', 'x', '--candidate-image', 'y'], URLS), /exclusive/);
+  assert.throws(() => parseArgs(['--baseline-image', 'x'], {}), /go together/);
+  assert.throws(() => parseArgs([], { SKILJ_BENCH_BASELINE_URL: 'postgres://a/b' }), /go together/);
+  assert.throws(() => parseArgs(['--baseline', 'a', '--candidate', 'b', '--tag-events', '10'], {}), /comparing servers only/);
+  assert.throws(() => parseArgs(['--baseline-image', 'x', '--candidate-image', 'y', '--io-workers', '0'], {}), /positive whole number/);
+});
+
+test('two URLs for the same server and database are refused', () => {
+  assert.throws(() => checkUrls({ baseline: 'postgres://a:x@h:5432/db', candidate: 'postgres://b:y@h/db' }), /same server and database/);
+  checkUrls({ baseline: 'postgres://h:5432/db', candidate: 'postgres://h:5433/db' });
+  const dir = mkdtempSync(join(tmpdir(), 'skilj-bench-test-'));
+  try {
+    const result = serverRun(dir, ['--trials', '1'], {
+      SKILJ_BENCH_BASELINE_URL: 'postgres://u:p@pg.test/x', SKILJ_BENCH_CANDIDATE_URL: 'postgres://v:q@pg.test:5432/x' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /same server and database/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('started servers get identical durable and pinned settings, per major', () => {
+  const pinned = ['fsync=on', 'synchronous_commit=on', 'full_page_writes=on', 'shared_buffers=512MB',
+    'max_connections=200', 'jit=off', 'default_toast_compression=lz4', 'wal_keep_size=4GB', 'io_method=worker'];
+  const settings = flags => flags.filter(f => f !== '-c');
+  assert.deepEqual(settings(serverFlags(18, 3)), [...pinned, 'io_workers=3']);
+  assert.deepEqual(settings(serverFlags(19, 3)), [...pinned, 'io_min_workers=3', 'io_max_workers=3']);
+  assert.ok(!settings(serverFlags(17, 3)).some(s => s.startsWith('io_')));
+});
+
+/** A docker stand-in for startServers: records every command, answers like Docker would. */
+function fakeDocker({ missing = null, failReady = false, failStart = null } = {}) {
+  const calls = [];
+  const runner = (command, args) => {
+    calls.push([command, ...args]);
+    if (command !== 'docker') return '';
+    const image = args.at(-1);
+    if (args[0] === 'image' && args[1] === 'inspect') {
+      if (image === missing) throw new Error(`No such image: ${image}`);
+      return args.includes('{{.Id}} {{json .RepoDigests}}')
+        ? `sha256:${image.includes('19') ? '19' : '18'}id ["postgres@sha256:${image.includes('19') ? 'd19' : 'd18'}"]` : 'sha256:x';
+    }
+    if (args[0] === 'run' && args.includes('--version')) {
+      return args.includes('postgres:19-alpine') ? 'postgres (PostgreSQL) 19.0' : 'postgres (PostgreSQL) 18.6';
+    }
+    if (args[0] === 'port') return args[1].includes('baseline') ? '127.0.0.1:5418' : '127.0.0.1:5419';
+    if (args[0] === 'exec' && failReady) throw new Error('no response');
+    if (args[0] === 'run' && args.includes('-d') && failStart && args.includes(failStart)) {
+      throw new Error('driver failed programming external connectivity: port is already allocated');
+    }
+    return '';
+  };
+  return { calls, runner };
+}
+
+const IMAGES = { baseline: 'postgres:18.6-alpine', candidate: 'postgres:19-alpine' };
+
+test('image mode never pulls, starts both servers with the flags of their major, and removes them', async () => {
+  const docker = fakeDocker();
+  const { servers, stop } = await startServers({ images: IMAGES, ioWorkers: 3, stamp: 's' }, docker.runner);
+  const runs = docker.calls.filter(c => c[1] === 'run');
+  assert.ok(runs.every(c => c.includes('--pull') && c[c.indexOf('--pull') + 1] === 'never'), JSON.stringify(runs));
+  const started = runs.filter(c => c.includes('-d'));
+  assert.equal(started.length, 2);
+  assert.ok(started[0].includes('io_workers=3') && !started[0].includes('io_min_workers=3'));
+  assert.ok(started[1].includes('io_min_workers=3') && started[1].includes('io_max_workers=3') && !started[1].includes('io_workers=3'));
+  for (const c of started) {
+    for (const flag of ['wal_keep_size=4GB', 'jit=off', 'default_toast_compression=lz4', 'fsync=on', '127.0.0.1::5432']) {
+      assert.ok(c.includes(flag), `${flag} in ${c.join(' ')}`);
+    }
+  }
+  assert.equal(servers.baseline.major, 18);
+  assert.equal(servers.candidate.url, 'postgres://postgres:postgres@127.0.0.1:5419/postgres');
+  assert.deepEqual(servers.candidate.repo_digests, ['postgres@sha256:d19']);
+  assert.ok(docker.calls.some(c => c[1] === 'exec' && c.includes('pg_isready')));
+  assert.ok(!docker.calls.some(c => c[0] === 'docker' && c[1] === 'pull'));
+  stop();
+  assert.deepEqual(docker.calls.filter(c => c[1] === 'rm').map(c => c.at(-1)),
+    ['skilj-bench-candidate-s', 'skilj-bench-baseline-s']);
+});
+
+test('a missing image fails before anything starts', async () => {
+  const docker = fakeDocker({ missing: 'postgres:19-alpine' });
+  await assert.rejects(() => startServers({ images: IMAGES, ioWorkers: 3, stamp: 's' }, docker.runner),
+    /candidate image postgres:19-alpine is not a local image/);
+  assert.ok(!docker.calls.some(c => c[1] === 'run'));
+});
+
+test('a server that never gets ready is removed with the other', async () => {
+  const docker = fakeDocker({ failReady: true });
+  await assert.rejects(() => startServers({ images: IMAGES, ioWorkers: 3, stamp: 's', readyTimeoutMs: 50, pollMs: 10 },
+    docker.runner), /not ready/);
+  assert.equal(docker.calls.filter(c => c[1] === 'rm').length, 2);
+});
+
+test('a container Docker created but could not start is removed too', async () => {
+  const docker = fakeDocker({ failStart: 'postgres:19-alpine' });
+  await assert.rejects(() => startServers({ images: IMAGES, ioWorkers: 3, stamp: 's' }, docker.runner),
+    /port is already allocated/);
+  assert.deepEqual(docker.calls.filter(c => c[1] === 'rm').map(c => c.at(-1)),
+    ['skilj-bench-candidate-s', 'skilj-bench-baseline-s']);
+});
+
+test('bootstrap secrets are redacted from what goes into logs/', () => {
+  const line = 'skilj: no active superadmin Role exists yet - bootstrap secret (use once, via the createSuperadmin ' +
+    'GraphQL mutation): e3de55c8aa\nnext line';
+  assert.equal(redactLog(line), 'skilj: no active superadmin Role exists yet - bootstrap secret (use once, via the ' +
+    'createSuperadmin GraphQL mutation): <redacted>\nnext line');
+  assert.equal(redactLog('nothing secret here'), 'nothing secret here');
+});
+
+/** Polls `check` until it returns something truthy, or fails after `ms`. */
+async function until(check, what, ms = 15_000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise(done => setTimeout(done, 50));
+  }
+}
+
+for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+  test(`${signal} to the comparison stops the running benchmark and removes both containers`, async t => {
+    const dir = fakeBinaries(t);
+    const calls = join(dir, 'docker-calls.jsonl');
+    const marker = join(dir, 'hanging-benchmark.pid');
+    const out = join(dir, 'out-signal');
+    // The comparison runs in a process of its own, with a docker stand-in
+    // that logs its commands, so the signal reaches only that process -
+    // as `kill <pid>` or a CI timeout would - and not the benchmark.
+    const script = join(dir, 'compare-with-fake-docker.mjs');
+    writeFileSync(script, `
+import { appendFileSync } from 'node:fs';
+import { main } from ${JSON.stringify(join(HERE, 'compare.mjs'))};
+const [calls, ...argv] = process.argv.slice(2);
+const runner = (command, args) => {
+  appendFileSync(calls, JSON.stringify([command, ...args]) + '\\n');
+  if (command !== 'docker') return '';
+  if (args[0] === 'image') return args.includes('{{.Id}} {{json .RepoDigests}}') ? 'sha256:x []' : 'sha256:x';
+  if (args[0] === 'run' && args.includes('--version')) {
+    return args.includes('postgres:19-alpine') ? 'postgres (PostgreSQL) 19.0' : 'postgres (PostgreSQL) 18.6';
+  }
+  if (args[0] === 'port') return args[1].includes('baseline') ? '127.0.0.1:5418' : '127.0.0.1:5419';
+  return '';
+};
+process.exitCode = await main(argv, runner);
+`);
+    const env = { ...process.env };
+    for (const k of [...Object.keys(URLS), 'GITHUB_STEP_SUMMARY']) delete env[k];
+    const child = spawn(process.execPath, [script, calls, '--baseline-image', IMAGES.baseline,
+      '--candidate-image', IMAGES.candidate, '--trials', '1', '--benchmarks', 'command_throughput',
+      '--binaries', join(dir, 'bin'), '--out', out,
+      '--baseline-env', 'FAKE_HANG=command_throughput', '--baseline-env', `FAKE_HANG_FILE=${marker}`],
+    { env, stdio: 'ignore' });
+    t.after(() => child.kill('SIGKILL'));
+    const exited = once(child, 'exit');
+    const pid = Number(await until(() => existsSync(marker) && readFileSync(marker, 'utf8'), 'the benchmark to start'));
+    child.kill(signal);
+    const [status] = await exited;
+    assert.equal(status, code);
+    const removed = readFileSync(calls, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+      .filter(c => c[0] === 'docker' && c[1] === 'rm').map(c => c.at(-1));
+    assert.equal(removed.length, 2, JSON.stringify(removed));
+    assert.ok(removed.some(n => n.startsWith('skilj-bench-baseline-')) && removed.some(n => n.startsWith('skilj-bench-candidate-')));
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    await until(() => !alive(), 'the benchmark to stop');
+    const summary = JSON.parse(readFileSync(join(out, 'summary.json'), 'utf8'));
+    assert.equal(summary.status, 'failed');
+    assert.equal(summary.error, `interrupted by ${signal}`);
+  });
+}
+
+test('image mode end to end: one set of binaries, no worktree, containers removed after a failing run', async t => {
+  const dir = fakeBinaries(t);
+  const out = join(dir, 'out-images');
+  const saved = { ...process.env };
+  for (const k of Object.keys(URLS)) delete process.env[k];
+  delete process.env.GITHUB_STEP_SUMMARY;
+  t.after(() => { Object.assign(process.env, saved); });
+  const docker = fakeDocker();
+  const log = console.log;
+  console.log = () => {};
+  try {
+    assert.equal(await main(['--baseline-image', IMAGES.baseline, '--candidate-image', IMAGES.candidate, '--trials', '1',
+      '--benchmarks', 'command_throughput', '--binaries', join(dir, 'bin'), '--out', out], docker.runner), 0);
+    assert.ok(!docker.calls.some(c => c.includes('worktree')));
+    assert.equal(docker.calls.filter(c => c[1] === 'rm').length, 2);
+    const summary = JSON.parse(readFileSync(join(out, 'summary.json'), 'utf8'));
+    assert.equal(summary.baseline.image_id, 'sha256:18id');
+    assert.ok(summary.candidate.flags.includes('io_max_workers=3'));
+    const logs = readdirSync(join(out, 'logs')).map(f => readFileSync(join(out, 'logs', f), 'utf8'));
+    assert.ok(logs.length > 0 && logs.every(l => l.includes('GraphQL mutation): <redacted>')));
+    assert.ok(!logs.some(l => l.includes('0123456789abcdef')));
+
+    const failing = fakeDocker();
+    await assert.rejects(() => main(['--baseline-image', IMAGES.baseline, '--candidate-image', IMAGES.candidate,
+      '--trials', '1', '--benchmarks', 'inbound_throughput', '--candidate-env', 'FAKE_CRASH=inbound_throughput',
+      '--binaries', join(dir, 'bin'), '--out', join(dir, 'out-fail')], failing.runner), /exited 101/);
+    assert.equal(failing.calls.filter(c => c[1] === 'rm').length, 2);
+  } finally {
+    console.log = log;
+  }
+});
+
+test('two servers: every benchmark with server statistics, the lock pass per trial, 19 measured and 18 not', t => {
+  const dir = fakeBinaries(t);
+  const result = serverRun(dir, ['--trials', '3', '--rounds', '1']);
+  assert.equal(result.status, 0, result.stderr);
+  const order = result.stdout.split('\n').filter(l => / scenarios in /.test(l)).map(l => l.split(':')[0]);
+  assert.deepEqual(order.slice(0, 10), [
+    'baseline-command_throughput-t1', 'baseline-inbound_throughput-t1', 'baseline-projection_catch_up_throughput-t1',
+    'baseline-tag_read_bench-t1', 'candidate-command_throughput-t1', 'candidate-inbound_throughput-t1',
+    'candidate-projection_catch_up_throughput-t1', 'candidate-tag_read_bench-t1', 'lock-baseline-t1', 'lock-candidate-t1']);
+  assert.equal(order[10], 'candidate-command_throughput-t2');
+  assert.ok(order.includes('lock-candidate-t3'));
+  const lock = parseLines(result.read('raw/lock-candidate-t2.jsonl'));
+  assert.equal(lock.find(r => r.kind === 'complete').environment.postgres.deadlock_timeout, '1');
+  const timed = parseLines(result.read('raw/candidate-command_throughput-t2.jsonl'));
+  const complete = timed.find(r => r.kind === 'complete');
+  assert.equal(complete.environment.postgres.deadlock_timeout, '1000');
+  assert.equal(complete.environment.postgres.application_name, 'skilj-bench');
+  assert.match(complete.environment.cwd, /\/skilj$/);
+  const projection = parseLines(result.read('raw/baseline-projection_catch_up_throughput-t1.jsonl'));
+  assert.match(projection.find(r => r.kind === 'complete').environment.cwd, /\/skilj-core$/);
+
+  const s = result.summary;
+  assert.equal(s.mode, 'urls');
+  assert.equal(s.baseline.url, 'postgres://postgres:***@pg18.test:5432/postgres');
+  assert.ok(!JSON.stringify(s).includes('secret'));
+  const hot = s.server_stats.find(r => r.benchmark === 'command_throughput' && r.scenario === 'hot/8w');
+  assert.equal(hot.baseline.fpi_bytes_per_event.median, 720);
+  assert.equal(hot.candidate.fpi_bytes_per_event.median, 600);
+  const total = s.server_stats.find(r => r.scenario === 'total');
+  assert.equal(total.baseline.per_event_reason, 'no events appended');
+  assert.equal(total.baseline.wal_bytes_per_event, null);
+  assert.equal(s.sequence_statement.length, 4);
+  assert.equal(s.sequence_statement[0].baseline.trials.length, 3);
+  assert.equal(s.sequence_statement[0].verdict, 'shorter');
+  const lockRow = s.lock_pass.find(r => r.scenario === 'hot/8w');
+  assert.equal(lockRow.candidate.transactionid_waits.median, 12);
+  assert.equal(lockRow.candidate.transactionid_waits.n, 3);
+  assert.equal(lockRow.baseline.transactionid_waits, null);
+  assert.equal(lockRow.baseline.reason, 'not measured: no pg_stat_lock on 18.6');
+  assert.deepEqual(s.outside_activity, []);
+  assert.match(result.markdown, /Baseline server \*\*postgres:\/\/postgres:\*\*\*@pg18\.test:5432\/postgres\*\*/);
+  assert.match(result.markdown, /no events appended/);
+  assert.match(result.markdown, /not measured: no pg_stat_lock on 18\.6/);
+  assert.match(result.markdown, /client side, one round trip plus the wait for the row lock/);
+  assert.match(result.markdown, /\*\*shorter\*\*/);
+  assert.match(result.markdown, /Server-wide row-lock waits/);
+  assert.match(result.markdown, /io_min_workers=3/);
+  assert.match(result.markdown, /No scenario saw a client of another database/);
+});
+
+function parseLines(text) {
+  return text.trim().split('\n').map(line => JSON.parse(line));
+}
+
+test('a pinned setting that differs between the servers fails, naming it', t => {
+  const dir = fakeBinaries(t);
+  const result = serverRun(dir, ['--trials', '1', '--benchmarks', 'inbound_throughput', '--candidate-env', 'FAKE_JIT=on']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /jit differs between the servers: baseline off, candidate on/);
+});
+
+test('two servers reporting the same version are refused unless allowed', t => {
+  const dir = fakeBinaries(t);
+  const env = { SKILJ_BENCH_BASELINE_URL: 'postgres://u@pg18.test/a', SKILJ_BENCH_CANDIDATE_URL: 'postgres://u@pg18-b.test/a' };
+  const refused = serverRun(dir, ['--trials', '1', '--benchmarks', 'inbound_throughput'], env);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /both servers report server_version_num 180006/);
+  const allowed = serverRun(dir, ['--trials', '1', '--benchmarks', 'inbound_throughput', '--allow-same-version'], env);
+  assert.equal(allowed.status, 0, allowed.stderr);
+});
+
+test('a lock pass whose deadlock_timeout did not reach the benchmark fails', t => {
+  const dir = fakeBinaries(t);
+  const result = serverRun(dir, ['--trials', '1', '--benchmarks', 'command_throughput',
+    '--candidate-env', 'FAKE_IGNORE_PGOPTIONS=1']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /deadlock_timeout=1000ms, the lock pass needs 1ms/);
+});
+
+test('--no-lock-pass runs no lock pass; outside activity is listed per scenario', t => {
+  const dir = fakeBinaries(t);
+  const result = serverRun(dir, ['--trials', '1', '--benchmarks', 'command_throughput', '--no-lock-pass',
+    '--candidate-env', 'FAKE_OUTSIDE=hot/8w']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.read('raw/lock-baseline-t1.jsonl'), null);
+  assert.equal(result.summary.lock_pass, undefined);
+  assert.deepEqual(result.summary.outside_activity, [
+    { side: 'candidate', benchmark: 'command_throughput', scenario: 'hot/8w', trial: 1, round: 1 },
+    { side: 'candidate', benchmark: 'command_throughput', scenario: 'hot/8w', trial: 1, round: 2 }]);
+  assert.match(result.markdown, /- candidate: command_throughput hot\/8w, trial 1, round 1/);
+});
+
+test('two commits whose records lack server statistics and the new settings still compare', t => {
+  const dir = fakeBinaries(t);
+  const result = compareRun(dir, ['--trials', '1'], { FAKE_OLD: '1' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.summary.mode, 'commits');
+  assert.equal(result.summary.server_stats, undefined);
+  assert.equal(result.summary.sequence_statement, undefined);
+  assert.equal(result.summary.outside_activity, undefined);
+  assert.doesNotMatch(result.markdown, /Server statistics|Sequence-row/);
+  assert.match(result.markdown, /Baseline `base` → candidate `cand`/);
+});
+
+test('server settings checks', () => {
+  const pg = over => ({ fsync: 'on', synchronous_commit: 'on', full_page_writes: 'on', server_version_num: '180006',
+    jit: 'off', default_toast_compression: 'lz4', io_method: 'worker', io_workers: '3', shared_buffers: '65536',
+    max_connections: '200', wal_level: 'replica', wal_compression: 'off', wal_keep_size: '4096', ...over });
+  const options = { mode: 'images', ioWorkers: 3, allowSameVersion: false };
+  const seen = {};
+  assert.deepEqual(checkServerSettings('baseline', pg({}), seen, options), []);
+  const nineteen = pg({ server_version_num: '190000', io_workers: undefined, io_min_workers: '3', io_max_workers: '3' });
+  assert.deepEqual(checkServerSettings('candidate', nineteen, seen, options), []);
+  assert.match(checkServerSettings('candidate', { ...nineteen, io_max_workers: '8' }, seen, options).join('\n'),
+    /io_workers=3-8, the server was started with 3/);
+  assert.match(checkServerSettings('baseline', pg({ synchronous_commit: 'off' }), {}, options).join('\n'),
+    /synchronous_commit=off/);
+});
+
+test('verdicts on a time per command', () => {
+  assert.equal(valueVerdict([100, 101, 102], [150, 151, 152]), 'longer');
+  assert.equal(valueVerdict([100, 101, 102], [50, 51, 52]), 'shorter');
+  assert.equal(valueVerdict([100, 101, 102], [99, 101, 103]), 'within noise');
+  assert.equal(valueVerdict([100], [50]), 'insufficient trials');
+  assert.equal(valueVerdict([], [50]), 'not measured');
+  assert.deepEqual(compareServers({ baseline: {}, candidate: {} }, null, { b: { scenarios: ['s'] } }), {});
 });

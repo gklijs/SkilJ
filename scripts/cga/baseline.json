@@ -283,7 +283,7 @@
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 155
+      "count": 156
     },
     {
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
@@ -6144,12 +6144,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT next_value, {PAYLOAD_LIMIT_COLUMNS} FROM {schema}.sequence s \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"UPDATE {schema}.projection_state AS s SET state = u.state, \\",
       "count": 1
     },
@@ -6193,12 +6187,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "(format!(\"not a retraction: {error}\"), \"invalid_retraction\")",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": ".bind(format!(\"{}ms\", timeout.as_millis()))",
       "count": 1
     },
     {
@@ -6607,12 +6595,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
       "source": "}",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
-      "source": "})",
       "count": 1
     },
     {
@@ -6666,19 +6648,7 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<i64>, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>` which can panic",
-      "source": ".bind(format!(\"{}ms\", timeout.as_millis()))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<i64>, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".fetch_one(&mut **tx)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<i64>, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>` which can panic",
-      "source": ".fetch_one(&mut *tx)",
       "count": 1
     },
     {
@@ -7123,7 +7093,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
       "source": "let mut tx = pool.begin().await?;",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7165,7 +7135,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<i64>, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7272,12 +7242,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": ") = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT next_value, {PAYLOAD_LIMIT_COLUMNS} FROM {schema}.sequence s \\ WHERE set_config('idle_in_transaction_session_timeout', $1, true) IS NOT NULL \\ FOR UPDATE\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
       "source": "None => sqlx::query_as::<_, (String, Json<Vec<Tag>>)>(sqlx::AssertSqlSafe(format!( \"SELECT event_type_name, tags FROM {schema}.events WHERE sequence = $1\" )))",
       "count": 1
     },
@@ -7375,12 +7339,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `<&'t mut sqlx::Transaction<'_, DB> as sqlx::Acquire<'t>>::begin` which can panic",
       "source": "let mut nested = tx.begin().await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
-      "source": "bounded_context_name: bounded_context_name.to_string(),",
       "count": 1
     },
     {
@@ -7500,12 +7458,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": ".fetch_one(&mut *tx)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "check_blob_claims(tx, &bounded_context_name, &blob_claims).await?;",
       "count": 1
     },
@@ -7536,19 +7488,7 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "let generation = lock_context_generation(&mut tx, bounded_context_name).await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "let sync_projections = sync_projection_names(&mut tx, bounded_context_name).await?;",
       "count": 1
     },
     {
@@ -8114,12 +8054,6 @@
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2\" ))) .bind(last.sequence) .bind(projection_name)",
       "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT next_value, {PAYLOAD_LIMIT_COLUMNS} FROM {schema}.sequence s \\ WHERE set_config('idle_in_transaction_session_timeout', $1, true) IS NOT NULL \\ FOR UPDATE\" ))) .bind(format!(\"{}ms\", timeout.as_millis()))",
-      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -8959,6 +8893,126 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `std::vec::partial_eq::<impl std::cmp::PartialEq<&[U]> for std::vec::Vec<T, A>>::ne` which can panic",
       "source": "if current != consistency_tags {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT next_value, {PAYLOAD_LIMIT_COLUMNS} FROM {schema}.sequence s \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": ".bind(format!(\"{}ms\", timeout.as_millis()))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to associated function `std::time::Instant::now` which can panic",
+      "source": "let started = std::time::Instant::now();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
+      "source": "})",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<i64>, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(format!(\"{}ms\", timeout.as_millis()))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<i64>, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".fetch_one(&mut *tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
+      "source": "let mut tx = pool.begin().await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<i64>, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": ") = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT next_value, {PAYLOAD_LIMIT_COLUMNS} FROM {schema}.sequence s \\ WHERE set_config('idle_in_transaction_session_timeout', $1, true) IS NOT NULL \\ FOR UPDATE\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
+      "source": "bounded_context_name: bounded_context_name.to_string(),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": ".fetch_one(&mut *tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "let generation = lock_context_generation(&mut tx, bounded_context_name).await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "let sync_projections = sync_projection_names(&mut tx, bounded_context_name).await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": ") = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT next_value, {PAYLOAD_LIMIT_COLUMNS} FROM {schema}.sequence s \\ WHERE set_config('idle_in_transaction_session_timeout', $1, true) IS NOT NULL \\ FOR UPDATE\" ))) .bind(format!(\"{}ms\", timeout.as_millis()))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `std::time::Duration::saturating_sub` which can panic",
+      "source": "context_lock_us = context_locked.saturating_sub(began).as_micros(),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `std::time::Duration::saturating_sub` which can panic",
+      "source": "sequence_statement_us = sequence_locked.saturating_sub(context_locked).as_micros(),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `std::time::Instant::elapsed` which can panic",
+      "source": "let began = started.elapsed();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `std::time::Instant::elapsed` which can panic",
+      "source": "let context_locked = started.elapsed();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands/batch_leader.rs",
+      "message": "call to method `std::time::Instant::elapsed` which can panic",
+      "source": "let sequence_locked = started.elapsed();",
       "count": 1
     },
     {

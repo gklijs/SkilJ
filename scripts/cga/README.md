@@ -87,6 +87,16 @@ equivalents. `cron::Schedule` and `chrono` registry findings make way for
 `jiff-cron` and `jiff`. Tool, configuration and the skipped generic target
 multiset are unchanged.
 
+The issue #208 change re-records the baseline after review. Moving
+`begin_command_batch_leader_tx` from `db/commands.rs` into
+`db/commands/batch_leader.rs` (the architecture ratchet on `commands.rs`)
+moves 14 identities to the new path unchanged. Seven are new, all from its
+`command batch leader lock phases` debug event: one `Instant::now`, three
+`Instant::elapsed`, two `Duration::saturating_sub` and the `tracing` macro's
+`LevelFilter::current`. None can panic in practice; there is no `unwrap`,
+`expect` or indexing. Tool, configuration, dependencies and analysis gaps
+are unchanged.
+
 The issue #204 change re-records the baseline after review: 7 identities
 new, 7 gone, one for one. Three are `get_command_type`'s `sqlx::query` and its
 two binds, whose source span is the statement it now builds with the context's

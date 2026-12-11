@@ -406,6 +406,9 @@ if (count <= Number(process.env.FAILURES)) {
   console.error('error: ' + process.env.FAILURE_MESSAGE);
   process.exit(1);
 }
+// A new data directory, as local mode's embedded backend creates on 19.
+fs.mkdirSync(process.env.SKILJ_LOCAL_DATA_DIR, { recursive: true });
+fs.writeFileSync(process.env.SKILJ_LOCAL_DATA_DIR + '/PG_VERSION', '19\\n');
 process.on('SIGINT', () => process.exit(0));
 console.log('export DEPOSIT=deposit WITHDRAW=withdraw');
 console.log('  curl $DEPOSIT');

@@ -1,0 +1,15 @@
+# Machine
+cpu: Intel(R) Core(TM) Ultra 9 185H x 22
+memory: 15Gi total
+kernel: 6.18.33.2-microsoft-standard-WSL2 (GNU/Linux)
+os: WSL2 (Ubuntu 26.04.1 LTS)
+docker: client 29.6.1, server 29.6.1
+
+# Images
+postgres:18.6-alpine: sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b postgres@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+postgres:19-alpine: sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89 postgres@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
+
+# Toolchain and source
+rustc: rustc 1.100.0 (0ef1bc386 2026-11-09)
+node: v22.22.1
+commit: c09203ae1044c50620987e67d2e7eb3974d7a78a (branch skilj-208, with this change uncommitted in the tree)
