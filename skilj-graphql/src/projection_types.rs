@@ -145,14 +145,21 @@ impl AdmittedProjections {
 /// it carries, and the capabilities held in them. A projection requiring
 /// a capability is in the schema only for a caller holding it, so one
 /// without it validates a query naming the type exactly as it would for a
-/// type that does not exist (docs/architecture.md §138, §228). Also the
-/// key the per-caller schemas are cached under.
+/// type that does not exist (docs/architecture.md §138, §228), and the
+/// root fields it carries (§265). Also the key the per-caller schemas are
+/// cached under, so a caller gaining or losing an admin-level mapping is
+/// served a different schema on its next request.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Visibility {
     /// Bounded contexts whose projection types are served.
     pub contexts: std::collections::BTreeSet<String>,
     /// `(bounded context, capability)` pairs the caller holds.
     pub capabilities: std::collections::BTreeSet<(String, String)>,
+    /// Which root fields the schema carries; [`RootFieldReach::All`], the
+    /// default, for a caller with no credential.
+    ///
+    /// [`RootFieldReach::All`]: crate::root_fields::RootFieldReach::All
+    pub reach: crate::root_fields::RootFieldReach,
 }
 
 impl Visibility {

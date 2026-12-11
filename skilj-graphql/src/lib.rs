@@ -25,6 +25,7 @@ pub mod limits;
 pub mod naming;
 pub mod projection_types;
 pub mod resolvers;
+pub mod root_fields;
 pub mod schema;
 mod stream_gen;
 

@@ -1130,3 +1130,112 @@ fn projection_updates_waits_for_async_projection_catch_up() {
         assert_eq!(pushed["payload"]["data"]["projectionUpdates"]["total"], 30);
     });
 }
+
+/// docs/architecture.md §265 over the websocket: each operation on a
+/// connection runs against `for_caller`'s schema (`CallerExecutor`), so a
+/// reader's operation naming a root field outside its tier fails
+/// validation as on HTTP, an admin's naming an admin field runs, and an
+/// admin's naming a superadmin-only field fails validation too.
+#[test]
+fn a_websocket_operation_outside_the_callers_tier_fails_validation() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+        let fixture = setup(pool.clone(), unique_name("banking")).await;
+        grant_reader(&fixture).await;
+
+        let (skilj, _) = Skilj::builder(database_url.clone())
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(fixture.bc_name.clone())
+            .event_type::<MoneyDeposited>()
+            .command_type::<DepositMoney>()
+            .projection::<AccountBalance>()
+            .reconciliation_role(fixture.admin_subject.clone())
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("failed to bind an ephemeral port for the GraphQL test listener");
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router)
+                .await
+                .expect("the GraphQL test listener stopped unexpectedly");
+        });
+
+        let reader_jwt = sign_jwt(&fixture.reader_role.external_subject);
+        let admin_jwt = sign_jwt(&fixture.admin_subject);
+        // async-graphql answers a query that fails validation with a
+        // `next` carrying the errors and no data.
+        let unknown = |message: &serde_json::Value, field: &str| {
+            assert_eq!(message["type"], "next", "{message}");
+            assert!(message["payload"]["data"].is_null(), "{message}");
+            let error = &message["payload"]["errors"][0];
+            assert!(error["extensions"]["code"].is_null(), "{message}");
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(&format!("Unknown field \"{field}\"")),
+                "{message}"
+            );
+        };
+
+        let mut ws = subscribe(
+            addr,
+            &reader_jwt,
+            "{ capabilityOverview { boundedContext } }",
+            json!({}),
+        )
+        .await;
+        unknown(&ws_recv_json(&mut ws).await, "capabilityOverview");
+
+        let event_types = "query($bc: String!) { eventTypes(boundedContext: $bc) { name } }";
+        let mut ws = subscribe(
+            addr,
+            &reader_jwt,
+            event_types,
+            json!({ "bc": fixture.bc_name }),
+        )
+        .await;
+        unknown(&ws_recv_json(&mut ws).await, "eventTypes");
+
+        let mut ws = subscribe(
+            addr,
+            &admin_jwt,
+            event_types,
+            json!({ "bc": fixture.bc_name }),
+        )
+        .await;
+        let next = ws_recv_json(&mut ws).await;
+        assert_eq!(next["type"], "next", "{next}");
+        assert!(next["payload"].get("errors").is_none(), "{next}");
+        assert!(
+            next["payload"]["data"]["eventTypes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "MoneyDeposited"),
+            "{next}"
+        );
+
+        let mut ws = subscribe(
+            addr,
+            &admin_jwt,
+            "{ capabilityOverview { boundedContext } }",
+            json!({}),
+        )
+        .await;
+        unknown(&ws_recv_json(&mut ws).await, "capabilityOverview");
+    });
+}

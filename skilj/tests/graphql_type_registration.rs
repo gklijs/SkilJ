@@ -622,6 +622,9 @@ fn full_type_registration_lifecycle_end_to_end() {
         // docs/architecture.md §142: revokeToken can't tell a caller who
         // may not revoke a token whether it exists - an existing and a
         // missing id get the same refusal, with and without a credential.
+        // The outsider administers another bounded context, so revokeToken
+        // is in its schema (docs/architecture.md §265) and the resolver
+        // refuses it.
         let outsider = Role {
             identity_subject_key: None,
             id: generate_token_id(),
@@ -633,6 +636,33 @@ fn full_type_registration_lifecycle_end_to_end() {
             revoked_at: None,
         };
         skilj_core::db::insert_role(&pool, &outsider).await.unwrap();
+        let elsewhere = BoundedContext {
+            name: unique_name("elsewhere"),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &elsewhere)
+            .await
+            .unwrap();
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: outsider.clone(),
+                bounded_context: elsewhere,
+                level: AccessLevel::Admin,
+                can_read_sensitive: false,
+                scope: None,
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
         let outsider_jwt = sign_jwt(&outsider.external_subject);
         for (credential, code) in [
             (None, "unauthenticated"),

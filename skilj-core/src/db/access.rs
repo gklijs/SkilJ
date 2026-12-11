@@ -672,21 +672,42 @@ pub async fn list_accessible_bounded_context_names(
     Ok(names.into_iter().collect())
 }
 
+/// One active mapping as [`list_accessible_grants`] returns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessibleGrant {
+    /// The bounded context the mapping is to.
+    pub bounded_context: String,
+    /// The capabilities the mapping holds.
+    pub capabilities: Vec<String>,
+    /// The mapping's access level.
+    pub level: crate::access_control::AccessLevel,
+}
+
 /// What `role_id` may see of each bounded context it has an active
-/// mapping to: the name and the capabilities that mapping holds. For the
-/// per-caller GraphQL schema, which leaves a projection out for a caller
-/// not holding the capability it requires (docs/architecture.md §228).
+/// mapping to: the name, the capabilities that mapping holds and its
+/// level. For the per-caller GraphQL schema, which leaves a projection out
+/// for a caller not holding the capability it requires
+/// (docs/architecture.md §228), and the admin root fields out for a
+/// caller with no admin-level mapping (§265).
 pub async fn list_accessible_grants(
     pool: &Pool,
     role_id: &str,
-) -> crate::error::Result<Vec<(String, Vec<String>)>> {
-    Ok(sqlx::query_as(
-        "SELECT bounded_context, capabilities FROM role_access_mappings \
+) -> crate::error::Result<Vec<AccessibleGrant>> {
+    let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as(
+        "SELECT bounded_context, capabilities, level FROM role_access_mappings \
          WHERE role_id = $1 AND status = 'active'",
     )
     .bind(role_id)
     .fetch_all(pool)
-    .await?)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(bounded_context, capabilities, level)| AccessibleGrant {
+            bounded_context,
+            capabilities,
+            level: access_level_from_str(&level),
+        })
+        .collect())
 }
 
 /// Every currently-*active* `RoleAccessMapping` for one `Role` - the

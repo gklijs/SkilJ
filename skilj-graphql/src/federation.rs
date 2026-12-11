@@ -19,6 +19,7 @@
 //! run against the caller's own schema (docs/architecture.md §138).
 
 use crate::naming::Naming;
+use crate::root_fields::RootFieldTier;
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, Schema, Type, TypeRef};
 use async_graphql::parser::types::{
     BaseType, DocumentOperations, ExecutableDocument, Selection, ServiceDocument, TypeKind,
@@ -68,32 +69,16 @@ impl FederationOptions {
     }
 }
 
-/// The root fields the description publishes, before the prefix: those a
-/// grant faces at read or write level (`@guarantee
-/// OnlyGrantFacingSurfacesArePublished`) - `ProjectionQuery`,
+/// Whether the root field skilj calls `name` (before the prefix) is
+/// published: those a grant faces at read or write level (`@guarantee
+/// OnlyGrantFacingSurfacesArePublished`), the [`RootFieldTier::Read`]
+/// fields of [`crate::root_fields::ROOT_FIELD_TIERS`] - `ProjectionQuery`,
 /// `EventSubscription` (with `epoch`, which resuming one needs),
 /// `CommandSubmission`'s `submitCommand`, `CommandBatchSubmission`'s
-/// `submitCommands` and `PrivateFieldGrantManagement`.
-/// Every other root field is `@inaccessible`.
-pub const PUBLISHED_ROOT_FIELDS: &[&str] = &[
-    "projection",
-    "projectionSchema",
-    "epoch",
-    "listPrivateFieldGrants",
-    "submitCommand",
-    "submitCommands",
-    "grantPrivateFieldAccessForEvent",
-    "grantPrivateFieldAccessForCommand",
-    "revokePrivateFieldAccess",
-    "allEvents",
-    "eventsByType",
-    "projectionUpdates",
-];
-
-/// Whether the root field skilj calls `name` (before the prefix) is
-/// published.
+/// `submitCommands` and `PrivateFieldGrantManagement`. Every other root
+/// field is `@inaccessible`.
 pub fn is_published_root_field(name: &str) -> bool {
-    PUBLISHED_ROOT_FIELDS.contains(&name)
+    crate::root_fields::tier_of(name) == Some(RootFieldTier::Read)
 }
 
 /// The field a projection entity is keyed by: the instance key, as
@@ -108,6 +93,21 @@ pub const PROJECTION_KEY_FIELD: &str = "projectionKey";
 /// naming. Composition refuses an `@inaccessible` type a published field
 /// reaches, so this is computed rather than listed.
 pub fn unreachable_from_published(sdl: &str, naming: &Naming) -> Result<HashSet<String>, String> {
+    unreachable_from(sdl, naming, is_published_root_field)
+}
+
+/// The types no root field `admitted` accepts reaches, by name, given a
+/// schema's SDL (without federation, so `Subscription` is in it) and its
+/// naming. `admitted` is asked about each root field of
+/// [`crate::root_fields::ROOT_FIELD_TIERS`] by its name before the prefix;
+/// a root field that table doesn't list is never admitted. Both the types a federated schema marks `@inaccessible`
+/// ([`unreachable_from_published`]) and those a caller's own schema leaves
+/// out (docs/architecture.md §265) are worked out with it.
+pub fn unreachable_from(
+    sdl: &str,
+    naming: &Naming,
+    admitted: impl Fn(&str) -> bool,
+) -> Result<HashSet<String>, String> {
     let document: ServiceDocument =
         async_graphql::parser::parse_schema(sdl).map_err(|e| e.to_string())?;
     let mut types: HashMap<String, &TypeKind> = HashMap::new();
@@ -128,8 +128,10 @@ pub fn unreachable_from_published(sdl: &str, naming: &Naming) -> Result<HashSet<
             }
         }
     }
-    let published: HashSet<String> = PUBLISHED_ROOT_FIELDS
+    let published: HashSet<String> = crate::root_fields::ROOT_FIELD_TIERS
         .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| admitted(name))
         .map(|name| naming.root(name))
         .collect();
 

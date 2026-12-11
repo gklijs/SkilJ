@@ -90,6 +90,46 @@ async fn graphql_errors_carry_their_code_and_trace_id() {
     assert_eq!(errors[0].trace_id.as_deref(), Some("abc123"));
 }
 
+/// A field left out of the token's schema (docs/architecture.md §265),
+/// such as `eventTypes` for a read-only token, fails validation: no
+/// `extensions`, `data` null. It is a GraphQL error with its message, not
+/// a malformed response.
+#[tokio::test]
+async fn an_unknown_field_validation_error_is_a_graphql_error_without_a_code() {
+    let captured = Arc::new(Mutex::new(None));
+    let endpoint = serve(
+        json!({
+            "data": null,
+            "errors": [{
+                "message": "Unknown field \"eventTypes\" on type \"Query\".",
+                "locations": [{ "line": 1, "column": 21 }],
+            }]
+        }),
+        captured,
+    )
+    .await;
+    let client = Client::new(endpoint, "test-jwt".to_string());
+
+    let error = client
+        .request(
+            "query($bc: String!) { eventTypes(boundedContext: $bc) { name schema } }",
+            json!({ "bc": "banking" }),
+        )
+        .await
+        .expect_err("a validation error should be Err");
+
+    let ClientError::Graphql(errors) = error else {
+        panic!("expected ClientError::Graphql, got {error:?}");
+    };
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].message,
+        "Unknown field \"eventTypes\" on type \"Query\"."
+    );
+    assert_eq!(errors[0].code, None);
+    assert_eq!(errors[0].trace_id, None);
+}
+
 #[tokio::test]
 async fn a_response_with_neither_data_nor_errors_is_a_malformed_response_error() {
     let captured = Arc::new(Mutex::new(None));

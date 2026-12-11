@@ -388,7 +388,10 @@ So retry only after a transport failure, never to poll.
 
 Withdrawing a pending proposal is `rejectCommand`, which needs an Admin
 grant (and the type's `approval_role`, when set), proposer or not. An agent
-with only a write grant can't withdraw its own proposal; it is refused with
+with only a write grant can't withdraw its own proposal: its schema has no
+`rejectCommand` (or `commandProposals`), so calling it fails validation
+with an unknown-field error and no code (docs/architecture.md §265). An
+agent that is an admin of some other bounded context is refused with
 `grant_not_active`.
 
 To take back the event of an approved command, a person submits a

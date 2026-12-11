@@ -192,8 +192,11 @@ an agent that uses both needs a token with both audiences
 Withdrawing a pending proposal is `rejectCommand`, which needs an Admin
 grant on the bounded context and the `approval_role` when one is set,
 proposer or not. An agent with a write grant can't withdraw its own
-proposal: it is refused with `grant_not_active`, and the proposal stays
-pending. Ask a person to reject it.
+proposal, and the proposal stays pending: with no admin grant anywhere,
+its GraphQL schema has no `rejectCommand` or `commandProposals`, so
+calling one fails validation as an unknown field (no error code); an
+admin of another bounded context gets `grant_not_active`. Ask a person to
+reject it.
 
 ## What isn't possible yet
 
