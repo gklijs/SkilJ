@@ -379,6 +379,197 @@ Other options: `--rounds`, `--commands`, `--benchmarks`, `--baseline-env`,
 `--out` and `--binaries` (prebuilt binaries, which `compare.test.mjs` uses);
 `node scripts/bench/compare.mjs --help` lists them.
 
+## Comparing two Postgres servers
+
+The same script compares the current checkout on two Postgres servers
+instead of two commits (issue #208), for instance a major upgrade:
+
+```sh
+node scripts/bench/compare.mjs --baseline-image postgres:18.6-alpine \
+  --candidate-image postgres:19-alpine --trials 3
+```
+
+With two images it starts both servers itself, from local images only
+(`docker run --pull never`: a missing image fails before anything starts,
+and nothing is ever pulled), each in its own container on a port of
+127.0.0.1, and removes both containers when the comparison ends: on success,
+on failure, and on SIGINT or SIGTERM to the script (Ctrl-C, `kill`, a CI
+timeout), which also stops the benchmark that is running. A signal during
+the build, before any server starts, ends the script as usual; one that
+cannot be handled (`kill -9`) leaves the containers, named
+`skilj-bench-<side>-<timestamp>`, to `docker rm -f`. Both run for the whole comparison; the idle one uses no
+CPU to speak of. Instead of images it takes two servers the caller runs, from
+`SKILJ_BENCH_BASELINE_URL` and `SKILJ_BENCH_CANDIDATE_URL` (the environment,
+so passwords stay out of the process list). Those must be dedicated
+servers, and the role a superuser for the WAL figures (it creates
+`pg_walinspect`); without one those figures are reported as not measured.
+Set the same `wal_keep_size` on both, large enough that a scenario's WAL
+survives the next checkpoint (the started servers use 4 GB). The script
+refuses two URLs for the same server and database, and two servers that
+report the same `server_version_num` unless given `--allow-same-version`.
+
+The benchmark binaries are built once, from the checkout as it is (no
+worktree), before any server starts, and every run of both sides uses them.
+Every trial runs `command_throughput`, `inbound_throughput`,
+`projection_catch_up_throughput` and `tag_read_bench` on both servers,
+alternating which goes first, as above; each run's records must be complete
+and durable, as `--require-durable` asks. `--run-timeout` defaults to 60
+minutes here.
+
+The started servers get identical settings: `fsync`, `synchronous_commit`
+and `full_page_writes` on, `shared_buffers=512MB`, `max_connections=200`,
+`wal_keep_size=4GB`, and the settings whose defaults changed between 18
+and 19 pinned to one value on both: `jit=off`, `default_toast_compression=lz4`,
+`io_method=worker` and 3 I/O workers (`io_workers` on 18, `io_min_workers`
+= `io_max_workers` on 19; `--io-workers` changes the count). After every
+run the script compares the settings the benchmark's `complete` record
+reports with the other server's (`jit`, `default_toast_compression`,
+`io_method`, the effective I/O worker count, `shared_buffers`,
+`max_connections`, `wal_level`, `wal_compression`, `wal_keep_size`) and
+fails, naming the setting and both values, when one differs, or when a
+durable setting is off. With URLs that check is the only guarantee.
+
+Each recorded scenario also carries the server's statistics, which
+`SKILJ_BENCH_SERVER_STATS=1` turns on in `skilj_test_support::bench`:
+
+- the WAL the scenario wrote: bytes between its first WAL position and its
+  flushed end, and from `pg_walinspect`'s `pg_get_wal_stats` over that
+  range the records, record bytes and full-page-image (FPI) bytes, per
+  appended event where the scenario appends events (command and inbound
+  scenarios) and per operation otherwise, labelled "no events appended";
+- heap fetches through `event_tag_refs_lookup` (`idx_tup_fetch`, which
+  counts the heap visits of index-only and plain index scans, not those of
+  a bitmap scan), beside the index's scans, so a 0 with no scans reads as
+  "index not used"; the events appended (rows inserted into `events`, which
+  counts a rolled-back insert's rows too) and the vacuums of `event_tag_refs`
+  during the scenario. Counters are those of the benchmark's own
+  bounded-context schemas;
+- whether a client of another database (not named `skilj-bench`, the
+  `PGAPPNAME` the script gives every benchmark run) was connected at the
+  scenario's start, at its end or after the settle (`outside_activity`):
+  WAL and `pg_stat_lock` are server-wide, so such a scenario's figures
+  include someone else's work, and the summary lists it. This detector is
+  a sample, not a guarantee: a session that comes and goes between the
+  samples is not seen, and a URL that sets its own `application_name`
+  overrides `PGAPPNAME`, so the benchmark's own admin connection would be
+  flagged too. With started servers nothing else connects.
+
+Postgres publishes an idle pooled connection's statistics only about 10
+seconds after its last transaction, so with statistics on each benchmark
+waits an idle settle (`SKILJ_BENCH_STATS_SETTLE_MS`, 11000) after its
+warm-up and setup (`projection_catch_up_throughput` after each scenario's
+seed), before the scenario's window opens, and again after the scenario
+before reading the counters. The WAL range ends when the scenario does;
+the WAL written during the settle (background work) is reported apart.
+`tag_read_bench` measures its reads on a connection of its own, which
+flushes its statistics at once (`pg_stat_force_next_flush`), and settles
+once, after writing its history. None of these waits happen without
+`SKILJ_BENCH_SERVER_STATS=1`: plain benchmark runs and two-commit
+comparisons are timed as before.
+
+The sequence row: every `command_throughput` scenario records, from the
+batcher's `command batch leader lock phases` event, the time of the
+sequence row's `SELECT ... FOR UPDATE` statement per batch leader (its
+sum per command, p50 and p99 per leader). It is a client-side statement
+time, one round trip plus the wait for the row lock, not the server's lock
+wait alone; the whole leader acquisition (pool checkout, `BEGIN`, the
+bounded context's row lock and this statement) is shown beside it. It is
+measured on both servers in the timed runs, and its sum per command gets a
+verdict under the rules above (**longer** or **shorter**). As a
+supplement, every trial ends with a lock pass: one untimed
+`command_throughput` round per server with `PGOPTIONS='-c
+deadlock_timeout=1ms'` and `SKILJ_BENCH_LOCK_PASS=1`, which reads
+`pg_stat_lock`'s waits and wait time for `transactionid` (row locks) and
+`tuple` on both sides of each scenario. `pg_stat_lock` only counts a wait
+longer than the waiting session's `deadlock_timeout`, hence the 1 ms; the
+script checks the benchmark's sessions reported it. These are server-wide
+row-lock waits, not attributed to a row, reported with median and range and
+no verdict, and as "not measured" on a server without `pg_stat_lock`
+(before 19), never as 0. `--no-lock-pass` skips it.
+
+Options for this mode: `--baseline-label`/`--candidate-label` (default the
+image or the URL without its password), `--io-workers`, `--tag-events`
+(`tag_read_bench`'s history size, `SKILJ_BENCH_EVENTS`, default 1,000,000),
+`--no-lock-pass` and `--allow-same-version`. The summary adds the servers
+(image, image id and digest, or URL) and the settings each reported.
+
+## PostgreSQL 18 and 19
+
+`docs/benchmarks/postgres-18-vs-19/` holds a comparison of PostgreSQL 18.6
+and 19.0 (issue #208): one build, 3 trials of 2 rounds, on a laptop (Intel
+Core Ultra 9 185H, 22 logical CPUs, 15 GiB, WSL2), with the settings above
+pinned on both, `tag_read_bench` on a 100,000-event history (its README
+says why). The directory keeps only the report (`summary.md`), the
+environment and that README; the run's raw records, logs and plans were not
+kept, and the README gives the command that writes them again. That machine
+is noisy: within the run a scenario's throughput varied by 1% to 30%
+between trials (median about 8%), and a 1-trial calibration run made an
+hour earlier, not kept but summarised in the README, disagreed with it. Per
+measure:
+
+- **Throughput and latency: inconclusive on this machine.** The 3-trial run
+  found 19.0 faster under the verdict rules in four scenarios
+  (`external/8p` +41%, and the projection catch-up's `per-account` +36%,
+  `both` +20% and `partitioned` +56%) and within noise in the other 17.
+  The 1-trial run gets no verdict under those rules, so it shows no
+  difference either way; what it does show is drift: 18.6's own throughput
+  in those scenarios was about 25% higher there than in the 3-trial run, and
+  its medians had 19.0 11% to 17% slower in the projection scenarios and in
+  three of the four inbound ones. Differences of that size between runs of
+  the same server mean the four verdicts are not taken as a result: they
+  say neither that 19.0 is faster nor that it is not. The `tag_read_bench`
+  reads were within noise in all nine rows.
+- **WAL per appended event: no measurable difference.** The medians are
+  within 1.1% of each other in the four command scenarios and in
+  `trigger/1p` and `trigger/8p` (for example `hot/8w` 1,968 bytes per event
+  on 18.6, 1,950 on 19.0; `spread/8w` 2,790 and 2,804), and within 3% in the
+  other two inbound ones: `external/1p` 948 and 972 (+2.5%), `external/8p`
+  1,063 and 1,041 (-2.1%). One 19.0 trial of `external/1p` wrote 3,243
+  bytes per event, 40% of it full-page images, because a checkpoint fell
+  inside that short window. Full-page images were 0
+  in most scenario windows on both; they appear only when a checkpoint falls
+  inside the window, so the FPI share at these scenario lengths says when
+  checkpoints happened, not how the majors differ. The events counted are
+  the rows inserted into `events` (`n_tup_ins`, which includes rows of a
+  rolled-back insert); the run's raw records (not kept) showed them equal
+  to the operations, one event each, in every command and inbound scenario
+  and round, so none was rolled back.
+- **Heap fetches through `event_tag_refs_lookup`: fewer on 19.0 where the
+  history is not yet vacuumed.** Every read of `event_tag_refs` here is an
+  index-only scan on both majors (the `auto_explain` plans the README
+  summarises). In `hot/8w`, which re-reads
+  one growing, unvacuumed history, 19.0 fetched 337 heap tuples per command
+  (322 to 355) against 18.6's 396 (396 to 396), 15% fewer with separate
+  ranges, and the 1-trial calibration run gave the same (338 and 396). That fits
+  what a planning experiment for the issue showed: on 19.0 a first
+  index-only scan set visibility-map bits that let later scans skip the
+  heap, where 18.6 fetched the same rows every time until a vacuum. It is a
+  counter, not a timing, so the machine's noise doesn't touch it. The index's scans were the same on
+  both. `ind-hot/8w` (49.7 and 49.3) shows no difference, `hot-snap/8w`
+  (10.3 and 6.5, overlapping ranges) none that is measurable, and
+  `tag_read_bench`, which reads a vacuumed history, fetched nothing on
+  either: it measures the vacuumed case, not the visibility map's effect.
+- **The sequence row's `SELECT ... FOR UPDATE` statement time: no
+  measurable difference.** This is the batcher's client-side statement
+  time per batch leader, one round trip plus the wait for the row lock.
+  Its medians were lower on 19.0 in all four command scenarios (`hot/8w`
+  2,002 µs per command on 18.6, 1,453 on 19.0), but 18.6's trials spread so
+  widely that every scenario is within noise.
+- **Row-lock waits in `pg_stat_lock` (19.0 only, no comparison):** in one
+  lock-pass round of 800 commands from 8 callers, 103 to 197
+  `transactionid` waits longer than 1 ms per scenario (median of 3), adding
+  up to 315 to 672 ms; `hot/8w` 134 waits (113 to 134), 672 ms (505 to
+  888). No `tuple` waits. These are server-wide, not attributed to the
+  sequence row; 18.6 has no `pg_stat_lock`, so they are not measured there.
+
+For the follow-ups the issue names, the results support filing none of
+them: nothing here measures table bloat or a table rewrite, so they say
+nothing for or against REPACK (CONCURRENTLY) guidance (the heap fetches above
+are a matter of vacuum and the visibility map, on both majors); the reads'
+plans are the same index-only scans on both majors, which gives
+`pg_plan_advice` nothing to fix; and no benchmark here exercises NOTIFY, so
+per-context NOTIFY channels are neither supported nor ruled out.
+
 ## Knobs
 
 All on `SkiljBuilder`:
@@ -671,9 +862,14 @@ The template's Dockerfile doesn't set it.
   lasting instrument. Batches stuck at size 1 under load mean callers are not
   queueing behind the lock; very large ones mean the lock is the bottleneck.
 - `RUST_LOG=skilj_core=debug` logs, per batch: `command batch leader lock
-  wait`, `command batch committed` (size) and `command batch phase timing`
-  (decide / sequence / persist / commit microseconds). Off at the default
-  `info` level.
+  wait`, `command batch leader lock phases`, `command batch committed`
+  (size) and `command batch phase timing` (decide / sequence / persist /
+  commit microseconds). Off at the default `info` level. `command batch
+  leader lock phases` only splits what `command batch leader lock wait`
+  measures: pool checkout and `BEGIN` (`begin_us`), the bounded context's
+  row lock (`context_lock_us`) and the sequence row's `SELECT ... FOR
+  UPDATE` (`sequence_statement_us`, timed on the client: one round trip
+  plus the wait for the row lock).
 
 ## Failure behavior worth knowing
 

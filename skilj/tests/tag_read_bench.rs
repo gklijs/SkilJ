@@ -26,6 +26,18 @@
 //! tag too: erasure (median of five accounts) with the stored commands - one
 //! per event - scanned, and again with a GIN index on their tags, then one
 //! rotation. See docs/architecture.md §210 for the numbers.
+//!
+//! `SKILJ_BENCH_RECORD` records each `tags` and `items` row as a scenario
+//! (`tags/short`, `items/hot-latest`, ...: one operation per run, each
+//! run's time a sample), `SKILJ_BENCH_ROUNDS` (default 1) repeats those
+//! rows on the one history, and `SKILJ_BENCH_SERVER_STATS` adds the
+//! server's statistics per row (`skilj_test_support::bench`,
+//! docs/performance.md, "Comparing two Postgres servers"). The rows read
+//! on a pool of one connection of their own, which flushes its statistics
+//! after each row, so only one idle settle is needed, after the history is
+//! written. The erasure and rotation rows change the history and are not
+//! recorded. The history is vacuumed before the reads, so its heap fetches
+//! measure the vacuumed case.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -39,7 +51,12 @@ use skilj_core::plugin::BoundedContextEvent;
 use skilj_core::shared::{
     generate_token_id, CommandDecision, EventSpec, QueryItem, Tag, TagMapping,
 };
+use skilj_test_support::bench;
 use std::time::{Duration, Instant};
+
+/// Raised when what a row measures changes, so `scripts/bench/compare.mjs`
+/// stops comparing it with an older commit's.
+const BENCH_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct AccountPayload {
@@ -240,8 +257,8 @@ fn item(types: &[&str], tags: Vec<Tag>, latest: bool) -> QueryItem {
     }
 }
 
-/// The median of `runs` timings of `read`, and the events it returned.
-async fn median<F, Fut>(runs: usize, mut read: F) -> (Duration, usize)
+/// `runs` timings of `read`, and the events it returned.
+async fn timings<F, Fut>(runs: usize, mut read: F) -> (Vec<Duration>, usize)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = usize>,
@@ -253,8 +270,73 @@ where
         found = read().await;
         timings.push(started.elapsed());
     }
+    (timings, found)
+}
+
+/// The median of `runs` timings of `read`, and the events it returned.
+async fn median<F, Fut>(runs: usize, read: F) -> (Duration, usize)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = usize>,
+{
+    let (mut timings, found) = timings(runs, read).await;
     timings.sort();
     (timings[runs / 2], found)
+}
+
+/// Where a recorded read row goes, and what it is measured on.
+struct Reads<'a> {
+    recorder: &'a bench::Recorder,
+    round: usize,
+    server: Option<&'a bench::ServerStats>,
+    /// The one-connection pool the rows read on.
+    pool: &'a Pool,
+    schema: String,
+}
+
+impl Reads<'_> {
+    /// Runs `read` `runs` times as the scenario `scenario`, prints its row
+    /// as `name` and records it.
+    async fn row<F, Fut>(&self, scenario: &str, name: &str, runs: usize, read: F)
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = usize>,
+    {
+        let begin = match self.server {
+            Some(server) => Some(server.begin(vec![self.schema.clone()]).await),
+            None => None,
+        };
+        let (samples, found) = timings(runs, read).await;
+        let server = match (self.server, begin) {
+            (Some(server), Some(begin)) => {
+                let stats = server.end_flushing(begin, runs, self.pool).await;
+                let parsed: serde_json::Value = serde_json::from_str(&stats).unwrap();
+                assert_eq!(
+                    parsed["appended_events"], 0,
+                    "{scenario}: a read appended events: {stats}"
+                );
+                Some(stats)
+            }
+            _ => None,
+        };
+        let mut sorted = samples.clone();
+        sorted.sort();
+        row(name, (sorted[runs / 2], found));
+        self.recorder.scenario(bench::Scenario {
+            name: scenario.to_string(),
+            round: self.round,
+            unit: "read",
+            operations: samples.len(),
+            expected_operations: runs,
+            elapsed: samples.iter().sum(),
+            samples: &samples,
+            settings: serde_json::json!({ "runs": runs, "found": found }).to_string(),
+            extra: server
+                .map(|server| ("server", server))
+                .into_iter()
+                .collect(),
+        });
+    }
 }
 
 fn row(name: &str, (took, found): (Duration, usize)) {
@@ -267,12 +349,18 @@ fn row(name: &str, (took, found): (Duration, usize)) {
 #[test]
 #[ignore = "benchmark - run explicitly, see the module docs"]
 fn tag_read_bench() {
+    let recorder = bench::Recorder::from_env("tag_read_bench", BENCH_VERSION);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let database_url = skilj_test_support::database_url("skilj_tag_read_bench")
             .await
             .expect("a database: DATABASE_URL or the embedded one");
         let pool = db::connect(&database_url).await.unwrap();
+        // The measured reads' own connection: its statistics can be
+        // flushed at once after each row (`ServerStats::end_flushing`).
+        let reads = db::connect_with(&database_url, db::PgPoolOptions::new().max_connections(1))
+            .await
+            .unwrap();
         db::migrate(&pool).await.unwrap();
         let events: i64 = std::env::var("SKILJ_BENCH_EVENTS")
             .ok()
@@ -286,9 +374,15 @@ fn tag_read_bench() {
             started.elapsed().as_secs_f64()
         );
         let head = events;
+        let server = bench::ServerStats::from_env(&pool).await;
+        // The history's insert and VACUUM flushed before the first row's
+        // window opens.
+        if let Some(server) = &server {
+            server.settle().await;
+        }
 
         let tags = |tags: Vec<Tag>, after: Option<i64>| {
-            let pool = pool.clone();
+            let pool = reads.clone();
             let bc = bc.clone();
             move || {
                 let pool = pool.clone();
@@ -303,7 +397,7 @@ fn tag_read_bench() {
             }
         };
         let items = |query: Vec<QueryItem>, after: Option<i64>| {
-            let pool = pool.clone();
+            let pool = reads.clone();
             let bc = bc.clone();
             move || {
                 let pool = pool.clone();
@@ -327,14 +421,24 @@ fn tag_read_bench() {
         let short = format!("acc-{}", events / 20);
         let all = ["Opened", "Deposited", "Withdrawn"];
 
-        println!("{:<44} {:>13} {:>15}", "read", "median", "found");
-        row(
-            "tags: short account",
-            median(21, tags(vec![tag("account", &short)], None)).await,
-        );
-        row(
-            "tags: short account + 2 customers",
-            median(
+        let rounds = bench::rounds(1);
+        for round in 1..=rounds {
+            if rounds > 1 {
+                println!("--- round {round} ---");
+            }
+            let r = Reads {
+                recorder: &recorder,
+                round,
+                server: server.as_ref(),
+                pool: &reads,
+                schema: format!("bc_{bc}"),
+            };
+            println!("{:<44} {:>13} {:>15}", "read", "median", "found");
+            r.row("tags/short", "tags: short account", 21, tags(vec![tag("account", &short)], None))
+                .await;
+            r.row(
+                "tags/short-2-customers",
+                "tags: short account + 2 customers",
                 21,
                 tags(
                     vec![
@@ -345,40 +449,52 @@ fn tag_read_bench() {
                     None,
                 ),
             )
-            .await,
-        );
-        row(
-            "tags: hot account, whole history",
-            median(5, tags(vec![tag("account", HOT)], None)).await,
-        );
-        row(
-            "tags: hot account, after head - 100",
-            median(21, tags(vec![tag("account", HOT)], Some(head - 100))).await,
-        );
-        row(
-            "tags: short account, after head - 100",
-            median(21, tags(vec![tag("account", &short)], Some(head - 100))).await,
-        );
-        row(
-            "items: short account, no types",
-            median(21, items(vec![item(&[], vec![tag("account", &short)], false)], None)).await,
-        );
-        row(
-            "items: hot account, no types, latest",
-            median(21, items(vec![item(&[], vec![tag("account", HOT)], true)], None)).await,
-        );
-        row(
-            "items: hot account, all types, latest",
-            median(21, items(vec![item(&all, vec![tag("account", HOT)], true)], None)).await,
-        );
-        row(
-            "items: hot account, no types, after head - 100",
-            median(
+            .await;
+            r.row("tags/hot", "tags: hot account, whole history", 5, tags(vec![tag("account", HOT)], None))
+                .await;
+            r.row(
+                "tags/hot-after",
+                "tags: hot account, after head - 100",
+                21,
+                tags(vec![tag("account", HOT)], Some(head - 100)),
+            )
+            .await;
+            r.row(
+                "tags/short-after",
+                "tags: short account, after head - 100",
+                21,
+                tags(vec![tag("account", &short)], Some(head - 100)),
+            )
+            .await;
+            r.row(
+                "items/short",
+                "items: short account, no types",
+                21,
+                items(vec![item(&[], vec![tag("account", &short)], false)], None),
+            )
+            .await;
+            r.row(
+                "items/hot-latest",
+                "items: hot account, no types, latest",
+                21,
+                items(vec![item(&[], vec![tag("account", HOT)], true)], None),
+            )
+            .await;
+            r.row(
+                "items/hot-latest-all",
+                "items: hot account, all types, latest",
+                21,
+                items(vec![item(&all, vec![tag("account", HOT)], true)], None),
+            )
+            .await;
+            r.row(
+                "items/hot-after",
+                "items: hot account, no types, after head - 100",
                 21,
                 items(vec![item(&[], vec![tag("account", HOT)], false)], Some(head - 100)),
             )
-            .await,
-        );
+            .await;
+        }
 
         // The blind-tag rewrites, once each: a blind `customer` constraint
         // erased with its account.
@@ -445,6 +561,16 @@ fn tag_read_bench() {
             (started.elapsed(), events as usize),
         );
 
+        recorder.complete(
+            serde_json::json!({
+                "postgres": serde_json::from_str::<serde_json::Value>(&bench::postgres_settings(&pool).await).unwrap(),
+                "rounds": rounds,
+                "events": events,
+                "warmup": "none: each row's runs read the same vacuumed history; the first run is not discarded",
+                "boundary": "db::list_events_for_bounded_context_matching_tags and db::list_events_matching_query_cached with an empty event cache, on a one-connection pool",
+            })
+            .to_string(),
+        );
         skilj.shutdown(Duration::from_secs(10)).await;
     });
 }

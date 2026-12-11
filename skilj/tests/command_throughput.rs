@@ -36,6 +36,12 @@
 //! again under the lock, and the slowest of those (docs/architecture.md
 //! §203). See
 //! docs/performance.md and docs/architecture.md §178 for the numbers.
+//! `command batch leader lock phases` splits the leader's lock
+//! acquisition into its pool checkout and `BEGIN`, the bounded context's
+//! row lock and the sequence row's `SELECT ... FOR UPDATE`; each recorded
+//! row carries that statement's time per batch leader (`sequence_statement`:
+//! client side, one round trip plus the wait for the row lock) beside the
+//! whole acquisition (`leader_acquire`).
 //!
 //! `SKILJ_BENCH_BATCH=n` adds, per workload, rows for 1 and 8 callers
 //! that send their deposits `n` at a time through
@@ -49,7 +55,11 @@
 //! `SKILJ_BENCH_SLOWDOWN_US` are `skilj_test_support::bench`'s: one JSON
 //! line per row for `scripts/bench/compare.mjs`, the number of measured
 //! rounds (2), and a known delay inside every request
-//! (docs/performance.md, "Comparing two commits").
+//! (docs/performance.md, "Comparing two commits"). So are
+//! `SKILJ_BENCH_SERVER_STATS` and `SKILJ_BENCH_LOCK_PASS`: the server's
+//! statistics per recorded row, with an idle settle after the warm-up and
+//! after every recorded row (docs/performance.md, "Comparing two Postgres
+//! servers").
 //! See docs/disjoint-consistency-boundaries.md for issue #158's analysis
 //! and the remaining measurement work.
 
@@ -103,6 +113,35 @@ struct BatchStats {
     decide_max_us: u64,
     redecides: u64,
     redecide_max_us: u64,
+    /// Each batch leader's sequence-row `SELECT ... FOR UPDATE` statement
+    /// time, from `command batch leader lock phases`.
+    sequence_statement_us: Vec<u64>,
+}
+
+impl BatchStats {
+    /// The record's `sequence_statement` object: the sequence statement's
+    /// time per batch leader (client side: one round trip plus the wait for
+    /// the row lock), its sum and that sum per command.
+    fn sequence_statement_json(&self) -> serde_json::Value {
+        let mut sorted = self.sequence_statement_us.clone();
+        sorted.sort_unstable();
+        let pct =
+            |p: f64| (!sorted.is_empty()).then(|| sorted[((sorted.len() - 1) as f64 * p) as usize]);
+        let sum: u64 = sorted.iter().sum();
+        serde_json::json!({
+            "batches": sorted.len(),
+            "sum_us": sum,
+            "sum_us_per_command": (self.commands > 0).then(|| sum as f64 / self.commands as f64),
+            "p50_us": pct(0.50),
+            "p99_us": pct(0.99),
+        })
+    }
+
+    /// The record's `leader_acquire` object: the whole leader acquisition
+    /// (`command batch leader lock wait`).
+    fn leader_acquire_json(&self) -> serde_json::Value {
+        serde_json::json!({ "batches": self.lock_waits, "sum_us": self.lock_wait_us })
+    }
 }
 
 /// A tracing layer summing the batcher's `debug` events into a
@@ -148,6 +187,9 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for BatchStatsLayer {
             "command batch leader lock wait" => {
                 stats.lock_waits += 1;
                 stats.lock_wait_us += n("lock_wait_us");
+            }
+            "command batch leader lock phases" => {
+                stats.sequence_statement_us.push(n("sequence_statement_us"));
             }
             "command decide delta query" => {
                 stats.delta_queries += 1;
@@ -214,6 +256,10 @@ struct Run<'a> {
     round: Option<usize>,
     instances: usize,
     latency_ms: usize,
+    /// `SKILJ_BENCH_SERVER_STATS`'s collector, and the bounded context's
+    /// schema it reads.
+    server: Option<&'a bench::ServerStats>,
+    schemas: Vec<String>,
 }
 
 /// `COMMANDS` deposits from `workers` concurrent callers. Prints one row
@@ -230,6 +276,10 @@ async fn scenario(
     let run = generate_token_id();
     let per_worker = (commands / workers).max(1);
     *stats.0.lock().unwrap() = BatchStats::default();
+    let server_begin = match (run_settings.server, run_settings.round) {
+        (Some(server), Some(_)) => Some(server.begin(run_settings.schemas.clone()).await),
+        _ => None,
+    };
     let started = Instant::now();
     let tasks = (0..workers).map(|worker| {
         let run = run.clone();
@@ -290,9 +340,13 @@ async fn scenario(
         .flatten()
         .collect();
     let elapsed = started.elapsed();
+    let s = stats.0.lock().unwrap().clone();
+    let server = match (run_settings.server, server_begin) {
+        (Some(server), Some(begin)) => Some(server.end(begin, latencies.len()).await),
+        _ => None,
+    };
     latencies.sort_unstable();
     let pct = |p: f64| latencies[((latencies.len() - 1) as f64 * p) as usize];
-    let s = stats.0.lock().unwrap().clone();
     let per_command = |us: u64| us as f64 / s.commands.max(1) as f64;
     println!(
         "{:<8} {:>3} workers {:>3} a call {:>6.0} cmd/s  p50 {:>6.1} ms  p99 {:>6.1} ms | batch {:>5.1}  \
@@ -346,6 +400,17 @@ async fn scenario(
                 "commands_in_batches": s.commands,
             })
             .to_string(),
+            extra: [
+                (
+                    "sequence_statement",
+                    Some(s.sequence_statement_json().to_string()),
+                ),
+                ("leader_acquire", Some(s.leader_acquire_json().to_string())),
+                ("server", server),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| value.map(|value| (name, value)))
+            .collect(),
         });
     }
 }
@@ -361,7 +426,7 @@ fn command_throughput() {
             .with_filter(tracing_subscriber::EnvFilter::new("skilj_core=debug")),
     );
     // Global, not `set_default`: the batch leader logs from the runtime's
-    // worker threads. This binary holds this one test.
+    // worker threads. The binary's other test sets no subscriber.
     tracing::subscriber::set_global_default(subscriber).unwrap();
     runtime().block_on(async {
         let Some(database_url) =
@@ -377,20 +442,13 @@ fn command_throughput() {
         };
         let pool = db::connect(&database_url).await.unwrap();
         // Never report an embedded, non-durable run as production evidence.
-        let settings: Vec<(String, String)> = sqlx::query_as(
-            "SELECT name, setting FROM pg_settings WHERE name IN \
-             ('fsync', 'synchronous_commit', 'full_page_writes', 'server_version') ORDER BY name",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        println!("Postgres settings: {settings:?}");
+        let settings: serde_json::Value =
+            serde_json::from_str(&bench::postgres_settings(&pool).await).unwrap();
+        println!("Postgres settings: {settings}");
         if std::env::var("SKILJ_BENCH_REQUIRE_DURABLE").as_deref() == Ok("1") {
             for name in ["fsync", "synchronous_commit", "full_page_writes"] {
-                assert!(
-                    settings
-                        .iter()
-                        .any(|(key, value)| key == name && value == "on"),
+                assert_eq!(
+                    settings[name], "on",
                     "durable benchmark requires {name}=on"
                 );
             }
@@ -420,15 +478,22 @@ fn command_throughput() {
         );
 
         let rounds = bench::rounds(2);
+        let server = bench::ServerStats::from_env(&pool).await;
         let mut run = Run {
             recorder: &recorder,
             round: None,
             instances,
             latency_ms,
+            server: server.as_ref(),
+            schemas: vec![format!("bc_{}", setup.bc_name)],
         };
 
         // Warm-up: caches, prepared statements, pool connections.
         scenario(&run, &setup, &stats, Workload::Spread, 8, commands, 1).await;
+        // Its statistics flushed before the first recorded row begins.
+        if let Some(server) = &server {
+            server.settle().await;
+        }
 
         for round in 1..=rounds {
             run.round = Some(round);
@@ -474,4 +539,49 @@ fn command_throughput() {
             "boundary": "in-process POST /v1/commands/trigger on Skilj::rest_router(), no network",
         }).to_string());
     });
+}
+
+/// The tracing layer turns the leader's phase events into per-batch
+/// percentiles and a per-command sum of the sequence statement's time.
+#[test]
+fn sequence_statement_time_per_batch_leader() {
+    let stats = BatchStatsLayer::default();
+    let subscriber = tracing_subscriber::registry().with(stats.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        for (sequence_statement_us, batch_size) in [(100u128, 4u64), (300, 4), (200, 2)] {
+            tracing::debug!(
+                begin_us = 5u128,
+                context_lock_us = 7u128,
+                sequence_statement_us,
+                "command batch leader lock phases"
+            );
+            tracing::debug!(lock_wait_us = 1000u128, "command batch leader lock wait");
+            tracing::debug!(
+                batch_size,
+                decide_us = 1u64,
+                sequence_us = 1u64,
+                persist_us = 1u64,
+                commit_us = 1u64,
+                "command batch phase timing"
+            );
+        }
+    });
+    let s = stats.0.lock().unwrap().clone();
+    assert_eq!(
+        s.sequence_statement_json(),
+        serde_json::json!({
+            "batches": 3,
+            "sum_us": 600,
+            "sum_us_per_command": 60.0,
+            "p50_us": 200,
+            "p99_us": 200,
+        })
+    );
+    assert_eq!(
+        s.leader_acquire_json(),
+        serde_json::json!({ "batches": 3, "sum_us": 3000 })
+    );
+    let empty = BatchStats::default().sequence_statement_json();
+    assert_eq!(empty["p50_us"], serde_json::Value::Null);
+    assert_eq!(empty["sum_us_per_command"], serde_json::Value::Null);
 }

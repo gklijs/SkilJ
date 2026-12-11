@@ -42,7 +42,7 @@ same-batch events cannot be hidden and allocation cannot escape the transaction.
 | Stage | Source | Protected work |
 |---|---|---|
 | Optimistic preparation | `command_batcher.rs::prepare`-related paths, `db/commands.rs::resolve_command_submission` | Derive tags/query, obtain history/snapshot state, run initial decision, warm event types/keys before queuing. |
-| Enter transaction | `db/commands.rs::begin_command_batch_leader_tx` | Acquire the bounded context's single `sequence` row `FOR UPDATE`, capture committed high-water mark, read sync projection registrations. |
+| Enter transaction | `db/commands/batch_leader.rs::begin_command_batch_leader_tx` | Acquire the bounded context's single `sequence` row `FOR UPDATE`, capture committed high-water mark, read sync projection registrations. |
 | Drain queue | `command_batcher.rs::run_as_leader` | Drain after acquisition, up to batch cap. Independent instances have separate queues but contend on the same database row. |
 | Validate/plan | `db/commands.rs::write_command_batch_as_set`, `decide_command_in_tx` | Recheck idempotency, blind-index generation, query delta since the covered read; redispatch if matching events appeared. Resolve/protect records and assign tentative numbers from the locked high-water mark. |
 | Preserve batch order | same | Visit commands in input order; feed earlier planned events through `extra_committed_events` and claimed idempotency keys, even though SQL writes have not happened. |

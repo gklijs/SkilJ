@@ -24,7 +24,11 @@
 //! `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS` and
 //! `SKILJ_BENCH_SLOWDOWN_US` are `skilj_test_support::bench`'s; the
 //! slowdown is added to every event a projection folds
-//! (docs/performance.md, "Comparing two commits").
+//! (docs/performance.md, "Comparing two commits"). So is
+//! `SKILJ_BENCH_SERVER_STATS`: the server's statistics per scenario, with
+//! an idle settle after each scenario's seed and setup, before its
+//! catch-up is timed, and after the catch-up ("Comparing two Postgres
+//! servers").
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;
@@ -182,6 +186,7 @@ async fn scenario(
     recorder: &bench::Recorder,
     round: usize,
     pool: &Pool,
+    server: Option<&bench::ServerStats>,
     label: &str,
     projections: &[&str],
 ) {
@@ -205,6 +210,15 @@ async fn scenario(
         .unwrap();
     }
     let latest = db::latest_sequence(pool, &bc.name).await.unwrap();
+    // The seed's and setup's statistics flushed before this scenario's
+    // window opens.
+    let server_begin = match server {
+        Some(server) => {
+            server.settle().await;
+            Some(server.begin(vec![format!("bc_{}", bc.name)]).await)
+        }
+        None => None,
+    };
 
     let started = Instant::now();
     let mut ticks = 0;
@@ -226,6 +240,10 @@ async fn scenario(
         }
     }
     let elapsed = started.elapsed();
+    let server = match (server, server_begin) {
+        (Some(server), Some(begin)) => Some(server.end(begin, EVENTS as usize).await),
+        _ => None,
+    };
 
     for name in projections {
         let expected = if name.starts_with("Total") {
@@ -266,6 +284,10 @@ async fn scenario(
             "ticks": ticks,
         })
         .to_string(),
+        extra: server
+            .map(|server| ("server", server))
+            .into_iter()
+            .collect(),
     });
 }
 
@@ -279,19 +301,22 @@ fn async_projection_catch_up_throughput() {
             return;
         };
         let rounds = bench::rounds(2);
+        let server = bench::ServerStats::from_env(&pool).await;
+        let server = server.as_ref();
         for round in 1..=rounds {
             let r = &recorder;
-            scenario(r, round, &pool, "total", &["Total"]).await;
-            scenario(r, round, &pool, "per-account", &["PerAccount"]).await;
+            scenario(r, round, &pool, server, "total", &["Total"]).await;
+            scenario(r, round, &pool, server, "per-account", &["PerAccount"]).await;
             scenario(
                 r,
                 round,
                 &pool,
+                server,
                 "both",
                 &["Total", "TotalCopy", "PerAccount", "PerAccountCopy"],
             )
             .await;
-            scenario(r, round, &pool, "partitioned", &["Partitioned"]).await;
+            scenario(r, round, &pool, server, "partitioned", &["Partitioned"]).await;
         }
         recorder.complete(serde_json::json!({
             "postgres": serde_json::from_str::<serde_json::Value>(&bench::postgres_settings(&pool).await).unwrap(),

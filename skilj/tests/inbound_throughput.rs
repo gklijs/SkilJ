@@ -21,7 +21,10 @@
 //!
 //! `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS` and
 //! `SKILJ_BENCH_SLOWDOWN_US` are `skilj_test_support::bench`'s
-//! (docs/performance.md, "Comparing two commits").
+//! (docs/performance.md, "Comparing two commits"), and so is
+//! `SKILJ_BENCH_SERVER_STATS`: the server's statistics per recorded
+//! scenario, with an idle settle after the warm-up and after each
+//! recorded scenario ("Comparing two Postgres servers").
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -129,6 +132,8 @@ fn now() -> jiff::Timestamp {
 }
 
 struct Setup {
+    /// The bounded context's schema, for `bench::ServerStats`.
+    schema: String,
     router: axum::Router,
     external_credential: String,
     command_credential: String,
@@ -217,6 +222,7 @@ async fn setup(database_url: String, pool: &Pool) -> Setup {
     // The `Skilj` owns background tasks the router relies on.
     std::mem::forget(skilj);
     Setup {
+        schema: format!("bc_{bc_name}"),
         router,
         external_credential: format!("{}.{}", external.id, external.secret),
         command_credential: format!("{}.{}", command.id, command.secret),
@@ -280,12 +286,17 @@ async fn scenario(
     recorder: &bench::Recorder,
     round: Option<usize>,
     setup: &Setup,
+    server: Option<&bench::ServerStats>,
     kind: Kind,
     partitions: usize,
     label: &str,
 ) {
     let run = generate_token_id();
     let per_partition = MESSAGES / partitions;
+    let server_begin = match (server, round) {
+        (Some(server), Some(_)) => Some(server.begin(vec![setup.schema.clone()]).await),
+        _ => None,
+    };
     let started = Instant::now();
     let tasks = (0..partitions).map(|partition| {
         let run = run.clone();
@@ -303,6 +314,10 @@ async fn scenario(
         .flatten()
         .collect();
     let elapsed = started.elapsed();
+    let server = match (server, server_begin) {
+        (Some(server), Some(begin)) => Some(server.end(begin, latencies.len()).await),
+        _ => None,
+    };
     latencies.sort_unstable();
     let pct = |p: f64| latencies[((latencies.len() - 1) as f64 * p) as usize];
     println!(
@@ -330,6 +345,10 @@ async fn scenario(
                 "messages": MESSAGES,
             })
             .to_string(),
+            extra: server
+                .map(|server| ("server", server))
+                .into_iter()
+                .collect(),
         });
     }
 }
@@ -349,22 +368,29 @@ fn inbound_throughput() {
         let pool = db::connect(&database_url).await.unwrap();
         db::migrate(&pool).await.unwrap();
         let setup = setup(database_url, &pool).await;
+        let server = bench::ServerStats::from_env(&pool).await;
+        let server = server.as_ref();
 
         // Warm-up: caches, prepared statements, pool connections.
-        let warm_up = |kind, label| scenario(recorder, None, &setup, kind, PARTITIONS, label);
+        let warm_up =
+            |kind, label| scenario(recorder, None, &setup, None, kind, PARTITIONS, label);
         warm_up(Kind::External, "(warm-up, external)").await;
         warm_up(Kind::Trigger, "(warm-up, trigger)").await;
+        // Its statistics flushed before the first recorded scenario begins.
+        if let Some(server) = server {
+            server.settle().await;
+        }
 
         let rounds = bench::rounds(2);
         for round in 1..=rounds {
             println!("--- round {round} ({MESSAGES} messages each) ---");
             let measured = Some(round);
             let label = format!("external event, {PARTITIONS} partitions in flight");
-            scenario(recorder, measured, &setup, Kind::External, 1, "external event, 1 in flight").await;
-            scenario(recorder, measured, &setup, Kind::External, PARTITIONS, &label).await;
+            scenario(recorder, measured, &setup, server, Kind::External, 1, "external event, 1 in flight").await;
+            scenario(recorder, measured, &setup, server, Kind::External, PARTITIONS, &label).await;
             let label = format!("command trigger, {PARTITIONS} partitions in flight");
-            scenario(recorder, measured, &setup, Kind::Trigger, 1, "command trigger, 1 in flight").await;
-            scenario(recorder, measured, &setup, Kind::Trigger, PARTITIONS, &label).await;
+            scenario(recorder, measured, &setup, server, Kind::Trigger, 1, "command trigger, 1 in flight").await;
+            scenario(recorder, measured, &setup, server, Kind::Trigger, PARTITIONS, &label).await;
         }
         recorder.complete(serde_json::json!({
             "postgres": serde_json::from_str::<serde_json::Value>(&bench::postgres_settings(&pool).await).unwrap(),

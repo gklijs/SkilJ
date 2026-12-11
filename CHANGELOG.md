@@ -233,6 +233,36 @@ README.md, "Status and stability").
   `local::postgres_version` is now `=19.0.0`, the release a new local data
   directory gets.
 
+- Benchmark comparisons of one commit on two Postgres servers (issue #208,
+  docs/performance.md "Comparing two Postgres servers").
+  `node scripts/bench/compare.mjs --baseline-image <image> --candidate-image
+  <image>` starts both servers from local images (never pulling) with
+  identical durable settings and the settings whose defaults changed between
+  18 and 19 pinned (`jit`, `default_toast_compression`, the I/O workers),
+  builds the benchmark binaries once from the checkout, and removes the
+  containers afterwards, also on SIGINT or SIGTERM;
+  `SKILJ_BENCH_BASELINE_URL` and `SKILJ_BENCH_CANDIDATE_URL` take two servers
+  the caller runs instead, and a setting that differs between the two fails
+  the run. With
+  `SKILJ_BENCH_SERVER_STATS=1` every recorded scenario also carries the WAL it
+  wrote (with full-page images, through `pg_walinspect`) and the heap fetches
+  through `event_tag_refs_lookup`; `command_throughput` records the sequence
+  row's `SELECT ... FOR UPDATE` statement time per batch leader, a client-side
+  time (one round trip plus the wait for the row lock), from the batcher's new
+  `command batch leader lock phases` debug event, which splits what `command
+  batch leader lock wait` measures; a lock pass reads `pg_stat_lock` on 19.
+  `tag_read_bench` now writes records too. The report of PostgreSQL 18.6
+  against 19.0 is in `docs/benchmarks/postgres-18-vs-19/` (the summary, the
+  environment and how to rerun it; the raw records, logs and plans are not
+  kept) and
+  docs/performance.md "PostgreSQL 18 and 19": on that (noisy) machine
+  throughput and latency were inconclusive (the 3-trial verdicts did not hold
+  up against how much a server's own throughput moved between runs); WAL per
+  appended event was within 3% in medians (within about 1% outside
+  `external/1p` and `external/8p`) and the sequence statement time within
+  noise; 19 fetched about 15% fewer heap tuples per command when re-reading
+  an unvacuumed hot history.
+
 - Commands as AI-agent tools (#229, docs/architecture.md §263,
   docs/ai-agents.md). `CommandType` gains the provided methods
   `agent_callable()` (default `false`), `description()` and
