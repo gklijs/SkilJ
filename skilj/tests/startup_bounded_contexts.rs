@@ -648,7 +648,10 @@ fn report_for<'r>(
 }
 
 /// The expected shape `inspect` compares against is what provisioning
-/// creates today. A change to provisioning or a patch re-records it:
+/// creates today, on this server's major: a function whose body differs
+/// between majors has a hash for each (docs/architecture.md §268). A change
+/// to provisioning or a patch re-records it on PostgreSQL 15-18, and on 19
+/// as well when what runs differently there changed:
 /// `SKILJ_RECORD_SHAPE=1 cargo test -p skilj --test startup_bounded_contexts`.
 #[test]
 fn the_expected_shape_is_a_freshly_provisioned_bounded_context() {
@@ -660,27 +663,36 @@ fn the_expected_shape_is_a_freshly_provisioned_bounded_context() {
         let name = seed_bounded_context(&pool).await;
         let fresh = shape(&pool, &name).await;
         assert!(fresh.len() > 100, "{fresh:#?}");
-        let recorded = format!(
-            "# A bounded context's schema as provisioned today, as\n\
-             # db::bounded_context_shape describes it (docs/architecture.md §249).\n\
-             # Re-record: SKILJ_RECORD_SHAPE=1 cargo test -p skilj --test startup_bounded_contexts\n\
-             {}\n",
-            fresh.join("\n")
-        );
+        let major = {
+            let mut conn = pool.acquire().await.unwrap();
+            db::server_major(&mut conn).await.unwrap()
+        };
         if std::env::var_os("SKILJ_RECORD_SHAPE").is_some() {
+            let on_disk = std::fs::read_to_string(SHAPE_FIXTURE).unwrap();
+            let lines = db::record_bounded_context_shape(&on_disk, &fresh, major)
+                .unwrap_or_else(|err| panic!("{err}"));
+            let recorded = format!(
+                "# A bounded context's schema as provisioned today, as\n\
+                 # db::bounded_context_shape describes it (docs/architecture.md §249).\n\
+                 # A trailing ' N:<hash>' on a function line is its hash from PostgreSQL N on (§268).\n\
+                 # Re-record on PostgreSQL 15-18, then on {}: \
+                 SKILJ_RECORD_SHAPE=1 cargo test -p skilj --test startup_bounded_contexts\n\
+                 {}\n",
+                db::DO_SELECT_MAJOR,
+                lines.join("\n")
+            );
             std::fs::write(SHAPE_FIXTURE, &recorded).unwrap();
             return;
         }
-        let expected: Vec<&str> = db::EXPECTED_BOUNDED_CONTEXT_SHAPE
-            .lines()
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .collect();
-        let missing: Vec<_> = fresh.iter().filter(|l| !expected.contains(&l.as_str())).collect();
-        let extra: Vec<_> = expected.iter().filter(|l| !fresh.contains(&l.to_string())).collect();
+        let expected = db::expected_bounded_context_shape(major);
+        let missing: Vec<_> = fresh.iter().filter(|l| !expected.contains(l)).collect();
+        let extra: Vec<_> = expected.iter().filter(|l| !fresh.contains(l)).collect();
         assert!(
             missing.is_empty() && extra.is_empty(),
-            "the recorded shape is stale; re-record it with SKILJ_RECORD_SHAPE=1\n\
-             not recorded: {missing:#?}\nrecorded, not provisioned: {extra:#?}"
+            "the recorded shape is stale on PostgreSQL {major}; re-record it with \
+             SKILJ_RECORD_SHAPE=1 (on 15-18, then on {})\n\
+             not recorded: {missing:#?}\nrecorded, not provisioned: {extra:#?}",
+            db::DO_SELECT_MAJOR
         );
     });
 }

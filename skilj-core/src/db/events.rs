@@ -2090,6 +2090,12 @@ pub async fn get_event_by_sequence_cached(
 /// `insert_command(pool, &result.command)` (returning the new row's id)
 /// runs first for a `ProcessCommandResult`, then this is called once per
 /// produced `Event` with that same id.
+///
+/// Take `event.sequence` with [`next_sequence`] in the same transaction as
+/// this insert, or otherwise hold the bounded context's sequence row in it:
+/// an event inserted without that isn't serialized with other writers, nor
+/// with blind-tag erasure removing dictionary tags no event refers to
+/// (docs/architecture.md §268).
 #[tracing::instrument(skip_all)]
 pub async fn insert_event<'e>(
     executor: impl sqlx::PgExecutor<'e>,

@@ -2,59 +2,32 @@ SELECT pg_advisory_xact_lock(hashtext(@LOCK_KEY@)::bigint);
 DO $patch$
 DECLARE
     kind "char";
-    probes BOOLEAN;
+    up_to_date BOOLEAN;
 BEGIN
     SELECT c.relkind INTO kind FROM pg_class c
     WHERE c.oid = to_regclass('@SCHEMA@.event_tags');
-    -- Whether the trigger function already there is the one below. The one
-    -- before it filtered with a sub-select PostgreSQL may hash, and a bounded
-    -- context indexed by it has to get this one (docs/architecture.md §245).
-    SELECT p.prosrc NOT LIKE '%NOT EXISTS%' INTO probes FROM pg_proc p
+    -- Whether the trigger function already there is the one below for this
+    -- server's major. The one before them filtered with a sub-select
+    -- PostgreSQL may hash, and a bounded context indexed by it has to get
+    -- one of them (docs/architecture.md §245). From PostgreSQL 19 on it is
+    -- the one with DO SELECT; below, the one with neither marker. Released
+    -- binaries check only for NOT EXISTS, so they leave the 19 variant alone
+    -- during a rolling deploy. Swapping back to the variant below 19 is a
+    -- plain replacement: PostgreSQL checks only the new body, never the one
+    -- it replaces (docs/architecture.md §268).
+    SELECT CASE WHEN @SERVER_MAJOR@ >= @DO_SELECT_MAJOR@ THEN p.prosrc LIKE '%DO SELECT%'
+        ELSE p.prosrc NOT LIKE '%NOT EXISTS%' AND p.prosrc NOT LIKE '%DO SELECT%' END
+        INTO up_to_date FROM pg_proc p
     WHERE p.oid = to_regprocedure('@SCHEMA@.index_event_tags()');
-    IF kind = 'v' AND probes THEN RETURN; END IF;
+    IF kind = 'v' AND up_to_date THEN RETURN; END IF;
 
-    -- The first statement adds the tags the dictionary doesn't have yet. It
-    -- looks each one up with a scalar sub-select, which PostgreSQL answers
-    -- with an index probe. As an EXISTS test the planner could, and for
-    -- any dictionary of up to some tens of thousands of tags did, answer it
-    -- by hashing the whole dictionary: one sequential scan of
-    -- event_tag_values for every inserted event (docs/architecture.md §245).
     -- Created before the tables it names, which PL/pgSQL allows, so that
     -- replacing it for an indexed bounded context locks nothing.
-    CREATE OR REPLACE FUNCTION @SCHEMA@.index_event_tags() RETURNS trigger
-    LANGUAGE plpgsql AS $index$
-    BEGIN
-        INSERT INTO @SCHEMA@.event_tag_values(tag_key, tag_value)
-            SELECT k, v FROM (
-                SELECT DISTINCT t->>'key' k, t->>'value' v
-                FROM new_events n, jsonb_array_elements(n.tags) t
-            ) incoming
-            WHERE CASE WHEN v IS NULL THEN (
-                SELECT d.id FROM @SCHEMA@.event_tag_values d WHERE d.tag_key=k AND d.tag_value IS NULL
-            ) ELSE (
-                SELECT d.id FROM @SCHEMA@.event_tag_values d WHERE d.tag_key=k AND d.tag_value=v
-            ) END IS NULL
-            ORDER BY k, v NULLS FIRST
-            ON CONFLICT (tag_key, tag_value) DO NOTHING;
-        -- A separate statement obtains a fresh READ COMMITTED snapshot
-        -- after a concurrent dictionary insertion won ON CONFLICT.
-        INSERT INTO @SCHEMA@.event_tag_refs
-            WITH resolved AS MATERIALIZED (
-                SELECT k, v, CASE WHEN v IS NULL THEN (
-                    SELECT id FROM @SCHEMA@.event_tag_values d WHERE d.tag_key=k AND d.tag_value IS NULL
-                ) ELSE (
-                    SELECT id FROM @SCHEMA@.event_tag_values d WHERE d.tag_key=k AND d.tag_value=v
-                ) END AS id FROM (
-                    SELECT DISTINCT t->>'key' AS k, t->>'value' AS v
-                    FROM new_events n, jsonb_array_elements(n.tags) t
-                ) tags
-            )
-            SELECT r.id, n.event_type_name, n.sequence
-            FROM new_events n, jsonb_array_elements(n.tags) t
-            JOIN resolved r ON r.k = t->>'key' AND coalesce(r.v, '') = coalesce(t->>'value', '')
-                AND (r.v IS NULL) = (t->>'value' IS NULL);
-        RETURN NULL;
-    END $index$;
+    IF @SERVER_MAJOR@ >= @DO_SELECT_MAJOR@ THEN
+@INDEX_EVENT_TAGS_PG19@
+    ELSE
+@INDEX_EVENT_TAGS@
+    END IF;
     IF kind = 'v' THEN RETURN; END IF;
 
     -- Fence every event writer while rebuilding the derived index. The
