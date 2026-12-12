@@ -19,7 +19,7 @@
 //             scripts/docs-site/); an older one, for a local try-out only,
 //             borrows the working tree's table of contents
 //
-// At the root: _redirects (Cloudflare Pages: / and /latest/ to the newest
+// At the root: _redirects (read by Cloudflare's static assets: / and /latest/ to the newest
 // release), versions.json (read by the version switcher), llms.txt (the
 // newest release's, with absolute links) and 404.html.
 //
@@ -64,7 +64,7 @@ export function selectVersions(tags, first = FIRST_RELEASE) {
     .map(([key, { v, tag }]) => ({ tag, path: key, label: v.join('.') }));
 }
 
-/** Cloudflare Pages redirects: the root and /latest/ to the newest release, or to main before the first. */
+/** Cloudflare static-asset redirects: the root and /latest/ to the newest release, or to main before the first. */
 export function redirects(latest) {
   return [
     `/ /${latest}/ 302`,
