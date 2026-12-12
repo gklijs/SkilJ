@@ -33,7 +33,191 @@ pub(super) fn migrator() -> Migrator {
 /// provisioned one. `skilj/tests/startup_bounded_contexts.rs` checks it
 /// against a new bounded context, and re-records it with
 /// `SKILJ_RECORD_SHAPE=1`.
+///
+/// A function whose body differs between PostgreSQL majors has its hash
+/// for each: the line ends in one or more ` N:<hash>` tokens, each meaning
+/// "from major N on, the hash is `<hash>`" (`function index_event_tags()
+/// aceb6839ec2c 19:5c06ac16e1e5`, docs/architecture.md §249, §268).
+/// [`expected_bounded_context_shape`] resolves them for one major.
 pub const EXPECTED_BOUNDED_CONTEXT_SHAPE: &str = include_str!("sql/bounded_context_shape.txt");
+
+/// The lines of [`EXPECTED_BOUNDED_CONTEXT_SHAPE`] for a server of `major`,
+/// with each function's hash for that major and the per-major tokens
+/// taken out: what [`bounded_context_shape`] gives for an up-to-date
+/// bounded context on that server. `crate::preflight::inspect` compares
+/// against it for the major it runs on.
+///
+/// # Panics
+///
+/// When the recorded shape has a malformed per-major token, which its unit
+/// test rules out for the shape this crate is built with.
+pub fn expected_bounded_context_shape(major: u32) -> Vec<String> {
+    match shape_for_major(EXPECTED_BOUNDED_CONTEXT_SHAPE, major) {
+        Ok(lines) => lines,
+        Err(err) => panic!("sql/bounded_context_shape.txt: {err}"),
+    }
+}
+
+/// A shape line's per-major hashes, `(N, hash)`.
+type MajorTokens<'l> = Vec<(u32, &'l str)>;
+
+/// One line of a recorded shape split into the line without its per-major
+/// tokens and the tokens, `(N, hash)`, in the order they appear. Tokens are
+/// read from the end of the line, and only a function line may have them;
+/// ` <digits>:<12 lowercase hex digits>` is their only form, and a word with
+/// a `:` in it that isn't one is an error.
+fn split_major_tokens(line: &str) -> Result<(&str, MajorTokens<'_>), String> {
+    let is_hash =
+        |h: &str| h.len() == 12 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let mut base = line;
+    let mut tokens = Vec::new();
+    while let Some((rest, word)) = base.rsplit_once(' ') {
+        let Some((major, hash)) = word.split_once(':') else {
+            break;
+        };
+        if !line.starts_with("function ") {
+            return Err(format!(
+                "a per-major hash on a line that isn't a function's: {line}"
+            ));
+        }
+        let major = match major.parse::<u32>() {
+            Ok(n) if major.bytes().all(|b| b.is_ascii_digit()) && is_hash(hash) => n,
+            _ => return Err(format!("a malformed per-major hash `{word}`: {line}")),
+        };
+        if tokens.iter().any(|(n, _)| *n == major) {
+            return Err(format!("two hashes for major {major}: {line}"));
+        }
+        tokens.push((major, hash));
+        base = rest;
+    }
+    tokens.reverse();
+    if !tokens.is_empty() && !base.rsplit_once(' ').is_some_and(|(_, h)| is_hash(h)) {
+        return Err(format!("per-major hashes without a base hash: {line}"));
+    }
+    Ok((base, tokens))
+}
+
+/// The base hash of a function line split by [`split_major_tokens`],
+/// and the line without it.
+fn split_hash(base: &str) -> (&str, &str) {
+    base.rsplit_once(' ').unwrap_or((base, ""))
+}
+
+/// The lines of a recorded shape (comments and blank lines left out) as
+/// they are on a server of `major`: on each function line, the hash of the
+/// highest token `N <= major`, or the base hash when there is none, and no
+/// tokens.
+fn shape_for_major(recorded: &str, major: u32) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    for line in recorded
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let (base, tokens) = split_major_tokens(line)?;
+        let resolved = tokens
+            .iter()
+            .filter(|(n, _)| *n <= major)
+            .max_by_key(|(n, _)| *n);
+        lines.push(match resolved {
+            Some((_, hash)) => format!("{} {hash}", split_hash(base).0),
+            None => base.to_string(),
+        });
+    }
+    Ok(lines)
+}
+
+/// What `SKILJ_RECORD_SHAPE=1` writes, without the comment header: the
+/// recorded shape `recorded` updated with `fresh`, a freshly provisioned
+/// bounded context's [`bounded_context_shape`] on a server of `major`.
+///
+/// Below [`DO_SELECT_MAJOR`](super::DO_SELECT_MAJOR) it is `fresh`, with
+/// each function line's per-major tokens carried over from `recorded`. On
+/// that major or later only those tokens change: for each function, a
+/// fresh hash equal to the base hash drops the ` 19:` token, and any other
+/// sets it to the fresh hash. Anything else that differs is an error that
+/// says to record on PostgreSQL 15-18 first. For
+/// `skilj/tests/startup_bounded_contexts.rs` (docs/architecture.md §249).
+pub fn record_bounded_context_shape(
+    recorded: &str,
+    fresh: &[String],
+    major: u32,
+) -> Result<Vec<String>, String> {
+    let token_major = super::DO_SELECT_MAJOR;
+    let mut old: BTreeMap<String, (String, Vec<(u32, String)>)> = BTreeMap::new();
+    for line in recorded
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let (base, tokens) = split_major_tokens(line)?;
+        let tokens = tokens
+            .into_iter()
+            .map(|(n, h)| (n, h.to_string()))
+            .collect();
+        old.insert(shape_key(base).to_string(), (base.to_string(), tokens));
+    }
+    let with_tokens = |base: &str, tokens: &[(u32, String)]| {
+        let mut line = base.to_string();
+        for (n, hash) in tokens {
+            line.push_str(&format!(" {n}:{hash}"));
+        }
+        line
+    };
+    if major < token_major {
+        let mut lines: Vec<String> = fresh
+            .iter()
+            .map(|line| match old.get(shape_key(line)) {
+                Some((_, tokens)) if line.starts_with("function ") => with_tokens(line, tokens),
+                _ => line.clone(),
+            })
+            .collect();
+        lines.sort();
+        return Ok(lines);
+    }
+    let resolved = shape_for_major(recorded, major)?;
+    let fresh_keys: BTreeMap<&str, &str> =
+        fresh.iter().map(|l| (shape_key(l), l.as_str())).collect();
+    let mut differ: Vec<String> = Vec::new();
+    for line in &resolved {
+        match fresh_keys.get(shape_key(line)) {
+            None => differ.push(format!("recorded, not provisioned: {line}")),
+            Some(f) if !line.starts_with("function ") && f != line => {
+                differ.push(format!("recorded {line}, provisioned {f}"));
+            }
+            Some(_) => {}
+        }
+    }
+    for line in fresh {
+        if !old.contains_key(shape_key(line)) {
+            differ.push(format!("not recorded: {line}"));
+        }
+    }
+    if !differ.is_empty() {
+        return Err(format!(
+            "on PostgreSQL {major} only a function's hash for {token_major} on is recorded, \
+             and these lines differ; record on PostgreSQL 15-18 first:\n{}",
+            differ.join("\n")
+        ));
+    }
+    let mut lines = Vec::new();
+    for (key, (base, mut tokens)) in old {
+        if let Some(fresh_hash) = fresh_keys
+            .get(key.as_str())
+            .filter(|_| base.starts_with("function "))
+            .map(|f| split_hash(f).1)
+        {
+            tokens.retain(|(n, _)| *n != token_major);
+            if fresh_hash != split_hash(&base).1 {
+                tokens.push((token_major, fresh_hash.to_string()));
+                tokens.sort();
+            }
+        }
+        lines.push(with_tokens(&base, &tokens));
+    }
+    lines.sort();
+    Ok(lines)
+}
 
 /// Columns startup leaves to their first use: `registered_by_version` is
 /// added by the first registration from a versioned instance (§104).
@@ -53,7 +237,10 @@ fn is_lazy(line: &str) -> bool {
 /// Postgres majors: names, column types and nullability, constraint kinds
 /// (`NOT NULL` constraints, catalogued from Postgres 18, left out), and a
 /// function's body as a hash with the schema's name taken out. Empty when
-/// the schema doesn't exist.
+/// the schema doesn't exist. A function whose body is chosen by the
+/// server's major (`index_event_tags()`, docs/architecture.md §268) hashes
+/// differently per major; [`EXPECTED_BOUNDED_CONTEXT_SHAPE`] records a hash
+/// for each.
 pub async fn bounded_context_shape(
     conn: &mut PgConnection,
     bounded_context: &str,
@@ -252,14 +439,6 @@ pub(crate) fn diff_shape(expected: &[&str], actual: &[String]) -> ShapeDiff {
         }
     }
     diff
-}
-
-fn expected_shape() -> Vec<&'static str> {
-    EXPECTED_BOUNDED_CONTEXT_SHAPE
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .collect()
 }
 
 async fn relation_exists(conn: &mut PgConnection, name: &str) -> crate::error::Result<bool> {
@@ -818,10 +997,7 @@ pub(crate) async fn inspect(
     let conn: &mut PgConnection = &mut tx;
     let exact = options.exact_counts;
 
-    let server_version_num: String = sqlx::query_scalar("SHOW server_version_num")
-        .fetch_one(&mut *conn)
-        .await?;
-    let server_major = server_version_num.parse::<u32>().unwrap_or(0) / 10_000;
+    let server_major = super::server_major(&mut *conn).await?;
 
     let mut refusals = Vec::new();
     let mut unknown = Vec::new();
@@ -906,7 +1082,10 @@ pub(crate) async fn inspect(
     } else {
         Vec::new()
     };
-    let expected = expected_shape();
+    // The recorded shape for this server's major: a function whose body
+    // differs between majors has a hash for each (docs/architecture.md §268).
+    let expected_lines = expected_bounded_context_shape(server_major);
+    let expected: Vec<&str> = expected_lines.iter().map(String::as_str).collect();
     let mut bounded_contexts = Vec::new();
     for name in &names {
         let report = inspect_bounded_context(conn, name, &expected, exact).await?;
@@ -1259,6 +1438,125 @@ pub async fn ensure_admin_bounded_context(pool: &Pool) -> crate::error::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TOKENED: &str = "# a comment\n\
+        function f() aaaaaaaaaaaa 19:bbbbbbbbbbbb 21:cccccccccccc\n\
+        function g(text, text) dddddddddddd\n\
+        table t\n";
+
+    /// docs/architecture.md §268: a function line's ` N:<hash>` tokens give
+    /// its hash from major N on.
+    #[test]
+    fn a_shape_resolves_each_functions_hash_for_the_major() {
+        let at = |major| shape_for_major(TOKENED, major).unwrap();
+        let lines = |f: &str| {
+            vec![
+                format!("function f() {f}"),
+                "function g(text, text) dddddddddddd".to_string(),
+                "table t".to_string(),
+            ]
+        };
+        assert_eq!(at(18), lines("aaaaaaaaaaaa"), "below the first token");
+        assert_eq!(at(19), lines("bbbbbbbbbbbb"), "at a token's major");
+        assert_eq!(at(20), lines("bbbbbbbbbbbb"), "between two tokens");
+        assert_eq!(at(25), lines("cccccccccccc"), "above the last token");
+    }
+
+    #[test]
+    fn a_malformed_or_misplaced_per_major_hash_is_rejected() {
+        for bad in [
+            "function f() aaaaaaaaaaaa 19:bbbb",
+            "function f() aaaaaaaaaaaa 19:BBBBBBBBBBBB",
+            "function f() aaaaaaaaaaaa x9:bbbbbbbbbbbb",
+            "function f() aaaaaaaaaaaa :bbbbbbbbbbbb",
+            "function f() aaaaaaaaaaaa +19:bbbbbbbbbbbb",
+            "function f() aaaaaaaaaaaa 19:bbbbbbbbbbbbb",
+            "function f() aaaaaaaaaaaa 19:bbbbbbbbbbbb 19:cccccccccccc",
+            "function f() 19:bbbbbbbbbbbb",
+            "table t 19:bbbbbbbbbbbb",
+            "column t.a text null 19:bbbbbbbbbbbb",
+        ] {
+            assert!(shape_for_major(bad, 19).is_err(), "accepted {bad}");
+        }
+    }
+
+    /// The shape this crate is built with parses, and gives the tag trigger
+    /// function its 15-18 hash below DO_SELECT_MAJOR and another from it on.
+    #[test]
+    fn the_recorded_shape_resolves_for_every_supported_major() {
+        let tag_trigger = |major| {
+            expected_bounded_context_shape(major)
+                .into_iter()
+                .find(|l| l.starts_with("function index_event_tags() "))
+                .unwrap()
+        };
+        for major in 15..super::super::DO_SELECT_MAJOR {
+            assert_eq!(tag_trigger(major), tag_trigger(15));
+        }
+        assert_ne!(tag_trigger(super::super::DO_SELECT_MAJOR), tag_trigger(18));
+        assert!(expected_bounded_context_shape(19)
+            .iter()
+            .all(|l| !l.contains(':')));
+    }
+
+    #[test]
+    fn recording_below_19_carries_the_per_major_hashes_over() {
+        let fresh = [
+            "table u",
+            "function f() eeeeeeeeeeee",
+            "function g(text, text) dddddddddddd",
+        ]
+        .map(String::from);
+        assert_eq!(
+            record_bounded_context_shape(TOKENED, &fresh, 18).unwrap(),
+            [
+                "function f() eeeeeeeeeeee 19:bbbbbbbbbbbb 21:cccccccccccc",
+                "function g(text, text) dddddddddddd",
+                "table u",
+            ]
+        );
+    }
+
+    #[test]
+    fn recording_on_19_sets_or_drops_only_the_19_hash() {
+        let recorded = "function f() aaaaaaaaaaaa 19:bbbbbbbbbbbb\n\
+            function g(text, text) dddddddddddd\ntable t\n";
+        let fresh = |f: &str, g: &str| {
+            vec![
+                format!("function f() {f}"),
+                format!("function g(text, text) {g}"),
+                "table t".to_string(),
+            ]
+        };
+        // The 19 body changed, and g's differs on 19 now.
+        assert_eq!(
+            record_bounded_context_shape(recorded, &fresh("eeeeeeeeeeee", "ffffffffffff"), 19)
+                .unwrap(),
+            [
+                "function f() aaaaaaaaaaaa 19:eeeeeeeeeeee",
+                "function g(text, text) dddddddddddd 19:ffffffffffff",
+                "table t",
+            ]
+        );
+        // f is the same on 19 as below it again: its token goes.
+        assert_eq!(
+            record_bounded_context_shape(recorded, &fresh("aaaaaaaaaaaa", "dddddddddddd"), 19)
+                .unwrap(),
+            [
+                "function f() aaaaaaaaaaaa",
+                "function g(text, text) dddddddddddd",
+                "table t",
+            ]
+        );
+        // Anything but a function's hash is recorded on 15-18.
+        let mut other = fresh("bbbbbbbbbbbb", "dddddddddddd");
+        other.push("table u".to_string());
+        let err = record_bounded_context_shape(recorded, &other, 19).unwrap_err();
+        assert!(err.contains("record on PostgreSQL 15-18 first"), "{err}");
+        assert!(err.contains("table u"), "{err}");
+        let renamed = ["function f() bbbbbbbbbbbb", "table t"].map(String::from);
+        assert!(record_bounded_context_shape(recorded, &renamed, 19).is_err());
+    }
 
     #[test]
     fn a_changed_function_body_is_outdated_not_missing() {

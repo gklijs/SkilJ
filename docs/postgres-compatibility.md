@@ -31,6 +31,12 @@ The focused suite reuses whole integration-test binaries:
 | `decrypt_on_read` | Sensitive event reads with grants and subject ownership, and reads with no encryption needed |
 | `blind_tags` | Blind-tag uniqueness, concurrent conflicts, erasure, retention, key rotation, startup validation and authorized plaintext lookup |
 
+And one in `skilj-core/tests/`:
+
+| Target in `skilj-core/tests/` | Scenarios |
+| --- | --- |
+| `tag_indexed_events` | Tag-indexed reads, the dictionary reached only through its index, the tag trigger variant for the server's major swapped without a lock on `events`, and two appends of one new tag sharing its dictionary id |
+
 `scripts/ci-test.sh` runs these with `--nocapture` and the existing no-skip
 guard. Compilation, setup, version mismatch, failed tests and any `skipping: `
 message fail the job. The required `test` aggregator fails if any matrix
@@ -52,6 +58,24 @@ searched for each, and the focused suite passes on 19.0:
 - `io_workers` is replaced by `io_min_workers` and `io_max_workers`. Skilj sets
   no server configuration of that kind; local mode sets only
   `listen_addresses` and `fsync`.
+
+## What runs differently on 19
+
+On PostgreSQL 19 a bounded context's tag-index trigger,
+`index_event_tags()`, resolves every tag id in one
+`INSERT ... ON CONFLICT DO SELECT`; on 15 to 18 it keeps two statements
+(docs/architecture.md §268). Provisioning installs the variant for the
+server's major, and startup replaces the other one, so a bounded context
+provisioned on 18 and moved to 19 with `pg_upgrade` gets the 19 variant at
+its next startup. The swap replaces the function alone: it locks no table
+and waits for no writer. Released versions leave the 19 variant alone, so a
+rolling deploy doesn't swap it back.
+
+PostgreSQL doesn't support moving a database to an older major. A database
+restored from 19 into an older server anyway has the 19 variant, which the
+older server can't run: every append fails until it is replaced. This
+release replaces it at startup, before serving. An older release started
+there first doesn't, so start this release (or a later one) first.
 
 ## Reproduce locally
 

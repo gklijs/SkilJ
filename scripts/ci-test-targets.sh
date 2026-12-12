@@ -14,13 +14,15 @@ ci_test_targets() {
         postgres)
             # Focused major-version compatibility coverage, additional to the
             # exhaustive shards above. Whole binaries retain their DB isolation.
-            test_args=(-p skilj
+            # One invocation: cargo builds each --test in the package that has it.
+            test_args=(-p skilj -p skilj-core
                 --test startup_bounded_contexts
                 --test conformance
                 --test sync_projections
                 --test async_projections
                 --test decrypt_on_read
-                --test blind_tags)
+                --test blind_tags
+                --test tag_indexed_events)
             ;;
         app)
             # The full workspace enables skilj/local and skilj/mcp through
