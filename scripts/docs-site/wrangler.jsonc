@@ -1,0 +1,17 @@
+// docs.skilj.dev: the Worker skilj-docs, static assets only (docs/architecture.md §267).
+// .github/workflows/docs.yml deploys target/docs-site/site with it after
+// `node scripts/docs-site/site.mjs`. The custom domain is attached to the
+// Worker in the Cloudflare dashboard, so a deploy leaves it alone.
+{
+  "name": "skilj-docs",
+  "compatibility_date": "2026-12-11",
+  "assets": {
+    // Relative to this file.
+    "directory": "../../target/docs-site/site",
+    // Serves the root's 404.html, with status 404, for a path that isn't there.
+    "not_found_handling": "404-page"
+  },
+  // As set in the dashboard: the workers.dev address on, preview URLs off.
+  "workers_dev": true,
+  "preview_urls": false
+}

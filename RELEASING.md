@@ -214,7 +214,7 @@ root available; wherever the publish actually runs needs this too,
   docs.skilj.dev with this release under `/X.Y/` and points `/latest/` at
   it; a patch release replaces its minor's docs. Check that the run is
   green and that `https://docs.skilj.dev/latest/` shows the version picker
-  on X.Y.Z. A failed run (a missing Cloudflare secret, a Pages outage) can
+  on X.Y.Z. A failed run (a missing Cloudflare secret, a Cloudflare outage) can
   be re-run from the Actions tab or with `workflow_dispatch`; the release
   itself is unaffected. To see the site before tagging,
   `node scripts/docs-site/site.mjs --main worktree` builds it into
