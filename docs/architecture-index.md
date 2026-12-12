@@ -279,3 +279,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§265](architecture.md#root-field-tiers) Each caller is served only the root fields it can use (issue #249)
 - [§266](architecture.md#postgres-19) PostgreSQL 19 (issue #207)
 - [§267](architecture.md#docs-site) The documentation site, built from the repository's markdown
+- [§268](architecture.md#tag-ids-in-the-insert) PostgreSQL 19 resolves tag ids in the insert (issue #209)

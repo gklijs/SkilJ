@@ -1,6 +1,7 @@
 # A bounded context's schema as provisioned today, as
 # db::bounded_context_shape describes it (docs/architecture.md §249).
-# Re-record: SKILJ_RECORD_SHAPE=1 cargo test -p skilj --test startup_bounded_contexts
+# A trailing ' N:<hash>' on a function line is its hash from PostgreSQL N on (§268).
+# Re-record on PostgreSQL 15-18, then on 19: SKILJ_RECORD_SHAPE=1 cargo test -p skilj --test startup_bounded_contexts
 column access_tokens.command_type_name text null
 column access_tokens.created_at timestamp with time zone not null
 column access_tokens.event_type_name text null
@@ -389,7 +390,7 @@ constraint snapshots_pkey on snapshots (p)
 function bump_registrations_generation() ea6d2d056472
 function change_event_tag() 9dc62e79b110
 function event_tag_id(text, text) ff4e4c37cf5e
-function index_event_tags() aceb6839ec2c
+function index_event_tags() aceb6839ec2c 19:5c06ac16e1e5
 function protect_existing_external_sources() e26a9d0f32e1
 function protect_external_source() e5ecc370b4a8
 index access_tokens_pkey on access_tokens

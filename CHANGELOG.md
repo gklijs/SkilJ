@@ -180,6 +180,18 @@ README.md, "Status and stability").
 
 ### Changed
 
+- On PostgreSQL 19 a bounded context's tag-index trigger resolves every
+  tag id in one `INSERT ... ON CONFLICT DO SELECT` instead of two
+  statements; 15 to 18 keep the function they had. Provisioning installs
+  the variant for the server's major, and startup swaps in the right one
+  either way (after a `pg_upgrade` to 19, say) without locking `events`.
+  Released versions leave the 19 variant alone. A database restored from
+  19 into an older major needs this release started first: its appends
+  fail until the function is swapped back. `db::server_major` and
+  `db::DO_SELECT_MAJOR` say which major a server is and where `DO SELECT`
+  starts; the recorded bounded context shape has a hash per major for that
+  function (`db::expected_bounded_context_shape`). (#209,
+  docs/architecture.md §268)
 - Introspection, GraphiQL's docs and an agent reading the schema no
   longer offer a GraphQL root field that always fails for the caller's
   credential: each root field has a tier (superadmin, admin, read or

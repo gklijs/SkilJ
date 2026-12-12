@@ -23,7 +23,7 @@ CONTRIBUTING.md's "What the tests do and don't verify" lists which guarantees ho
 
 `skilj-demo/tests/generated_code.rs` compares what `skilj-codegen` generates for `skilj-demo/src/banking.skilj.toml` against the checked-in `skilj-demo/tests/fixtures/banking_generated.rs` (docs/architecture.md §191). After an intended change to either, re-record it with `SKILJ_RECORD_GENERATED=1 cargo test -p skilj-demo --test generated_code` and review the diff.
 
-`skilj-core/src/db/sql/bounded_context_shape.txt` is the schema a bounded context has once startup patched it, which `skilj::preflight::inspect` compares against (docs/architecture.md §249). After a change to provisioning or a startup patch, re-record it with `SKILJ_RECORD_SHAPE=1 cargo test -p skilj --test startup_bounded_contexts`, review the diff, and raise `skilj_core::preflight::SCHEMA_LEVEL` if the change will be released (RELEASING.md).
+`skilj-core/src/db/sql/bounded_context_shape.txt` is the schema a bounded context has once startup patched it, which `skilj::preflight::inspect` compares against (docs/architecture.md §249). After a change to provisioning or a startup patch, re-record it with `SKILJ_RECORD_SHAPE=1 cargo test -p skilj --test startup_bounded_contexts` on PostgreSQL 15-18, and then on 19 as well when what runs differently there changed (a function line's trailing ` 19:<hash>` is its hash on 19, docs/architecture.md §268), review the diff, and raise `skilj_core::preflight::SCHEMA_LEVEL` if the change will be released (RELEASING.md).
 
 `skilj/tests/graphql_federation.rs` compares the federation description skilj publishes, under two prefixes, against the checked-in `skilj/tests/fixtures/federation/` (docs/architecture.md §194). After an intended change, re-record it with `SKILJ_RECORD_FEDERATION=1 cargo test -p skilj --test graphql_federation` and review the diff; `scripts/check-federation-composition.sh` (Node.js) then composes the fixtures with Apollo's and Hive's composition, as CI does. `scripts/federation-smoke.sh` runs skilj-demo behind real Apollo and Hive routers; it downloads them, so it is local only.
 
@@ -134,7 +134,7 @@ Run `node --test scripts/ci.test.mjs scripts/cga/check.test.mjs scripts/agent-gu
 The CI regression suite checks that sharding covers every integration target exactly once,
 preserves doctests and `skilj/local`, and still fails when a service-dependent test skips.
 The required `test` check also includes focused PostgreSQL 15/18/19 compatibility jobs;
-the full suite stays on 17. `CI_TEST_GROUP=postgres` selects their six integration
+the full suite stays on 17. `CI_TEST_GROUP=postgres` selects their seven integration
 binaries and requires `CI_POSTGRES_MAJOR`. These runs verify the server major and
 refuse fallback servers; see docs/postgres-compatibility.md for local reproduction.
 `CI_TEST_GROUP` defaults to `all` locally. `--build-only` needs no database and records timings.

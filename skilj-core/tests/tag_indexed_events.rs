@@ -18,6 +18,9 @@ use skilj_core::shared::{generate_token_id, Metadata, Tag, TagMapping};
 
 struct TestDb {
     pool: Pool,
+    /// Where `pool` connects, for the tests that hold connections of their
+    /// own across a wait.
+    url: String,
 }
 
 static TEST_DB: tokio::sync::OnceCell<Option<TestDb>> = tokio::sync::OnceCell::const_new();
@@ -31,11 +34,15 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 async fn test_pool() -> Option<Pool> {
+    test_db().await.map(|(pool, _)| pool)
+}
+
+async fn test_db() -> Option<(Pool, String)> {
     TEST_DB
         .get_or_init(provision)
         .await
         .as_ref()
-        .map(|db| db.pool.clone())
+        .map(|db| (db.pool.clone(), db.url.clone()))
 }
 
 async fn provision() -> Option<TestDb> {
@@ -51,7 +58,7 @@ async fn provision() -> Option<TestDb> {
         eprintln!("skipping: migrating the test database failed: {e}");
         return None;
     }
-    Some(TestDb { pool })
+    Some(TestDb { pool, url })
 }
 
 fn unique_name(prefix: &str) -> String {
@@ -612,6 +619,7 @@ fn a_bounded_context_with_the_scanning_tag_trigger_gets_the_probing_one() {
             !source.contains("NOT EXISTS"),
             "still the scanning function"
         );
+        assert_this_servers_variant(&pool, &source).await;
 
         // Nothing is rewritten for a bounded context that is up to date.
         db::ensure_event_tags_index(&pool, &bc.name).await.unwrap();
@@ -725,5 +733,353 @@ fn recent_events_are_narrowed_by_type_and_every_tag_newest_first() {
             .await
             .unwrap();
         assert!(unknown.is_empty());
+    });
+}
+
+// --- docs/architecture.md §268: the tag trigger per PostgreSQL major ---
+
+/// The tag trigger function from PostgreSQL 19 on (`db::DO_SELECT_MAJOR`):
+/// one `INSERT ... ON CONFLICT DO SELECT` resolves every tag id.
+const DO_SELECT_TRIGGER: &str = include_str!("../src/db/sql/index_event_tags_pg19.sql");
+/// The tag trigger function on PostgreSQL 15-18 (docs/architecture.md §245).
+const PROBING_TRIGGER: &str = include_str!("../src/db/sql/index_event_tags.sql");
+/// The patch that installs and reconciles either.
+const TAG_INDEX_PATCH: &str = include_str!("../src/db/sql/event_tag_dictionary.sql");
+
+/// The server's major, read here rather than through `db::server_major`.
+async fn server_major(pool: &Pool) -> u32 {
+    let num: String = sqlx::query_scalar("SHOW server_version_num")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    num.parse::<u32>().unwrap() / 10_000
+}
+
+/// The trigger function's source and the transaction that last wrote it.
+async fn tag_trigger(pool: &Pool, schema: &str) -> (String, String) {
+    sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
+        "SELECT prosrc, xmin::text FROM pg_proc \
+         WHERE oid = to_regprocedure('{schema}.index_event_tags()')"
+    )))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// `source` is the variant this server's major gets.
+async fn assert_this_servers_variant(pool: &Pool, source: &str) {
+    let major = server_major(pool).await;
+    assert!(!source.contains("NOT EXISTS"), "the scanning function");
+    if major >= db::DO_SELECT_MAJOR {
+        assert!(
+            source.contains("DO SELECT"),
+            "not the DO SELECT variant on {major}"
+        );
+    } else {
+        assert!(
+            !source.contains("DO SELECT"),
+            "the DO SELECT variant on {major}"
+        );
+    }
+}
+
+/// Installs the variant this server's major does not get, on a connection
+/// and in a transaction of its own; below 19 with `check_function_bodies`
+/// off, as a dump restored from 19 would (PostgreSQL can't parse `DO
+/// SELECT` there).
+async fn install_the_other_variant(pool: &Pool, url: &str, schema: &str) {
+    let other = if server_major(pool).await >= db::DO_SELECT_MAJOR {
+        PROBING_TRIGGER
+    } else {
+        DO_SELECT_TRIGGER
+    };
+    let mut conn = <sqlx::PgConnection as sqlx::Connection>::connect(url)
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN; SET LOCAL check_function_bodies = off;\n{}\nCOMMIT;",
+        other.replace("@SCHEMA@", schema)
+    )))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let (source, _) = tag_trigger(pool, schema).await;
+    assert_eq!(source.contains("DO SELECT"), other == DO_SELECT_TRIGGER);
+}
+
+/// The variants are told apart by markers - `DO SELECT` in the one from
+/// PostgreSQL 19 on, neither that nor `NOT EXISTS` (what released binaries
+/// look for) in the one below - and the patch picks between them by
+/// `@DO_SELECT_MAJOR@`, not a number of its own.
+#[test]
+fn the_tag_trigger_sources_carry_their_markers() {
+    assert!(DO_SELECT_TRIGGER.contains("DO SELECT"));
+    assert!(!DO_SELECT_TRIGGER.contains("NOT EXISTS"));
+    assert!(!PROBING_TRIGGER.contains("DO SELECT"));
+    assert!(!PROBING_TRIGGER.contains("NOT EXISTS"));
+    for source in [DO_SELECT_TRIGGER, PROBING_TRIGGER] {
+        assert_eq!(
+            source
+                .matches("CREATE OR REPLACE FUNCTION @SCHEMA@.index_event_tags()")
+                .count(),
+            1,
+            "{source}"
+        );
+        assert_eq!(source.matches("$index$").count(), 2, "{source}");
+        let body = &source[source.find("$index$").unwrap()..];
+        assert!(body.trim_end().ends_with("END $index$;"), "{source}");
+    }
+    let code: String = TAG_INDEX_PATCH
+        .replace("@INDEX_EVENT_TAGS_PG19@", "@INDEX_EVENT_TAGS@")
+        .lines()
+        .map(|l| l.split("--").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        code.matches("@SERVER_MAJOR@ >= @DO_SELECT_MAJOR@").count(),
+        2,
+        "the check and the choice"
+    );
+    assert!(!code.contains("19"), "a literal major in the patch");
+    assert!(
+        !code.contains("server_version"),
+        "a version read of its own"
+    );
+}
+
+/// A bounded context with the other major's variant - provisioned on 18
+/// and `pg_upgrade`d to 19, or the reverse - gets this server's variant,
+/// and swapping it takes no lock on `events` or the tag tables and waits
+/// for none, while a writer holds `events` (docs/architecture.md §158,
+/// §268). A bounded context that has its variant is left as it is.
+#[test]
+fn the_tag_trigger_swap_neither_takes_nor_waits_for_a_lock_on_events() {
+    runtime().block_on(async {
+        let Some((pool, url)) = test_db().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        insert_tagged_event(&pool, &bc, &et, vec![tag("order", "o1")]).await;
+
+        // A writer in the middle of an append, holding `events` and the
+        // tag tables in ROW EXCLUSIVE mode.
+        let mut writer = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+            .await
+            .unwrap();
+        let mut writing = sqlx::Connection::begin(&mut writer).await.unwrap();
+        let sequence = db::next_sequence(&pool, &bc.name).await.unwrap();
+        db::insert_event(
+            &mut *writing,
+            &event(&bc, &et, sequence, vec![tag("order", "held")]),
+            None,
+        )
+        .await
+        .unwrap();
+
+        install_the_other_variant(&pool, &url, &schema).await;
+
+        let mut ensurer = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+            .await
+            .unwrap();
+        sqlx::query("SET lock_timeout = '5s'")
+            .execute(&mut ensurer)
+            .await
+            .unwrap();
+        let checked: String = sqlx::query_scalar("SHOW check_function_bodies")
+            .fetch_one(&mut ensurer)
+            .await
+            .unwrap();
+        assert_eq!(checked, "on");
+        let mut ensuring = sqlx::Connection::begin(&mut ensurer).await.unwrap();
+        db::ensure_event_tags_index(&mut *ensuring, &bc.name)
+            .await
+            .unwrap();
+        let held: Vec<String> = sqlx::query_scalar(
+            "SELECT relation::regclass::text || ' ' || mode FROM pg_locks \
+             WHERE pid = pg_backend_pid() AND relation = ANY(ARRAY[\
+                 to_regclass($1), to_regclass($2), to_regclass($3)]::oid[])",
+        )
+        .bind(format!("{schema}.events"))
+        .bind(format!("{schema}.event_tag_refs"))
+        .bind(format!("{schema}.event_tag_values"))
+        .fetch_all(&mut *ensuring)
+        .await
+        .unwrap();
+        assert!(held.is_empty(), "the swap holds {held:?}");
+        ensuring.commit().await.unwrap();
+
+        let (source, written_by) = tag_trigger(&pool, &schema).await;
+        assert_this_servers_variant(&pool, &source).await;
+        writing.rollback().await.unwrap();
+
+        db::ensure_event_tags_index(&pool, &bc.name).await.unwrap();
+        assert_eq!(
+            tag_trigger(&pool, &schema).await.1,
+            written_by,
+            "an up-to-date function was rewritten"
+        );
+    });
+}
+
+/// What startup runs on every bounded context swaps the other major's
+/// variant for this server's before the next append, which then indexes an
+/// existing, a null-valued and a new tag (docs/architecture.md §268).
+#[test]
+fn startup_swaps_the_other_majors_tag_trigger() {
+    runtime().block_on(async {
+        let Some((pool, url)) = test_db().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        let first = insert_tagged_event(&pool, &bc, &et, vec![tag("order", "o1")]).await;
+
+        install_the_other_variant(&pool, &url, &schema).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            db::make_bounded_context_current(&pool, &bc),
+        )
+        .await
+        .expect("bringing the bounded context up to date hung")
+        .unwrap();
+        assert_this_servers_variant(&pool, &tag_trigger(&pool, &schema).await.0).await;
+
+        let second = insert_tagged_event(
+            &pool,
+            &bc,
+            &et,
+            vec![
+                tag("order", "o1"),
+                Tag {
+                    key: "region".to_string(),
+                    value: None,
+                },
+                tag("customer", "c-new"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            indexed_tags(&pool, &schema, &[first, second]).await,
+            vec![
+                ("order".to_string(), Some("o1".to_string()), first),
+                ("customer".to_string(), Some("c-new".to_string()), second),
+                ("order".to_string(), Some("o1".to_string()), second),
+                ("region".to_string(), None, second),
+            ]
+        );
+    });
+}
+
+/// Two transactions appending events with the same new tags, one waiting
+/// for the other's dictionary rows, end with one dictionary row per tag
+/// that both events' references point at - a null tag value included
+/// (docs/architecture.md §245, §268). The sequence numbers are taken up
+/// front, so the dictionary is all the second can wait on, and the wait is
+/// observed before the first commits.
+#[test]
+fn concurrent_inserts_of_one_new_tag_share_one_dictionary_id() {
+    runtime().block_on(async {
+        let Some((pool, url)) = test_db().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        let tags = vec![
+            tag("race", "x"),
+            Tag {
+                key: "racenull".to_string(),
+                value: None,
+            },
+        ];
+        let first = db::next_sequence(&pool, &bc.name).await.unwrap();
+        let second = db::next_sequence(&pool, &bc.name).await.unwrap();
+
+        let mut a = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+            .await
+            .unwrap();
+        let mut a_tx = sqlx::Connection::begin(&mut a).await.unwrap();
+        let a_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *a_tx)
+            .await
+            .unwrap();
+        db::insert_event(&mut *a_tx, &event(&bc, &et, first, tags.clone()), None)
+            .await
+            .unwrap();
+
+        let b_name = unique_name("tag_race_b");
+        let b_options: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+        let b_options = b_options.application_name(&b_name);
+        let b_event = event(&bc, &et, second, tags.clone());
+        let b = tokio::spawn(async move {
+            let mut b = sqlx::ConnectOptions::connect(&b_options).await.unwrap();
+            db::insert_event(&mut b, &b_event, None).await
+        });
+
+        let mut poller = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE application_name = $1 AND wait_event_type = 'Lock' \
+                 AND $2 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(&b_name)
+            .bind(a_pid)
+            .fetch_one(&mut poller)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the second append never waited for the first one's dictionary rows"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        a_tx.commit().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), b)
+            .await
+            .expect("the second append didn't finish after the first committed")
+            .unwrap()
+            .unwrap();
+
+        let rows: Vec<(String, Option<String>, i64)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT tag_key, tag_value, count(*) FROM {schema}.event_tag_values \
+             WHERE tag_key IN ('race', 'racenull') GROUP BY 1, 2 ORDER BY 1"
+            )))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("race".to_string(), Some("x".to_string()), 1),
+                ("racenull".to_string(), None, 1),
+            ]
+        );
+        let refs: Vec<(String, Vec<i64>, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT tag_key, array_agg(sequence ORDER BY sequence), count(DISTINCT tag_id) \
+             FROM {schema}.event_tags WHERE sequence = ANY($1) GROUP BY 1 ORDER BY 1"
+        )))
+        .bind([first, second])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            refs,
+            vec![
+                ("race".to_string(), vec![first, second], 1),
+                ("racenull".to_string(), vec![first, second], 1),
+            ]
+        );
     });
 }

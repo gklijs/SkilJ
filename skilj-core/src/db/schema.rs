@@ -2298,6 +2298,17 @@ pub async fn ensure_registrations_generation<'e>(
 /// throughout: reads go on, but no event commits between the backfill and
 /// the trigger, where it would be indexed by neither. Every later call
 /// finds it there and locks nothing (docs/architecture.md §158).
+///
+/// The trigger function depends on the server's major. From
+/// [`DO_SELECT_MAJOR`](super::DO_SELECT_MAJOR) (PostgreSQL 19) on, it
+/// resolves every tag id in one `INSERT ... ON CONFLICT DO SELECT`; on 15
+/// to 18 it adds the missing tags and resolves the ids in a second
+/// statement (docs/architecture.md §245, §268). The patch asks the server
+/// its major in SQL, with the same expression as
+/// [`server_major`](super::server_major), and replaces a function of the
+/// other variant - a bounded context `pg_upgrade`d from 18, say - with
+/// `CREATE OR REPLACE FUNCTION` alone, which locks no table. Later
+/// version-specific SQL asks the same way.
 #[tracing::instrument(skip_all)]
 pub async fn ensure_event_tags_index<'e>(
     executor: impl sqlx::PgExecutor<'e>,
@@ -2305,6 +2316,19 @@ pub async fn ensure_event_tags_index<'e>(
 ) -> crate::error::Result<()> {
     let schema = schema_ident(bounded_context);
     let sql = include_str!("sql/event_tag_dictionary.sql")
+        .replace(
+            "@INDEX_EVENT_TAGS_PG19@",
+            include_str!("sql/index_event_tags_pg19.sql").trim_end(),
+        )
+        .replace(
+            "@INDEX_EVENT_TAGS@",
+            include_str!("sql/index_event_tags.sql").trim_end(),
+        )
+        .replace("@SERVER_MAJOR@", super::server::SERVER_MAJOR_SQL)
+        .replace(
+            "@DO_SELECT_MAJOR@",
+            &super::server::DO_SELECT_MAJOR.to_string(),
+        )
         .replace("@SCHEMA@", &schema)
         .replace(
             "@LOCK_KEY@",
