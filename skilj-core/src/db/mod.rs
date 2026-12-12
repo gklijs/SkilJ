@@ -400,12 +400,16 @@ pub async fn migrate(pool: &Pool) -> crate::error::Result<()> {
 
 mod preflight;
 pub use preflight::{
-    bounded_context_shape, ensure_admin_bounded_context, record_schema_level,
-    upgrade_bounded_context, EXPECTED_BOUNDED_CONTEXT_SHAPE,
+    bounded_context_shape, ensure_admin_bounded_context, expected_bounded_context_shape,
+    record_bounded_context_shape, record_schema_level, upgrade_bounded_context,
+    EXPECTED_BOUNDED_CONTEXT_SHAPE,
 };
+
+mod server;
 pub(crate) use preflight::{
     check_schema_compatibility, concurrent_index_work, inspect as inspect_for_preflight,
 };
+pub use server::{server_major, DO_SELECT_MAJOR};
 
 mod schema;
 pub use schema::*;

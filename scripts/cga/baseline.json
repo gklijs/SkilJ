@@ -556,6 +556,12 @@
       "count": 1
     },
     {
+      "file": "<rust>/library/core/src/iter/adapters/map.rs",
+      "message": "call to method `std::iter::Iterator::try_fold` which can panic",
+      "source": "self.iter.try_fold(init, map_try_fold(&mut self.f, g))",
+      "count": 1
+    },
+    {
       "file": "<rust>/library/core/src/iter/adapters/peekable.rs",
       "message": "call to method `<std::iter::Filter<I, P> as std::iter::Iterator>::next` which can panic",
       "source": "None => self.iter.next(),",
@@ -610,6 +616,12 @@
       "count": 1
     },
     {
+      "file": "<rust>/library/core/src/num/mod.rs",
+      "message": "call to associated function `core::num::<impl u32>::from_ascii_bytes_radix_impl` which can panic",
+      "source": "<$int_ty>::from_ascii_bytes_radix_impl(src.as_bytes(), radix)",
+      "count": 1
+    },
+    {
       "file": "<rust>/library/core/src/option.rs",
       "message": "call to closure `blind::Inner::key::{closure#0}` which can panic",
       "source": "None => Err(err()),",
@@ -643,7 +655,7 @@
       "file": "<rust>/library/core/src/panic.rs",
       "message": "call to function `core::panicking::panic_fmt` which is a panic",
       "source": "$crate::panicking::panic_fmt($crate::const_format_args!($($t)+));",
-      "count": 6
+      "count": 7
     },
     {
       "file": "<rust>/library/core/src/result.rs",
@@ -710,6 +722,12 @@
       "message": "call to method `<char as std::str::pattern::Pattern>::into_searcher` which can panic",
       "source": "matcher: pat.into_searcher(self),",
       "count": 2
+    },
+    {
+      "file": "<rust>/library/core/src/str/mod.rs",
+      "message": "call to method `core::str::<impl str>::trim_end_matches` which can panic",
+      "source": "self.trim_end_matches(char::is_whitespace)",
+      "count": 1
     },
     {
       "file": "<rust>/library/core/src/str/mod.rs",
@@ -17478,6 +17496,12 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to drop of `std::string::String` which can panic",
+      "source": "Err(err) => panic!(\"sql/bounded_context_shape.txt: {err}\"),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to drop of `std::string::String` which can panic",
       "source": "changed: stored.is_some_and(|s| s != current.as_str()),",
       "count": 1
     },
@@ -17525,6 +17549,12 @@
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to drop of `std::vec::Vec<(u32, &str)>` which can panic",
+      "source": "}",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
       "message": "call to drop of `std::vec::Vec<access_trail::AccessEventRecord>` which can panic",
       "source": "}",
       "count": 1
@@ -17563,7 +17593,7 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
       "source": "}",
-      "count": 3
+      "count": 4
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
@@ -17657,12 +17687,6 @@
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/preflight.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 3
@@ -17719,6 +17743,18 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to function `db::preflight::lost_a_concurrent_creation` which can panic",
       "source": "Err(err) if lost_a_concurrent_creation(&err) => {}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to function `db::preflight::shape_for_major` which can panic",
+      "source": "match shape_for_major(EXPECTED_BOUNDED_CONTEXT_SHAPE, major) {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to function `db::preflight::split_major_tokens` which can panic",
+      "source": "let (base, tokens) = split_major_tokens(line)?;",
       "count": 1
     },
     {
@@ -17791,12 +17827,6 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to function `sqlx::query_scalar` which can panic",
       "source": "let scoped: bool = sqlx::query_scalar( \"SELECT EXISTS (SELECT 1 FROM information_schema.key_column_usage \\ WHERE table_schema = $1 AND table_name = 'idempotency_keys' \\ AND constraint_name = 'idempotency_keys_pkey' AND column_name = 'client_id')\", )",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/preflight.rs",
-      "message": "call to function `sqlx::query_scalar` which can panic",
-      "source": "let server_version_num: String = sqlx::query_scalar(\"SHOW server_version_num\")",
       "count": 1
     },
     {
@@ -18060,6 +18090,12 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
+      "source": "if tokens.iter().any(|(n, _)| *n == major) {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
       "source": "let origin_kind_widened = checks .iter() .any(|(def,)| def.contains(\"origin_kind\") && def.contains(\"skilj_recorded\"));",
       "count": 1
     },
@@ -18173,14 +18209,32 @@
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
-      "message": "call to method `core::str::<impl str>::parse` which can panic",
-      "source": "let server_major = server_version_num.parse::<u32>().unwrap_or(0) / 10_000;",
+      "message": "call to method `core::str::<impl str>::rsplit_once` which can panic",
+      "source": "base.rsplit_once(' ').unwrap_or((base, \"\"))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `core::str::<impl str>::rsplit_once` which can panic",
+      "source": "if !tokens.is_empty() && !base.rsplit_once(' ').is_some_and(|(_, h)| is_hash(h)) {",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `core::str::<impl str>::rsplit_once` which can panic",
       "source": "line.rsplit_once(' ').map_or(line, |(key, _)| key)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `core::str::<impl str>::rsplit_once` which can panic",
+      "source": "while let Some((rest, word)) = base.rsplit_once(' ') {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `core::str::<impl str>::split_once` which can panic",
+      "source": "let Some((major, hash)) = word.split_once(':') else {",
       "count": 1
     },
     {
@@ -18426,6 +18480,12 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "let expected: Vec<&str> = expected_lines.iter().map(String::as_str).collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "let known: BTreeSet<i64> = migrator().iter().map(|m| m.version).collect();",
       "count": 1
     },
@@ -18433,6 +18493,12 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "let tables: BTreeSet<String> = actual .iter() .filter_map(|l| l.strip_prefix(\"table \")) .map(str::to_string) .collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `std::iter::Iterator::max_by_key` which can panic",
+      "source": "let resolved = tokens .iter() .filter(|(n, _)| *n <= major) .max_by_key(|(n, _)| *n);",
       "count": 1
     },
     {
@@ -26418,13 +26484,13 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `std::str::<impl str>::replace` which can panic",
-      "source": "let sql = include_str!(\"sql/event_tag_dictionary.sql\") .replace(\"@SCHEMA@\", &schema)",
+      "source": "let sql = super::server::event_tag_dictionary_sql() .replace(\"@SCHEMA@\", &schema)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `std::str::<impl str>::replace` which can panic",
-      "source": "let sql = include_str!(\"sql/event_tag_dictionary.sql\") .replace(\"@SCHEMA@\", &schema) .replace( \"@LOCK_KEY@\", &sql_literal(&format!(\"skilj_event_tags:{schema}\")), );",
+      "source": "let sql = super::server::event_tag_dictionary_sql() .replace(\"@SCHEMA@\", &schema) .replace( \"@LOCK_KEY@\", &sql_literal(&format!(\"skilj_event_tags:{schema}\")), );",
       "count": 1
     },
     {
@@ -27337,6 +27403,54 @@
       "file": "skilj-core/src/db/secret_records.rs",
       "message": "call to method `std::vec::Vec::<T, A>::dedup` which can panic",
       "source": "sequences.dedup();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/server.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "let major: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(\"SELECT {SERVER_MAJOR_SQL}\")))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/server.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/server.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, i32, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/server.rs",
+      "message": "call to function `sqlx::query_scalar` which can panic",
+      "source": "let major: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(\"SELECT {SERVER_MAJOR_SQL}\")))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/server.rs",
+      "message": "call to method `std::str::<impl str>::replace` which can panic",
+      "source": "include_str!(\"sql/event_tag_dictionary.sql\") .replace( \"@INDEX_EVENT_TAGS_PG19@\", include_str!(\"sql/index_event_tags_pg19.sql\").trim_end(), )",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/server.rs",
+      "message": "call to method `std::str::<impl str>::replace` which can panic",
+      "source": "include_str!(\"sql/event_tag_dictionary.sql\") .replace( \"@INDEX_EVENT_TAGS_PG19@\", include_str!(\"sql/index_event_tags_pg19.sql\").trim_end(), ) .replace( \"@INDEX_EVENT_TAGS@\", include_str!(\"sql/index_event_tags.sql\").trim_end(), )",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/server.rs",
+      "message": "call to method `std::str::<impl str>::replace` which can panic",
+      "source": "include_str!(\"sql/event_tag_dictionary.sql\") .replace( \"@INDEX_EVENT_TAGS_PG19@\", include_str!(\"sql/index_event_tags_pg19.sql\").trim_end(), ) .replace( \"@INDEX_EVENT_TAGS@\", include_str!(\"sql/index_event_tags.sql\").trim_end(), ) .replace(\"@SERVER_MAJOR@\", SERVER_MAJOR_SQL)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/server.rs",
+      "message": "call to method `std::str::<impl str>::replace` which can panic",
+      "source": "include_str!(\"sql/event_tag_dictionary.sql\") .replace( \"@INDEX_EVENT_TAGS_PG19@\", include_str!(\"sql/index_event_tags_pg19.sql\").trim_end(), ) .replace( \"@INDEX_EVENT_TAGS@\", include_str!(\"sql/index_event_tags.sql\").trim_end(), ) .replace(\"@SERVER_MAJOR@\", SERVER_MAJOR_SQL) .replace(\"@DO_SELECT_MAJOR@\", &DO_SELECT_MAJOR.to_string())",
       "count": 1
     },
     {

@@ -570,6 +570,41 @@ plans are the same index-only scans on both majors, which gives
 `pg_plan_advice` nothing to fix; and no benchmark here exercises NOTIFY, so
 per-context NOTIFY channels are neither supported nor ruled out.
 
+### PostgreSQL 19's tag trigger
+
+On PostgreSQL 19 the tag-index trigger resolves every tag id in one
+`INSERT ... ON CONFLICT DO SELECT` instead of two statements
+(docs/architecture.md §268). It is kept for that, not for being faster
+(owner's decision), and this measures its effect, no more. On 19.0
+(`postgres:19-alpine`, the WSL2 laptop above, 2026-12-12), with the tables
+and the two shipped function bodies set up by hand in one schema: one `DO`
+block of 2,000 single-event inserts in one transaction, two tags each (one
+the dictionary has, and a new one every fourth event), against a dictionary
+of 1,000 or 50,000 tags with fresh statistics. One warm-up, then three
+timed rounds; the 15-18 function and the 19 one alternated, in two passes.
+Milliseconds per 2,000 appends:
+
+| tags in the dictionary | function | pass 1 | pass 2 | median |
+|---:|---|---|---|---:|
+| 1,000 | 15-18 | 391, 350, 346 | 379, 400, 359 | 369 |
+| 1,000 | 19 | 242, 262, 251 | 474, 266, 243 | 257 |
+| 50,000 | 15-18 | 365, 337, 324 | 331, 404, 357 | 347 |
+| 50,000 | 19 | 270, 258, 269 | 262, 356, 243 | 265 |
+
+The 19 function's median is 31% and 24% lower: about 128 µs per append
+against 185 µs, and 133 µs against 174 µs. But rounds of one function vary
+by up to 25% within this run, the 19 function had rounds of 474 and 356 ms,
+and this machine drifts by about 25% between runs (above), so the size of
+the difference is not a result. What the run shows is the order: every
+15-18 round was slower than every 19 round but those two. The planning experiment for
+the issue, on the same machine and server, gave 25% to 35%. WAL per append,
+three rounds each after a checkpoint: 842, 871 and 869 bytes with the 15-18
+function and 843, 873 and 875 with the 19 one at 1,000 tags; 848, 869, 871
+and 849, 871, 877 at 50,000. The 19 function writes a few bytes more (the
+sequence's record every 32 identity values, since every tag calls `nextval`),
+under 1%. After the runs every event had both its references, and each
+reference the dictionary row of one of its event's tags.
+
 ## Knobs
 
 All on `SkiljBuilder`:
