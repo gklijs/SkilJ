@@ -984,12 +984,105 @@ async fn inspect_admin(
     })
 }
 
-/// [`crate::preflight::inspect`]: every read in one read-only,
-/// repeatable-read transaction.
+/// How many times [`inspect`] runs the inspection before it gives up on a
+/// database where bounded contexts keep being deleted under it.
+const INSPECT_ATTEMPTS: usize = 5;
+
+/// [`crate::preflight::inspect`]: every read of one attempt in one
+/// read-only, repeatable-read transaction, so in one snapshot.
+///
+/// A bounded context another instance hard-deletes after an attempt's
+/// snapshot is still listed in it, with its catalog rows, but the reads
+/// that resolve against the current catalog fail on it: `pg_get_expr` and
+/// `pg_get_function_identity_arguments` answer NULL, and a read of one of
+/// its tables finds no relation. Such an attempt is redone on a fresh
+/// snapshot, as the walks over every bounded context skip one deleted
+/// since their listing (docs/architecture.md §157, §249, §256).
+///
+/// The registry row's `xmin` tells a deleted or replaced bounded context
+/// from the one the attempt listed: both hard deletes remove the row in
+/// the transaction that drops the schema, and one created again under the
+/// same name is a new row. Any UPDATE of the row gives it a new `xmin`
+/// too, which costs one more attempt and hides no error: that attempt
+/// succeeds, or fails on the row as it then is. A context whose row is
+/// unchanged - one whose schema went while it stays registered - returns
+/// the error, as does a failure outside the per-context reads.
+///
+/// At most [`INSPECT_ATTEMPTS`] (5) attempts: each retry needs another
+/// hard delete during the attempt before it, and a database where contexts
+/// are deleted that often gets the error a single attempt gave, not a loop.
 pub(crate) async fn inspect(
     pool: &Pool,
     options: &InspectOptions,
 ) -> crate::error::Result<PreflightReport> {
+    let mut attempt = 1;
+    loop {
+        let failure = match inspect_once(pool, options).await {
+            Ok(report) => return Ok(report),
+            Err(failure) => failure,
+        };
+        // The failed attempt's transaction was dropped, so rolled back:
+        // this reads the current row, outside its snapshot.
+        let Some((name, snapshot_xmin)) = &failure.context else {
+            return Err(failure.error);
+        };
+        if attempt >= INSPECT_ATTEMPTS {
+            return Err(failure.error);
+        }
+        let current_xmin: Option<String> =
+            sqlx::query_scalar("SELECT xmin::text FROM bounded_contexts WHERE name = $1")
+                .bind(name)
+                .fetch_optional(pool)
+                .await?;
+        if !replaced_since(snapshot_xmin, current_xmin.as_deref()) {
+            return Err(failure.error);
+        }
+        tracing::debug!(
+            bounded_context = %name,
+            attempt,
+            error = %failure.error,
+            "a bounded context was deleted or replaced during the inspection; \
+             inspecting again on a fresh snapshot"
+        );
+        attempt += 1;
+    }
+}
+
+/// Whether the registry row of a bounded context an inspection's snapshot
+/// listed with `snapshot_xmin` is gone or replaced in the current state,
+/// where `current_xmin` is the row's `xmin` now (`None`: no row).
+fn replaced_since(snapshot_xmin: &str, current_xmin: Option<&str>) -> bool {
+    current_xmin != Some(snapshot_xmin)
+}
+
+/// Why one attempt of [`inspect`] failed: the error, and when one bounded
+/// context's reads failed, its name and its registry row's `xmin` as the
+/// attempt's snapshot listed it.
+struct InspectFailure {
+    error: crate::error::Error,
+    context: Option<(String, String)>,
+}
+
+impl From<crate::error::Error> for InspectFailure {
+    fn from(error: crate::error::Error) -> Self {
+        Self {
+            error,
+            context: None,
+        }
+    }
+}
+
+impl From<sqlx::Error> for InspectFailure {
+    fn from(error: sqlx::Error) -> Self {
+        crate::error::Error::from(error).into()
+    }
+}
+
+/// One attempt of [`inspect`], in one snapshot.
+async fn inspect_once(
+    pool: &Pool,
+    options: &InspectOptions,
+) -> Result<PreflightReport, InspectFailure> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
@@ -1075,8 +1168,10 @@ pub(crate) async fn inspect(
     };
 
     // Bounded contexts.
-    let names: Vec<String> = if relation_exists(conn, "bounded_contexts").await? {
-        sqlx::query_scalar("SELECT name FROM bounded_contexts ORDER BY name")
+    // With each row's `xmin`, which tells [`inspect`] whether a context that
+    // failed was deleted or replaced since.
+    let names: Vec<(String, String)> = if relation_exists(conn, "bounded_contexts").await? {
+        sqlx::query_as("SELECT name, xmin::text FROM bounded_contexts ORDER BY name")
             .fetch_all(&mut *conn)
             .await?
     } else {
@@ -1087,8 +1182,14 @@ pub(crate) async fn inspect(
     let expected_lines = expected_bounded_context_shape(server_major);
     let expected: Vec<&str> = expected_lines.iter().map(String::as_str).collect();
     let mut bounded_contexts = Vec::new();
-    for name in &names {
-        let report = inspect_bounded_context(conn, name, &expected, exact).await?;
+    for (name, xmin) in &names {
+        let tagged = |error| InspectFailure {
+            error,
+            context: Some((name.clone(), xmin.clone())),
+        };
+        let report = inspect_bounded_context(conn, name, &expected, exact)
+            .await
+            .map_err(tagged)?;
         if report.schema_missing {
             refusals.push(Refusal {
                 code: "bounded_context_schema_missing".into(),
@@ -1096,7 +1197,9 @@ pub(crate) async fn inspect(
             });
         }
         let (approval_state, approval_issue) =
-            super::concurrent_indexes::approval_index_status(conn, name).await?;
+            super::concurrent_indexes::approval_index_status(conn, name)
+                .await
+                .map_err(tagged)?;
         if let Some(detail) = approval_issue {
             refusals.push(if approval_state == super::IndexState::Foreign {
                 Refusal {
@@ -1438,6 +1541,19 @@ pub async fn ensure_admin_bounded_context(pool: &Pool) -> crate::error::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// docs/architecture.md §256: an inspection that failed on a bounded
+    /// context is redone when its registry row is gone or is another row
+    /// now, and not when it is the row the snapshot listed.
+    #[test]
+    fn a_failed_context_is_inspected_again_only_when_its_row_changed() {
+        assert!(replaced_since("1234", None), "the row is gone");
+        assert!(!replaced_since("1234", Some("1234")), "the same row");
+        assert!(
+            replaced_since("1234", Some("1240")),
+            "deleted and created again under the same name, or updated"
+        );
+    }
 
     const TOKENED: &str = "# a comment\n\
         function f() aaaaaaaaaaaa 19:bbbbbbbbbbbb 21:cccccccccccc\n\

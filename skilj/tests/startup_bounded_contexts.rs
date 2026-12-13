@@ -309,6 +309,254 @@ fn a_bounded_context_deleted_during_the_approval_index_check_is_skipped() {
     });
 }
 
+/// Another instance changing bounded context `name` while `task` waits on
+/// it: a transaction holds `command_proposals` until a backend is blocked
+/// on a lock of one of the context's relations, running a query that
+/// contains `blocked_in` (any query when empty), then runs `statements`
+/// in that transaction and commits. Returns what `task` returned and the
+/// query that was blocked.
+async fn change_while_waiting<T: Send + 'static>(
+    pool: &Pool,
+    name: &str,
+    blocked_in: &str,
+    statements: &[String],
+    task: impl std::future::Future<Output = T> + Send + 'static,
+) -> (T, String) {
+    let schema = format!("bc_{name}");
+    let mut change = pool.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "LOCK TABLE \"{schema}\".command_proposals IN ACCESS EXCLUSIVE MODE"
+    )))
+    .execute(&mut *change)
+    .await
+    .unwrap();
+
+    let task = tokio::spawn(task);
+    let mut blocked = None;
+    for _ in 0..3000 {
+        blocked = sqlx::query_scalar(
+            "SELECT a.query FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+             WHERE NOT l.granted AND a.query LIKE $2 AND l.relation IN \
+               (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                WHERE n.nspname = $1) \
+             LIMIT 1",
+        )
+        .bind(&schema)
+        .bind(format!("%{blocked_in}%"))
+        .fetch_optional(pool)
+        .await
+        .unwrap();
+        if blocked.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let Some(blocked) = blocked else {
+        change.rollback().await.unwrap();
+        task.abort();
+        panic!("nothing waited on bounded context {name} within 30 s");
+    };
+
+    for statement in statements {
+        sqlx::query(sqlx::AssertSqlSafe(statement.clone()))
+            .execute(&mut *change)
+            .await
+            .unwrap();
+    }
+    change.commit().await.unwrap();
+    (task.await.unwrap(), blocked)
+}
+
+/// Removes the registry row of a bounded context a test left registered
+/// without its schema, so it can't refuse the other tests' startups.
+async fn deregister(pool: &Pool, name: &str) {
+    let removed = sqlx::query("DELETE FROM bounded_contexts WHERE name = $1")
+        .bind(name)
+        .execute(pool)
+        .await
+        .unwrap()
+        .rows_affected();
+    assert_eq!(removed, 1, "bounded context {name} was not registered");
+}
+
+fn inspect_task(
+    pool: &Pool,
+) -> impl std::future::Future<
+    Output = skilj_core::error::Result<skilj_core::preflight::PreflightReport>,
+> + Send
+       + 'static {
+    let pool = pool.clone();
+    async move {
+        skilj_core::preflight::inspect(&pool, &skilj_core::preflight::InspectOptions::new()).await
+    }
+}
+
+/// docs/architecture.md §256: `preflight::inspect` reads in one
+/// repeatable-read snapshot, which still lists a bounded context another
+/// instance hard-deletes after it was taken, while the reads that resolve
+/// against the current catalog fail on it. The inspection is redone on a
+/// fresh snapshot, which doesn't list it. Before the fix it failed.
+#[test]
+fn inspect_skips_a_bounded_context_deleted_during_it() {
+    runtime().block_on(async {
+        let Some((_, pool)) = test_database().await else {
+            return;
+        };
+        let _serial = SERIAL.lock().await;
+        let name = seed_bounded_context(&pool).await;
+
+        let (inspected, blocked) = change_while_waiting(
+            &pool,
+            &name,
+            "",
+            &[
+                format!("DELETE FROM bounded_contexts WHERE name = '{name}'"),
+                format!("DROP SCHEMA \"bc_{name}\" CASCADE"),
+            ],
+            inspect_task(&pool),
+        )
+        .await;
+        eprintln!("inspect waited in: {blocked}");
+        let report = match inspected {
+            Ok(report) => report,
+            Err(err) => panic!("inspect failed on the deleted bounded context: {err}"),
+        };
+        assert!(
+            report.bounded_contexts.iter().all(|r| r.name != name),
+            "the deleted bounded context is still reported"
+        );
+        assert!(
+            report.refusals.iter().all(|r| !r.detail.contains(&name)),
+            "a refusal names the deleted bounded context: {:?}",
+            report.refusals
+        );
+    });
+}
+
+/// The approval index check (READ COMMITTED) waiting in `pg_get_expr` on a
+/// bounded context hard-deleted meanwhile skips it: `pg_get_expr` answers
+/// NULL for the dropped table (docs/architecture.md §256).
+#[test]
+fn the_approval_index_check_skips_a_context_dropped_while_it_waits() {
+    runtime().block_on(async {
+        let Some((_, pool)) = test_database().await else {
+            return;
+        };
+        let _serial = SERIAL.lock().await;
+        let name = seed_bounded_context(&pool).await;
+
+        let (checked, _) = change_while_waiting(
+            &pool,
+            &name,
+            "pg_get_expr",
+            &[
+                format!("DELETE FROM bounded_contexts WHERE name = '{name}'"),
+                format!("DROP SCHEMA \"bc_{name}\" CASCADE"),
+            ],
+            {
+                let pool = pool.clone();
+                async move { db::check_required_approval_indexes(&pool, false).await }
+            },
+        )
+        .await;
+        if let Err(err) = checked {
+            panic!("the check failed on the deleted bounded context: {err}");
+        }
+    });
+}
+
+/// docs/architecture.md §157, §256: a bounded context that stays
+/// registered while its schema goes is not taken for a deleted one. Its
+/// error comes back from the first attempt; a second, on a fresh snapshot,
+/// would have answered a report with a `bounded_context_schema_missing`
+/// refusal instead.
+#[test]
+fn inspect_still_fails_for_a_registered_context_whose_schema_went() {
+    runtime().block_on(async {
+        let Some((_, pool)) = test_database().await else {
+            return;
+        };
+        let _serial = SERIAL.lock().await;
+        let name = seed_bounded_context(&pool).await;
+
+        let (inspected, _) = change_while_waiting(
+            &pool,
+            &name,
+            "",
+            &[format!("DROP SCHEMA \"bc_{name}\" CASCADE")],
+            inspect_task(&pool),
+        )
+        .await;
+        deregister(&pool, &name).await;
+        match inspected {
+            Ok(report) => panic!(
+                "inspect answered a report for a registered bounded context whose schema went \
+                 during it, refusals: {:?}",
+                report.refusals
+            ),
+            Err(err) => {
+                let err = err.to_string();
+                assert!(
+                    err.contains("unexpected null") || err.contains("does not exist"),
+                    "not the error of the read on the dropped schema: {err}"
+                );
+            }
+        }
+    });
+}
+
+/// A bounded context deleted and registered again under the same name
+/// during the inspection is a new registry row: the inspection is redone
+/// on a fresh snapshot, which sees the row as it now is - here with no
+/// schema, so it is reported and refused, not an error.
+#[test]
+fn inspect_runs_again_for_a_context_registered_again_during_it() {
+    runtime().block_on(async {
+        let Some((_, pool)) = test_database().await else {
+            return;
+        };
+        let _serial = SERIAL.lock().await;
+        let name = seed_bounded_context(&pool).await;
+
+        let (inspected, _) = change_while_waiting(
+            &pool,
+            &name,
+            "",
+            &[
+                format!(
+                    "CREATE TEMP TABLE registered_again ON COMMIT DROP AS \
+                     SELECT * FROM bounded_contexts WHERE name = '{name}'"
+                ),
+                format!("DELETE FROM bounded_contexts WHERE name = '{name}'"),
+                format!("DROP SCHEMA \"bc_{name}\" CASCADE"),
+                "INSERT INTO bounded_contexts SELECT * FROM registered_again".to_string(),
+            ],
+            inspect_task(&pool),
+        )
+        .await;
+        deregister(&pool, &name).await;
+        let report = match inspected {
+            Ok(report) => report,
+            Err(err) => panic!("inspect failed on the re-registered bounded context: {err}"),
+        };
+        assert!(
+            report
+                .bounded_contexts
+                .iter()
+                .any(|r| r.name == name && r.schema_missing),
+            "the re-registered bounded context is not reported without its schema"
+        );
+        assert!(
+            report
+                .refusals
+                .iter()
+                .any(|r| r.code == "bounded_context_schema_missing" && r.detail.contains(&name)),
+            "no schema_missing refusal for it: {:?}",
+            report.refusals
+        );
+    });
+}
+
 /// docs/architecture.md §158: every table of an existing bounded context
 /// has a write in flight (`ROW EXCLUSIVE`), as it would on a live
 /// deployment; restarting an instance must not wait for them. Each schema

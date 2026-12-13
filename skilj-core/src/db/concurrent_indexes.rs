@@ -581,6 +581,12 @@ async fn table_present(
 /// function answers `NULL` for the dropped table, the comparison is `NULL`,
 /// and decoding it fails; the walk in [`check_required_approval_indexes`]
 /// skips that error once the table is gone (docs/architecture.md §256).
+///
+/// In a repeatable-read snapshot, as `preflight::inspect` reads in, the
+/// `NULL` comes even without a lock wait: the snapshot still lists a table
+/// dropped since it was taken, and `pg_get_expr` resolves against the
+/// current catalog, where the table is gone. The decode fails the same way,
+/// and inspect's retry on a fresh snapshot handles that error.
 async fn approval_predicate_matches(
     conn: &mut sqlx::PgConnection,
     raw_schema: &str,
