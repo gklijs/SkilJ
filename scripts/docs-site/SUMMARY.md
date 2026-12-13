@@ -57,5 +57,6 @@
 - [Upgrade preflight design](upgrade-preflight-design.md)
 - [Disjoint consistency boundaries (#158)](disjoint-consistency-boundaries.md)
 - [PostgreSQL, UUIDs and commit batches (#158)](dcb158-postgres-experiment.md)
+- [Read replicas with WAIT FOR LSN (#210)](read-replicas-wait-for-lsn.md)
 - [Performance review 2026-11-08](performance-review-2026-11-08.md)
 - [Security audit 2026-11-08](security-audit-2026-11-08.md)

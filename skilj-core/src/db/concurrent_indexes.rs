@@ -478,10 +478,14 @@ async fn build_on(
 
         let states = IndexStates::for_schema(conn, raw).await?;
         let state = states.get(raw, managed);
+        // An index gone since the catalog read can only be the schema's
+        // (this build holds the index's advisory lock): reported as not
+        // matching, which the callers skip for a deleted bounded context
+        // (docs/architecture.md §157).
         if *managed == OPEN_PROPOSAL_INDEX
             && (state == IndexState::Foreign
                 || (matches!(state, IndexState::Valid | IndexState::Invalid)
-                    && !approval_predicate_matches(conn, raw).await?))
+                    && approval_predicate_matches(conn, raw).await? != Some(true)))
         {
             return Err(approval_index_error(
                 bounded_context,
@@ -567,10 +571,20 @@ async fn table_present(
     .await?)
 }
 
+/// Whether the open proposal index's predicate is the one skilj
+/// provisions, or `None` when there is no such index any more.
+///
+/// This is a second read after the catalog one that found the index, and
+/// the index can be gone by now: another instance hard-deleting the bounded
+/// context commits in between, and the row is no longer there. If it
+/// commits while `pg_get_expr` waits for the table's lock instead, the
+/// function answers `NULL` for the dropped table, the comparison is `NULL`,
+/// and decoding it fails; the walk in [`check_required_approval_indexes`]
+/// skips that error once the table is gone (docs/architecture.md §256).
 async fn approval_predicate_matches(
     conn: &mut sqlx::PgConnection,
     raw_schema: &str,
-) -> crate::error::Result<bool> {
+) -> crate::error::Result<Option<bool>> {
     let matches = sqlx::query_scalar(
         "SELECT pg_get_expr(x.indpred, x.indrelid, false) = $3
          FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid
@@ -582,7 +596,7 @@ async fn approval_predicate_matches(
     .bind(OPEN_PROPOSAL_INDEX_EXPRESSION)
     .fetch_optional(conn)
     .await?;
-    Ok(matches.unwrap_or(false))
+    Ok(matches)
 }
 
 async fn duplicate_proposal_groups(
@@ -630,10 +644,23 @@ pub(super) async fn approval_index_status(
     let state = IndexStates::for_schema(conn, &raw)
         .await?
         .get(&raw, &OPEN_PROPOSAL_INDEX);
-    if state == IndexState::Foreign
-        || (matches!(state, IndexState::Valid | IndexState::Invalid)
-            && !approval_predicate_matches(conn, &raw).await?)
-    {
+    let (state, predicate_matches) = if matches!(state, IndexState::Valid | IndexState::Invalid) {
+        match approval_predicate_matches(conn, &raw).await? {
+            Some(matches) => (state, matches),
+            // Gone between the two reads, with its table if the bounded
+            // context was deleted: nothing under the name now, which is
+            // not a definition of its own (docs/architecture.md §256).
+            None => {
+                if !table_present(conn, &raw, OPEN_PROPOSAL_INDEX.table).await? {
+                    return Ok((IndexState::Absent, None));
+                }
+                (IndexState::Absent, true)
+            }
+        }
+    } else {
+        (state, true)
+    };
+    if state == IndexState::Foreign || !predicate_matches {
         return Ok((
             IndexState::Foreign,
             Some(format!(
