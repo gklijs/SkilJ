@@ -283,7 +283,7 @@
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 156
+      "count": 157
     },
     {
       "file": "<registry>/tracing-0.1.44/src/macros.rs",
@@ -17339,6 +17339,12 @@
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to drop of `db::preflight::InspectFailure` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
       "message": "call to drop of `db::preflight::ShapeDiff` which can panic",
       "source": "}",
       "count": 1
@@ -17646,6 +17652,12 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -17681,15 +17693,15 @@
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
-      "source": ".await?",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/preflight.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
@@ -17790,6 +17802,12 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(\"SELECT name, xmin::text FROM bounded_contexts ORDER BY name\")",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
       "source": "sqlx::query_as(\"SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version\")",
       "count": 1
     },
@@ -17844,7 +17862,7 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to function `sqlx::query_scalar` which can panic",
-      "source": "sqlx::query_scalar(\"SELECT name FROM bounded_contexts ORDER BY name\")",
+      "source": "sqlx::query_scalar(\"SELECT xmin::text FROM bounded_contexts WHERE name = $1\")",
       "count": 1
     },
     {
@@ -18132,6 +18150,12 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
+      "source": "for (name, xmin) in &names {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for (role_id, bounded_context) in &active {",
       "count": 1
     },
@@ -18157,12 +18181,6 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for line in &diff.outdated {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/preflight.rs",
-      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
-      "source": "for name in &names {",
       "count": 1
     },
     {
@@ -18403,6 +18421,12 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let stored: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT schema FROM {schema}.event_types WHERE name = $1\" ))) .bind(&wanted.name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_scalar(\"SELECT xmin::text FROM bounded_contexts WHERE name = $1\") .bind(name)",
       "count": 1
     },
     {

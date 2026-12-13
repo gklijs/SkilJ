@@ -426,6 +426,16 @@ README.md, "Status and stability").
   foreign one. It is now skipped with its bounded context, or treated as
   missing if its table is still there, and an index whose definition really
   differs is still refused (docs/architecture.md §256).
+- `preflight::inspect`, and so `migrate` (its before and after reports), a
+  `SchemaChanges::Refuse` start and `skilj-inspector`, no longer fail when
+  another instance hard-deletes a bounded context during the inspection.
+  The inspection reads in one snapshot, which still listed the deleted
+  bounded context while the reads that resolve against the current catalog
+  failed on it ("unexpected null", or a relation that does not exist). It
+  is now redone on a fresh snapshot when the bounded context it failed on
+  is no longer registered, or registered again, at most 5 times; a
+  bounded context that stays registered still fails it as before
+  (#257, docs/architecture.md §256).
 - A command batch whose shared transaction was aborted by a failing read in
   one command's decision now fails as a whole. Before, when no later
   statement surfaced the abort, Postgres turned the `COMMIT` into a
