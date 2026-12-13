@@ -216,6 +216,99 @@ fn a_bounded_context_deleted_while_forgetting_a_subject_is_skipped() {
     });
 }
 
+/// The approval index check (docs/architecture.md §256) reads each bounded
+/// context's open proposal index twice: its shape from the catalog, then
+/// its predicate. A bounded context another instance hard-deletes between
+/// the two reads is skipped, not reported as an index with an unexpected
+/// definition. Builds and hard deletes run side by side wherever tests or
+/// instances share a database; this runs the check against a stream of
+/// bounded contexts being created and deleted until 200 of them have gone.
+/// Before the fix it failed within the first 50 checks in each of three
+/// runs, with "command_proposals_open_idempotency has an unexpected
+/// definition"; the check on a starved runtime is what makes the window
+/// wide enough to hit, as a loaded CI host does.
+#[test]
+fn a_bounded_context_deleted_during_the_approval_index_check_is_skipped() {
+    runtime().block_on(async {
+        let Some((url, pool)) = test_database().await else {
+            return;
+        };
+        let _serial = SERIAL.lock().await;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let deleted = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let churn: Vec<_> = (0..4)
+            .map(|_| {
+                let pool = pool.clone();
+                let stop = stop.clone();
+                let deleted = deleted.clone();
+                tokio::spawn(async move {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let name = seed_bounded_context(&pool).await;
+                        db::hard_delete_bounded_context(&pool, &name).await.unwrap();
+                        deleted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect();
+        // The check runs on a runtime of its own, one thread shared with a
+        // task that blocks it now and then, as a busy host does: the time
+        // between the check's two reads of one index grows from a round
+        // trip to milliseconds, and a deletion commits inside it.
+        let checker = std::thread::spawn({
+            let deleted = deleted.clone();
+            move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async move {
+                    let pool = db::connect(&url).await.unwrap();
+                    let hog = tokio::spawn(async {
+                        loop {
+                            std::thread::sleep(std::time::Duration::from_millis(3));
+                            tokio::task::yield_now().await;
+                        }
+                    });
+                    let started = std::time::Instant::now();
+                    let mut checks = 0u32;
+                    let outcome = loop {
+                        if let Err(err) = db::check_required_approval_indexes(&pool, true).await {
+                            break Err(err);
+                        }
+                        checks += 1;
+                        if deleted.load(std::sync::atomic::Ordering::Relaxed) >= 200
+                            || started.elapsed() > std::time::Duration::from_secs(60)
+                        {
+                            break Ok(());
+                        }
+                    };
+                    hog.abort();
+                    pool.close().await;
+                    (checks, outcome.map_err(|err| err.to_string()))
+                })
+            }
+        });
+        let (checks, outcome) = tokio::task::spawn_blocking(move || checker.join().unwrap())
+            .await
+            .unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for task in churn {
+            task.await.unwrap();
+        }
+        let deleted = deleted.load(std::sync::atomic::Ordering::Relaxed);
+        if let Err(err) = outcome {
+            panic!(
+                "the check failed on a deleted bounded context after {checks} checks and \
+                 {deleted} deletions: {err}"
+            );
+        }
+        assert!(
+            deleted >= 100,
+            "only {deleted} bounded contexts were deleted during {checks} checks"
+        );
+    });
+}
+
 /// docs/architecture.md §158: every table of an existing bounded context
 /// has a write in flight (`ROW EXCLUSIVE`), as it would on a live
 /// deployment; restarting an instance must not wait for them. Each schema

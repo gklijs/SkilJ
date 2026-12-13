@@ -94,8 +94,9 @@ proptest.workspace = true
 # property (tests/ephyra_batch_of_one.rs).
 ephyra.workspace = true
 # docs/architecture.md §230: the Vault Transit provider against real Vault
-# and OpenBao, in containers, as the broker crates' tests run theirs.
-testcontainers-modules = { version = "0.15", features = ["hashicorp_vault"] }
+# and OpenBao, in containers, as the broker crates' tests run theirs. Both
+# start as plain images with an HTTP readiness probe (`http_wait`).
+testcontainers-modules = { version = "0.15", features = ["http_wait"] }
 
 [lints]
 workspace = true

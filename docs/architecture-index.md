@@ -280,3 +280,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§266](architecture.md#postgres-19) PostgreSQL 19 (issue #207)
 - [§267](architecture.md#docs-site) The documentation site, built from the repository's markdown
 - [§268](architecture.md#tag-ids-in-the-insert) PostgreSQL 19 resolves tag ids in the insert (issue #209)
+- [§269](architecture.md#read-replicas-wait-for-lsn) Read replicas with WAIT FOR LSN on PostgreSQL 19 (issue #210)

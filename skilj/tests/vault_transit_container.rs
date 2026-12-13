@@ -20,13 +20,36 @@ use skilj_core::encryption::{self, trail::RotationReason};
 use skilj_core::event_store::{BoundedContext, BoundedContextStatus};
 use skilj_core::shared::generate_token_id;
 use std::time::Duration;
-use testcontainers_modules::hashicorp_vault::HashicorpVault;
 use testcontainers_modules::testcontainers::core::wait::HttpWaitStrategy;
 use testcontainers_modules::testcontainers::core::{ContainerPort, IntoContainerPort, WaitFor};
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
 use testcontainers_modules::testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
 const ROOT_TOKEN: &str = "myroot";
+
+/// How long a container may take to answer its health check. The default
+/// is 60 s; a busy host starting several containers at once needs more.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The readiness probe for both servers: `GET /v1/sys/health` answering
+/// 200, the status of an unsealed, active dev server. testcontainers polls
+/// it with a client without a request timeout by default, so one probe that
+/// never gets an answer (a connection the host's port forwarding accepted
+/// before the server listened) would hold the wait until the startup
+/// timeout ran out, without ever probing again. Each probe here gives up
+/// after 2 s, and the next one is sent.
+fn health_probe() -> WaitFor {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .expect("a reqwest client with only a timeout set always builds");
+    WaitFor::http(
+        HttpWaitStrategy::new("/v1/sys/health")
+            .with_client(client)
+            .with_port(ContainerPort::Tcp(8200))
+            .with_expected_status_code(200u16),
+    )
+}
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
@@ -77,7 +100,16 @@ async fn finish<I: testcontainers_modules::testcontainers::Image + 'static>(
 }
 
 async fn vault() -> Option<Server> {
-    let image = HashicorpVault::default();
+    // The image testcontainers-modules' `HashicorpVault` runs, started as a
+    // plain image so its readiness probe is `health_probe()`: the module's
+    // own probe asks `/sys/health`, which answers a redirect, with no
+    // request timeout.
+    let image = GenericImage::new("hashicorp/vault", "1.17")
+        .with_exposed_port(8200.tcp())
+        .with_wait_for(health_probe())
+        .with_env_var("VAULT_DEV_ROOT_TOKEN_ID", ROOT_TOKEN)
+        .with_env_var("VAULT_DEV_LISTEN_ADDRESS", "0.0.0.0:8200")
+        .with_startup_timeout(STARTUP_TIMEOUT);
     match image.start().await {
         Ok(container) => finish("Vault", container).await,
         Err(e) => {
@@ -90,13 +122,10 @@ async fn vault() -> Option<Server> {
 async fn openbao() -> Option<Server> {
     let image = GenericImage::new("openbao/openbao", "2.1.0")
         .with_exposed_port(8200.tcp())
-        .with_wait_for(WaitFor::http(
-            HttpWaitStrategy::new("/v1/sys/health")
-                .with_port(ContainerPort::Tcp(8200))
-                .with_expected_status_code(200u16),
-        ))
+        .with_wait_for(health_probe())
         .with_env_var("BAO_DEV_ROOT_TOKEN_ID", ROOT_TOKEN)
-        .with_env_var("BAO_DEV_LISTEN_ADDRESS", "0.0.0.0:8200");
+        .with_env_var("BAO_DEV_LISTEN_ADDRESS", "0.0.0.0:8200")
+        .with_startup_timeout(STARTUP_TIMEOUT);
     match image.start().await {
         Ok(container) => finish("OpenBao", container).await,
         Err(e) => {

@@ -29,11 +29,11 @@ IMAGES=(
     apache/artemis:latest-alpine
     # skilj/tests/vault_transit_container.rs
     openbao/openbao:2.1.0
+    hashicorp/vault:1.17
     # The defaults of testcontainers-modules 0.15's images: Nats
-    # (skilj-nats), apache::Kafka (skilj-kafka), HashicorpVault (skilj).
+    # (skilj-nats), apache::Kafka (skilj-kafka).
     nats:2.10.14
     apache/kafka-native:3.8.0
-    hashicorp/vault:1.17
 )
 
 socket="${DOCKER_HOST:-unix:///var/run/docker.sock}"

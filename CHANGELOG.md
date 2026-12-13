@@ -418,6 +418,14 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- `build()` and `migrate` no longer fail with `SchemaUpgradeRequired`
+  ("command_proposals_open_idempotency has an unexpected definition") when
+  another instance hard-deletes a bounded context while the startup check of
+  the open proposal indexes reads it. The check walks every bounded context
+  and read the index twice; an index gone between the reads was taken for a
+  foreign one. It is now skipped with its bounded context, or treated as
+  missing if its table is still there, and an index whose definition really
+  differs is still refused (docs/architecture.md §256).
 - A command batch whose shared transaction was aborted by a failing read in
   one command's decision now fails as a whole. Before, when no later
   statement surfaced the abort, Postgres turned the `COMMIT` into a
