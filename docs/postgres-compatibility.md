@@ -35,7 +35,7 @@ And one in `skilj-core/tests/`:
 
 | Target in `skilj-core/tests/` | Scenarios |
 | --- | --- |
-| `tag_indexed_events` | Tag-indexed reads, the dictionary reached only through its index, the tag trigger variant for the server's major swapped without a lock on `events`, and two appends of one new tag sharing its dictionary id |
+| `tag_indexed_events` | Tag-indexed reads, the dictionary reached only through its index, the tag trigger variant for the server's major swapped without a lock on `events`, the previous trigger function replaced at startup, a statement of many events indexed in full, and two appends of one new tag sharing its dictionary id |
 
 `scripts/ci-test.sh` runs these with `--nocapture` and the existing no-skip
 guard. Compilation, setup, version mismatch, failed tests and any `skipping: `

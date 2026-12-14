@@ -9,13 +9,17 @@ BEGIN
     -- Whether the trigger function already there is the one below for this
     -- server's major. The one before them filtered with a sub-select
     -- PostgreSQL may hash, and a bounded context indexed by it has to get
-    -- one of them (docs/architecture.md §245). From PostgreSQL 19 on it is
-    -- the one with DO SELECT; below, the one with neither marker. Released
-    -- binaries check only for NOT EXISTS, so they leave the 19 variant alone
-    -- during a rolling deploy. Swapping back to the variant below 19 is a
-    -- plain replacement: PostgreSQL checks only the new body, never the one
-    -- it replaces (docs/architecture.md §268).
-    SELECT CASE WHEN @SERVER_MAJOR@ >= @DO_SELECT_MAJOR@ THEN p.prosrc LIKE '%DO SELECT%'
+    -- one of them (docs/architecture.md §245); the ones after that joined
+    -- the statement's tags per event, and it has to get them too
+    -- (docs/architecture.md §270). From PostgreSQL 19 on it is the one with
+    -- DO SELECT; below, the one with neither DO SELECT nor NOT EXISTS; both
+    -- carry the marker "tags expanded once (#258)". Released binaries check
+    -- only for NOT EXISTS, so they leave either alone during a rolling
+    -- deploy. Swapping back to the variant below 19 is a plain replacement:
+    -- PostgreSQL checks only the new body, never the one it replaces
+    -- (docs/architecture.md §268).
+    SELECT p.prosrc LIKE '%tags expanded once (#258)%' AND CASE
+        WHEN @SERVER_MAJOR@ >= @DO_SELECT_MAJOR@ THEN p.prosrc LIKE '%DO SELECT%'
         ELSE p.prosrc NOT LIKE '%NOT EXISTS%' AND p.prosrc NOT LIKE '%DO SELECT%' END
         INTO up_to_date FROM pg_proc p
     WHERE p.oid = to_regprocedure('@SCHEMA@.index_event_tags()');

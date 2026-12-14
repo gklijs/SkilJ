@@ -745,6 +745,9 @@ const DO_SELECT_TRIGGER: &str = include_str!("../src/db/sql/index_event_tags_pg1
 const PROBING_TRIGGER: &str = include_str!("../src/db/sql/index_event_tags.sql");
 /// The patch that installs and reconciles either.
 const TAG_INDEX_PATCH: &str = include_str!("../src/db/sql/event_tag_dictionary.sql");
+/// What both current variants carry and the ones before them don't: they
+/// expand a statement's tags once (docs/architecture.md §270).
+const EXPANDED_ONCE: &str = "tags expanded once (#258)";
 
 /// The server's major, read here rather than through `db::server_major`.
 async fn server_major(pool: &Pool) -> u32 {
@@ -770,6 +773,10 @@ async fn tag_trigger(pool: &Pool, schema: &str) -> (String, String) {
 async fn assert_this_servers_variant(pool: &Pool, source: &str) {
     let major = server_major(pool).await;
     assert!(!source.contains("NOT EXISTS"), "the scanning function");
+    assert!(
+        source.contains(EXPANDED_ONCE),
+        "a variant joining the tags per event"
+    );
     if major >= db::DO_SELECT_MAJOR {
         assert!(
             source.contains("DO SELECT"),
@@ -809,8 +816,11 @@ async fn install_the_other_variant(pool: &Pool, url: &str, schema: &str) {
 
 /// The variants are told apart by markers - `DO SELECT` in the one from
 /// PostgreSQL 19 on, neither that nor `NOT EXISTS` (what released binaries
-/// look for) in the one below - and the patch picks between them by
-/// `@DO_SELECT_MAJOR@`, not a number of its own.
+/// look for) in the one below, and in both the #258 marker the patch checks
+/// for (docs/architecture.md §270) - and the patch picks between them by
+/// `@DO_SELECT_MAJOR@`, not a number of its own. Both expand the tags into a
+/// MATERIALIZED `incoming`: inlined, the planner joins them per event again,
+/// which no correctness test can see.
 #[test]
 fn the_tag_trigger_sources_carry_their_markers() {
     assert!(DO_SELECT_TRIGGER.contains("DO SELECT"));
@@ -818,6 +828,9 @@ fn the_tag_trigger_sources_carry_their_markers() {
     assert!(!PROBING_TRIGGER.contains("DO SELECT"));
     assert!(!PROBING_TRIGGER.contains("NOT EXISTS"));
     for source in [DO_SELECT_TRIGGER, PROBING_TRIGGER] {
+        let body = &source[source.find("$index$").unwrap()..];
+        assert!(body.contains(EXPANDED_ONCE), "{source}");
+        assert!(body.contains("incoming AS MATERIALIZED"), "{source}");
         assert_eq!(
             source
                 .matches("CREATE OR REPLACE FUNCTION @SCHEMA@.index_event_tags()")
@@ -839,6 +852,10 @@ fn the_tag_trigger_sources_carry_their_markers() {
         code.matches("@SERVER_MAJOR@ >= @DO_SELECT_MAJOR@").count(),
         2,
         "the check and the choice"
+    );
+    assert!(
+        code.contains(&format!("p.prosrc LIKE '%{EXPANDED_ONCE}%'")),
+        "the check for the #258 marker"
     );
     assert!(!code.contains("19"), "a literal major in the patch");
     assert!(
@@ -970,6 +987,185 @@ fn startup_swaps_the_other_majors_tag_trigger() {
                 ("region".to_string(), None, second),
             ]
         );
+    });
+}
+
+/// A bounded context whose trigger function joins the statement's tags per
+/// event - skilj 0.4.0's on every major and later skilj's below 19, or the
+/// DO SELECT one skilj had on 19 before - gets this major's current variant
+/// at startup, once, and appends after it are indexed as before
+/// (docs/architecture.md §270).
+#[test]
+fn a_bounded_context_with_the_previous_tag_trigger_gets_the_current_one() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        let first = insert_tagged_event(&pool, &bc, &et, vec![tag("order", "o1")]).await;
+        let previous = if server_major(&pool).await >= db::DO_SELECT_MAJOR {
+            include_str!("fixtures/index_event_tags_pg19_pre_258.sql")
+        } else {
+            include_str!("fixtures/index_event_tags_0_4_0.sql")
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(previous.replace("@SCHEMA@", &schema)))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (source, _) = tag_trigger(&pool, &schema).await;
+        assert!(!source.contains(EXPANDED_ONCE), "not the previous function");
+        assert!(!source.contains("NOT EXISTS"));
+
+        db::ensure_event_tags_index(&pool, &bc.name).await.unwrap();
+        let (source, written_by) = tag_trigger(&pool, &schema).await;
+        assert_this_servers_variant(&pool, &source).await;
+
+        // Nothing is rewritten for a bounded context that is up to date.
+        db::ensure_event_tags_index(&pool, &bc.name).await.unwrap();
+        assert_eq!(
+            tag_trigger(&pool, &schema).await.1,
+            written_by,
+            "an up-to-date function was rewritten"
+        );
+
+        let second = insert_tagged_event(
+            &pool,
+            &bc,
+            &et,
+            vec![
+                tag("order", "o1"),
+                Tag {
+                    key: "region".to_string(),
+                    value: None,
+                },
+                tag("customer", "c-new"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            indexed_tags(&pool, &schema, &[first, second]).await,
+            vec![
+                ("order".to_string(), Some("o1".to_string()), first),
+                ("customer".to_string(), Some("c-new".to_string()), second),
+                ("order".to_string(), Some("o1".to_string()), second),
+                ("region".to_string(), None, second),
+            ]
+        );
+    });
+}
+
+/// One INSERT of thousands of events, as a large command batch or the tag
+/// read benchmark's history writes, indexes every tag of every event under
+/// its own event's type and sequence: tags shared across events, a tag
+/// repeated within one event, a null and an empty value, some of them in
+/// the dictionary already (docs/architecture.md §270). The refs are
+/// compared with the events' tags as multisets of whole rows.
+#[test]
+fn one_statement_of_many_events_indexes_every_tag() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        for name in ["SomethingElse", "SomethingMore"] {
+            let other = EventType {
+                name: name.to_string(),
+                ..et.clone()
+            };
+            db::upsert_event_type(&pool, &other).await.unwrap();
+        }
+        let schema = format!("\"bc_{}\"", bc.name);
+        // In the dictionary before the statement: an account, an empty and
+        // a null region.
+        insert_tagged_event(
+            &pool,
+            &bc,
+            &et,
+            vec![
+                tag("account", "acc-1"),
+                tag("region", ""),
+                Tag {
+                    key: "region".to_string(),
+                    value: None,
+                },
+            ],
+        )
+        .await;
+
+        let inserted = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "WITH g AS (SELECT s, 'acc-' || (s / 10) AS account, 'cust-' || (s % 7) AS customer \
+                FROM generate_series(1, 3000) s) \
+             INSERT INTO {schema}.events (sequence, event_type_name, payload, metadata_type, \
+                metadata_version, metadata_client_id, metadata_created_at, tags, origin_kind) \
+             SELECT 1000 + s, \
+                (ARRAY['SomethingHappened', 'SomethingElse', 'SomethingMore'])[1 + s % 3], \
+                '{{}}', 'event', 1, 'test', now(), \
+                jsonb_build_array(jsonb_build_object('key', 'account', 'value', account), \
+                    jsonb_build_object('key', 'customer', 'value', customer)) \
+                || CASE WHEN s % 5 = 0 THEN jsonb_build_array( \
+                    jsonb_build_object('key', 'account', 'value', account)) ELSE '[]' END \
+                || CASE WHEN s % 11 = 0 THEN jsonb_build_array( \
+                    jsonb_build_object('key', 'region', 'value', NULL)) ELSE '[]' END \
+                || CASE WHEN s % 13 = 0 THEN jsonb_build_array( \
+                    jsonb_build_object('key', 'region', 'value', '')) ELSE '[]' END \
+                || CASE WHEN s % 17 = 0 THEN jsonb_build_array( \
+                    jsonb_build_object('key', 'region', 'value', 'r-' || (s % 3))) ELSE '[]' END, \
+                'directly_created' \
+             FROM g"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(inserted.rows_affected(), 3000);
+
+        let refs = format!(
+            "SELECT v.tag_key, v.tag_value, r.event_type_name, r.sequence \
+             FROM {schema}.event_tag_refs r JOIN {schema}.event_tag_values v ON v.id = r.tag_id"
+        );
+        let tags = format!(
+            "SELECT t->>'key', t->>'value', e.event_type_name, e.sequence \
+             FROM {schema}.events e, jsonb_array_elements(e.tags) t"
+        );
+        let count = |sql: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        // EXCEPT ALL treats two nulls as equal and an empty string as
+        // neither, so a null and an empty value stay apart.
+        assert_eq!(
+            count(format!("SELECT count(*) FROM ({refs} EXCEPT ALL {tags}) x")).await,
+            0,
+            "refs no event has"
+        );
+        assert_eq!(
+            count(format!("SELECT count(*) FROM ({tags} EXCEPT ALL {refs}) x")).await,
+            0,
+            "tags not indexed"
+        );
+        // 3,000 events of two tags, one more for every fifth, eleventh,
+        // thirteenth and seventeenth, and the three of the first event.
+        let expected = 3 + 2 * 3000 + 3000 / 5 + 3000 / 11 + 3000 / 13 + 3000 / 17;
+        assert_eq!(
+            count(format!("SELECT count(*) FROM ({refs}) x")).await,
+            expected
+        );
+        let (values, distinct): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*), count(DISTINCT (tag_key, tag_value)) FROM {schema}.event_tag_values"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // acc-0..acc-300, cust-0..cust-6, the null, empty and three r- regions.
+        assert_eq!(values, 301 + 7 + 2 + 3, "each tag is added once");
+        assert_eq!(distinct, values);
     });
 }
 

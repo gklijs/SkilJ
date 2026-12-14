@@ -390,7 +390,7 @@ constraint snapshots_pkey on snapshots (p)
 function bump_registrations_generation() ea6d2d056472
 function change_event_tag() 9dc62e79b110
 function event_tag_id(text, text) ff4e4c37cf5e
-function index_event_tags() aceb6839ec2c 19:5c06ac16e1e5
+function index_event_tags() fa539b837bd6 19:aefe4c37f131
 function protect_existing_external_sources() e26a9d0f32e1
 function protect_external_source() e5ecc370b4a8
 index access_tokens_pkey on access_tokens
