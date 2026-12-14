@@ -369,11 +369,13 @@ has to clear.
 `.github/workflows/benchmarks.yml` runs the same comparison weekly, main
 against main as it was 7 days earlier, and on manual dispatch with any two
 commits, a trial count and extra candidate environment. It runs against a
-Postgres 17.6 container with fixed, durable settings, caps each benchmark
-run at 20 minutes and the job at 150, and keeps raw records, logs and
-summaries as an artifact for 30 days. Shared runners are noisy: before any
-threshold is proposed, the same commit's spread over several weekly runs
-needs to be known.
+Postgres 19.0 container (the Debian image; the tag pins the minor) with
+fixed, durable settings, caps each benchmark run at 20 minutes and the job
+at 150, and keeps raw records, logs and summaries as an artifact for 30
+days. Until issue #262 that container was Postgres 17.6: weekly results
+from before the switch are not comparable with later ones. Shared runners
+are noisy: before any threshold is proposed, the same commit's spread over
+several weekly runs needs to be known.
 
 Other options: `--rounds`, `--commands`, `--benchmarks`, `--baseline-env`,
 `--out` and `--binaries` (prebuilt binaries, which `compare.test.mjs` uses);
@@ -492,6 +494,27 @@ image or the URL without its password), `--io-workers`, `--tag-events`
 (`tag_read_bench`'s history size, `SKILJ_BENCH_EVENTS`, default 1,000,000),
 `--no-lock-pass` and `--allow-same-version`. The summary adds the servers
 (image, image id and digest, or URL) and the settings each reported.
+
+`.github/workflows/benchmarks.yml` runs this mode on manual dispatch with
+`mode` set to `servers`, never on the weekly schedule. It compares the
+dispatched ref on two Docker Hub images, which the job pulls first because
+the script never pulls: by default `postgres:18.6-alpine` and
+`postgres:19.0-alpine` (alpine, as in the 18-vs-19 run below, while the
+two-commit job uses the Debian image) with `--tag-events 100000`. Its
+inputs are `baseline_image`, `candidate_image`, `tag_events` and `trials`;
+the commits and `candidate_env`, which would give one server's runs an
+environment the other's lack, fail the job, as the image inputs and
+`tag_events` do in the two-commit mode. It runs in a job of its own,
+capped at 240 minutes. On the laptop of the 18-vs-19 run a trial took about
+24 minutes: about 10 of them fixed statistics settles, about 14
+machine-dependent work (seeding, the 100,000-event history, the measured
+windows, the lock pass). The time on a runner is estimated, not measured:
+the cap assumes the runner is at most 3 to 4 times slower than the laptop
+on the machine-dependent part, which includes fsync-bound and disk-bound
+writes. A timeout is the signal to lower `trials` or `tag_events`. The
+summary lands in the job summary and the `bench-compare-servers-*`
+artifact. A shared 4-vCPU runner's numbers are not comparable with the
+laptop run's summary.
 
 ## PostgreSQL 18 and 19
 

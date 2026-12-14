@@ -297,14 +297,20 @@ test('template-generate.sh without cargo-generate says how to install it', t => 
   assert.equal(run('template-generate.sh', ['yaml', join(dir, 'app')], env).status, 2);
 });
 
-test('CI installs the pinned cargo-generate in exactly the jobs that generate the template', () => {
-  const workflow = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8');
-  const version = readFileSync(join(HERE, 'template-generate.sh'), 'utf8').match(/^CARGO_GENERATE_VERSION=(\S+)$/m)[1];
+// A workflow's jobs by name, each the text of its block under `jobs:`.
+function workflowJobs(workflow) {
   const jobs = new Map();
   const body = workflow.slice(workflow.indexOf('\njobs:\n'));
   for (const chunk of body.split(/\n(?=  [a-z][a-z0-9-]*:\n)/).slice(1)) {
     jobs.set(/^  ([a-z][a-z0-9-]*):/.exec(chunk)[1], chunk);
   }
+  return jobs;
+}
+
+test('CI installs the pinned cargo-generate in exactly the jobs that generate the template', () => {
+  const workflow = readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8');
+  const version = readFileSync(join(HERE, 'template-generate.sh'), 'utf8').match(/^CARGO_GENERATE_VERSION=(\S+)$/m)[1];
+  const jobs = workflowJobs(workflow);
   const installing = [...jobs].filter(([, text]) => /tool: cargo-generate@/.test(text)).map(([name]) => name).sort();
   assert.deepEqual(installing, ['agent-guide-solutions', 'check-template', 'check-template-docker']);
   for (const name of installing) assert.match(jobs.get(name), new RegExp(`tool: cargo-generate@${version.replaceAll('.', '\\.')}\\n`), name);
@@ -457,4 +463,118 @@ test('every image a container test names is pulled before the test run', () => {
   const pull = suites.indexOf('run: bash scripts/ci-pull-images.sh');
   assert.ok(pull > 0, 'the test-suites job no longer pulls the images');
   assert.ok(pull < suites.indexOf('run: bash scripts/ci-test.sh\n'), 'the images are pulled after the tests ran');
+});
+
+// A job's steps, each the text from its `- name:` or `- uses:` line.
+function jobSteps(job) {
+  return job.split(/\n(?=      - (?:name|uses): )/).slice(1);
+}
+
+// A step's `run: |` block, de-indented, and its `env:` entries.
+function stepRun(step) {
+  const lines = step.split('\n');
+  const start = lines.findIndex(line => line === '        run: |');
+  assert.ok(start >= 0, `no run block in ${step.split('\n')[0]}`);
+  const block = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line !== '' && !line.startsWith('          ')) break;
+    block.push(line.slice(10));
+  }
+  return block.join('\n').trimEnd() + '\n';
+}
+function stepEnv(step) {
+  const lines = step.split('\n');
+  const start = lines.findIndex(line => line === '        env:');
+  const env = {};
+  if (start < 0) return env;
+  for (const line of lines.slice(start + 1)) {
+    const entry = /^          ([A-Z_]+): (.*)$/.exec(line);
+    if (!entry) break;
+    env[entry[1]] = entry[2];
+  }
+  return env;
+}
+
+test('benchmarks.yml: two commits on a pinned 19 minor, server mode only on dispatch', () => {
+  const workflow = readFileSync(join(ROOT, '.github/workflows/benchmarks.yml'), 'utf8');
+  const jobs = workflowJobs(workflow);
+  assert.deepEqual([...jobs.keys()], ['compare', 'compare-servers']);
+  const compare = jobs.get('compare');
+  const servers = jobs.get('compare-servers');
+
+  // (a) Every Postgres image tag pins a minor; the two-commit server is 19.0.
+  const tags = workflow.match(/\bpostgres:\d[\w.-]*/g);
+  for (const tag of tags) assert.match(tag, /^postgres:\d+\.\d+(-alpine)?$/, tag);
+  assert.ok(!tags.some(tag => tag.startsWith('postgres:17')), 'a postgres:17 image is left');
+  assert.match(compare, /-e POSTGRES_PASSWORD=postgres postgres:19\.0 \\\n/);
+
+  // (b) The mode input, and which job each mode runs.
+  assert.match(workflow, /\n      mode:\n        description: [^\n]+\n        type: choice\n        options:\n          - commits\n          - servers\n        default: commits\n/);
+  assert.match(compare, /\n    if: inputs\.mode != 'servers'\n/);
+  assert.match(servers, /\n    if: inputs\.mode == 'servers'\n/);
+  assert.match(compare, /\n    timeout-minutes: 150\n/);
+  assert.match(servers, /\n    timeout-minutes: 240\n/);
+
+  // (c) Each job refuses the other mode's inputs, before it compares.
+  const foreign = {
+    compare: ['BASELINE_IMAGE', 'CANDIDATE_IMAGE', 'TAG_EVENTS'],
+    'compare-servers': ['BASELINE', 'CANDIDATE', 'CANDIDATE_ENV'],
+  };
+  const inputOf = name => name.toLowerCase();
+  for (const [name, vars] of Object.entries(foreign)) {
+    const steps = jobSteps(jobs.get(name));
+    const check = steps.findIndex(step => step.startsWith('      - name: Check inputs\n'));
+    const compareStep = steps.findIndex(step => step.startsWith('      - name: Compare\n'));
+    assert.ok(check >= 0 && check < compareStep, `${name} checks its inputs before comparing`);
+    assert.match(steps[check], /\n        shell: bash\n/, name);
+    assert.deepEqual(Object.keys(stepEnv(steps[check])).sort(), [...vars].sort(), name);
+    const block = stepRun(steps[check]);
+    assert.ok(!block.includes('${{'), `${name}'s check uses its env only`);
+    const runCheck = env => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', block], {
+      encoding: 'utf8', env: { PATH: process.env.PATH, ...Object.fromEntries(vars.map(v => [v, ''])), ...env },
+    });
+    const clean = runCheck({});
+    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
+    for (const v of vars) {
+      const result = runCheck({ [v]: 'x' });
+      assert.notEqual(result.status, 0, `${name} accepts ${v}`);
+      assert.match(result.stdout + result.stderr, new RegExp(`::error::${inputOf(v)} applies`), v);
+    }
+    const all = runCheck(Object.fromEntries(vars.map(v => [v, 'x'])));
+    assert.notEqual(all.status, 0);
+    for (const v of vars) assert.match(all.stdout, new RegExp(`::error::${inputOf(v)} applies`), v);
+  }
+
+  // (d) Server mode pulls before it compares, and writes outside the checkout.
+  const serverSteps = jobSteps(servers);
+  const pull = serverSteps.findIndex(step => step.startsWith('      - name: Pull images\n'));
+  const run = serverSteps.findIndex(step => /\n        run: \|\n[^]*--baseline-image/.test(step));
+  assert.ok(pull >= 0 && pull < run, 'the images are pulled before the comparison');
+  assert.match(stepRun(serverSteps[pull]), /docker pull "\$image"/);
+  const command = stepRun(serverSteps[run]);
+  assert.match(command, /--out "\$RUNNER_TEMP\/bench-compare"\n/);
+  assert.doesNotMatch(servers, /\n            bench-compare\//);
+
+  // (d2) The comparison's command and the defaults that feed it.
+  for (const arg of ['--baseline-image "$BASELINE_IMAGE"', '--candidate-image "$CANDIDATE_IMAGE"',
+    '--trials "$TRIALS"', '--tag-events "${TAG_EVENTS:-100000}"']) {
+    assert.ok(command.includes(arg), arg);
+  }
+  const images = {
+    BASELINE_IMAGE: "${{ inputs.baseline_image || 'postgres:18.6-alpine' }}",
+    CANDIDATE_IMAGE: "${{ inputs.candidate_image || 'postgres:19.0-alpine' }}",
+  };
+  assert.deepEqual(stepEnv(serverSteps[run]), {
+    TRIALS: "${{ inputs.trials || '3' }}", TAG_EVENTS: '${{ inputs.tag_events }}', ...images,
+  });
+  assert.deepEqual(stepEnv(serverSteps[pull]), images);
+
+  // (e) Both jobs keep their results, whatever happened.
+  for (const [name, dir] of [['compare', 'bench-compare'], ['compare-servers', '${{ runner.temp }}/bench-compare']]) {
+    const last = jobSteps(jobs.get(name)).at(-1);
+    assert.match(last, /^      - uses: actions\/upload-artifact@v6\n        if: always\(\)\n/, name);
+    for (const part of ['raw', 'logs', 'summary.json', 'summary.md']) {
+      assert.ok(last.includes(`\n            ${dir}/${part}\n`) || last.endsWith(`\n            ${dir}/${part}`), `${name}: ${part}`);
+    }
+  }
 });

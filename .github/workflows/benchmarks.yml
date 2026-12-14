@@ -1,20 +1,43 @@
 ## Benchmark comparison (issue #190, docs/performance.md "Comparing two
-## commits"), weekly and on demand.
+## commits" and "Comparing two Postgres servers"), weekly and on demand.
 ##
+## Two modes, chosen by the dispatch input `mode`:
+##
+## commits (the weekly run, and a dispatch's default): job `compare`.
 ## scripts/bench/compare.mjs builds a baseline and a candidate commit's
 ## benchmark binaries in release mode, then runs a representative set of
 ## the `#[ignore]`d benchmarks on both for several trials, alternating
 ## which commit goes first, against one disposable Postgres with fixed,
-## durable settings. Performance deltas are informational: the job fails
-## only when a run skipped, crashed, lost a workload or ran on a
-## non-durable server, or the two commits' benchmark versions differ. The
-## comparison is in the job summary; raw samples, logs and summary.json
-## are in the `bench-compare-*` artifact.
+## durable settings: postgres:19.0, the tag pinning the minor. Before issue
+## #262 that server was Postgres 17.6; weekly numbers from before the
+## switch are not comparable with later ones. Performance deltas are
+## informational: the job fails only when a run skipped, crashed, lost a
+## workload or ran on a non-durable server, or the two commits' benchmark
+## versions differ. The comparison is in the job summary; raw samples,
+## logs and summary.json are in the `bench-compare-*` artifact.
 ##
 ## The weekly run compares main with main as it was seven days earlier.
 ## GitHub's runners are shared and noisy: a "slower" verdict here is a
 ## reason to look, not evidence of a regression, until enough runs have
 ## shown how much the same commit varies on them.
+##
+## servers (manual dispatch only; the scheduled run never takes it): job
+## `compare-servers` compares the dispatched ref on two Postgres images,
+## by default postgres:18.6-alpine and postgres:19.0-alpine with a
+## 100,000-event tag_read_bench history (issue #208's run,
+## docs/benchmarks/postgres-18-vs-19). It pulls both images first, because
+## compare.mjs never pulls, and keeps its results in the
+## `bench-compare-servers-*` artifact and the job summary. Its runtime on a
+## runner is estimated, not measured: about 10 minutes of each trial are
+## fixed statistics settles, the rest depends on the machine. It is capped
+## at 240 minutes; a timeout means lowering `trials` or `tag_events`.
+##
+## Inputs of the other mode fail the job: the commits and candidate_env in
+## mode servers, the images and tag_events in mode commits.
+##
+## The concurrency group runs one comparison at a time. GitHub keeps only
+## one pending run per group, so a dispatch queued behind a running
+## comparison is replaced by a later schedule or dispatch.
 
 name: Benchmarks
 
@@ -23,12 +46,19 @@ on:
     - cron: "17 4 * * 1"
   workflow_dispatch:
     inputs:
+      mode:
+        description: "commits compares two commits on postgres:19.0; servers compares the dispatched ref on two Postgres images"
+        type: choice
+        options:
+          - commits
+          - servers
+        default: commits
       baseline:
-        description: "Baseline commit, tag or branch (default: the candidate as it was 7 days ago)"
+        description: "Mode commits only. Baseline commit, tag or branch (default: the candidate as it was 7 days ago)"
         required: false
         default: ""
       candidate:
-        description: "Candidate commit, tag or branch (default: the dispatched ref)"
+        description: "Mode commits only. Candidate commit, tag or branch (default: the dispatched ref)"
         required: false
         default: ""
       trials:
@@ -36,7 +66,19 @@ on:
         required: false
         default: "3"
       candidate_env:
-        description: "Space-separated K=V for the candidate's runs, e.g. SKILJ_BENCH_SLOWDOWN_US=1000 SKILJ_BENCH_LATENCY_MS=2"
+        description: "Mode commits only. Space-separated K=V for the candidate's runs, e.g. SKILJ_BENCH_SLOWDOWN_US=1000 SKILJ_BENCH_LATENCY_MS=2"
+        required: false
+        default: ""
+      baseline_image:
+        description: "Mode servers only. Baseline Docker Hub image the job pulls (default: postgres:18.6-alpine)"
+        required: false
+        default: ""
+      candidate_image:
+        description: "Mode servers only. Candidate Docker Hub image the job pulls (default: postgres:19.0-alpine)"
+        required: false
+        default: ""
+      tag_events:
+        description: "Mode servers only. tag_read_bench's history size (default: 100000)"
         required: false
         default: ""
 
@@ -49,6 +91,8 @@ concurrency:
 
 jobs:
   compare:
+    # On a schedule `inputs` is empty, so this job runs.
+    if: inputs.mode != 'servers'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -59,6 +103,27 @@ jobs:
         with:
           # Both commits are checked out as worktrees of this clone.
           fetch-depth: 0
+      - name: Check inputs
+        shell: bash
+        env:
+          BASELINE_IMAGE: ${{ inputs.baseline_image }}
+          CANDIDATE_IMAGE: ${{ inputs.candidate_image }}
+          TAG_EVENTS: ${{ inputs.tag_events }}
+        run: |
+          fail=0
+          if [ -n "$BASELINE_IMAGE" ]; then
+            echo "::error::baseline_image applies to mode servers only"
+            fail=1
+          fi
+          if [ -n "$CANDIDATE_IMAGE" ]; then
+            echo "::error::candidate_image applies to mode servers only"
+            fail=1
+          fi
+          if [ -n "$TAG_EVENTS" ]; then
+            echo "::error::tag_events applies to mode servers only"
+            fail=1
+          fi
+          exit "${fail:-0}"
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v5
         with:
@@ -67,11 +132,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Fixed and durable: a comparison is only as good as the server not
-      # changing under it. The image tag pins the minor version.
+      # changing under it. The image tag pins Postgres 19's minor version.
       - name: Start Postgres
         run: |
           docker run -d --name bench-postgres -p 5432:5432 --shm-size=1g \
-            -e POSTGRES_PASSWORD=postgres postgres:17.6 \
+            -e POSTGRES_PASSWORD=postgres postgres:19.0 \
             -c fsync=on -c synchronous_commit=on -c full_page_writes=on \
             -c shared_buffers=512MB -c max_connections=200
           for _ in $(seq 60); do
@@ -126,3 +191,96 @@ jobs:
             bench-compare/logs
             bench-compare/summary.json
             bench-compare/summary.md
+
+  compare-servers:
+    # Only a dispatch has inputs, so the scheduled run never takes this job.
+    if: inputs.mode == 'servers'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check inputs
+        shell: bash
+        env:
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE_ENV: ${{ inputs.candidate_env }}
+        # candidate_env is refused because both servers run the same
+        # binaries: an environment on one side would confound the servers.
+        run: |
+          fail=0
+          if [ -n "$BASELINE" ]; then
+            echo "::error::baseline applies to mode commits only"
+            fail=1
+          fi
+          if [ -n "$CANDIDATE" ]; then
+            echo "::error::candidate applies to mode commits only"
+            fail=1
+          fi
+          if [ -n "$CANDIDATE_ENV" ]; then
+            echo "::error::candidate_env applies to mode commits only"
+            fail=1
+          fi
+          exit "${fail:-0}"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # compare.mjs runs `docker run --pull never`, so the images are pulled
+      # here, from Docker Hub as the commits job's server is.
+      - name: Pull images
+        env:
+          BASELINE_IMAGE: ${{ inputs.baseline_image || 'postgres:18.6-alpine' }}
+          CANDIDATE_IMAGE: ${{ inputs.candidate_image || 'postgres:19.0-alpine' }}
+        run: |
+          for image in "$BASELINE_IMAGE" "$CANDIDATE_IMAGE"; do
+            pulled=0
+            for wait in 5 15 0; do
+              if docker pull "$image"; then
+                pulled=1
+                break
+              fi
+              if [ "$wait" -gt 0 ]; then
+                sleep "$wait"
+              fi
+            done
+            if [ "$pulled" -ne 1 ]; then
+              echo "::error::could not pull $image"
+              exit 1
+            fi
+          done
+          df -h /
+      # The output sits outside the checkout (and outside target/, which
+      # rust-cache saves), so the report doesn't call the checkout dirty.
+      # Server mode implies --require-durable; --run-timeout stays at its
+      # 60-minute default.
+      - name: Compare
+        env:
+          TRIALS: ${{ inputs.trials || '3' }}
+          TAG_EVENTS: ${{ inputs.tag_events }}
+          BASELINE_IMAGE: ${{ inputs.baseline_image || 'postgres:18.6-alpine' }}
+          CANDIDATE_IMAGE: ${{ inputs.candidate_image || 'postgres:19.0-alpine' }}
+        run: |
+          node scripts/bench/compare.mjs --baseline-image "$BASELINE_IMAGE" --candidate-image "$CANDIDATE_IMAGE" \
+            --trials "$TRIALS" --tag-events "${TAG_EVENTS:-100000}" --out "$RUNNER_TEMP/bench-compare"
+      - name: Disk
+        if: always()
+        run: |
+          df -h /
+          docker system df
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: bench-compare-servers-${{ github.run_id }}
+          retention-days: 30
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/bench-compare/raw
+            ${{ runner.temp }}/bench-compare/logs
+            ${{ runner.temp }}/bench-compare/summary.json
+            ${{ runner.temp }}/bench-compare/summary.md
