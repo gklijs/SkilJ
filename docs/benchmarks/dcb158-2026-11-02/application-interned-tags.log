@@ -7,7 +7,7 @@
 
 running 1 test
 Postgres settings: [("fsync", "on"), ("full_page_writes", "on"), ("server_version", "18.6 (Debian 18.6-1.pgdg13+2)"), ("synchronous_commit", "on")]
-skilj: no active superadmin Role exists yet - bootstrap secret (use once, via the createSuperadmin GraphQL mutation): 74e7eae699ac23bc0c04317912a9613793605ffa772bbedd2a6712318f2cabf1
+skilj: no active superadmin Role exists yet - bootstrap secret (use once, via the createSuperadmin GraphQL mutation): <redacted>
 round trip to Postgres +0 ms, 1 instance(s), 800 commands per scenario
 spread     8 workers   1 a call    548 cmd/s  p50   13.0 ms  p99   32.8 ms | batch   4.0  lock wait    4.4 ms | per cmd in lock: decide   290 us (delta query   262 us,  25%)  seq    0 us  persist   596 us  commit   798 us | before lock: read   661 us (    0 events)  decide     4 us  slowest read   14.9 ms  slowest decide   0.09 ms | decided again under lock    0 times, slowest   0.00 ms
 --- round 1 ---
