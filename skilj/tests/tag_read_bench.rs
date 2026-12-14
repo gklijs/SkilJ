@@ -8,9 +8,11 @@
 //! (`DATABASE_URL` to run against a server of your own, otherwise the
 //! embedded one; `SKILJ_BENCH_EVENTS` for another history size.) The
 //! history is written with one `INSERT ... SELECT`, not through commands:
-//! what is measured is reading it. Every event carries an `account` and a
-//! `customer` tag and is one of three types. One account is long-lived,
-//! with a tenth of the history; every other account has ten events.
+//! what is measured is reading it. The write prints its time per phase (the
+//! events with their tag trigger, the stored commands, the vacuum) and in
+//! total. Every event carries an `account` and a `customer` tag and is one
+//! of three types. One account is long-lived, with a tenth of the history;
+//! every other account has ten events.
 //!
 //! Each row is the median of several runs of one read, through the public
 //! function a command or `queryEvents` reaches it by, with an empty event
@@ -193,9 +195,15 @@ async fn bounded_context(database_url: &str, pool: &Pool) -> (Skilj, String) {
 /// `events` events: every tenth of the hot account, the rest ten per
 /// account; the types cycle; `customer` is `cust-` the account number
 /// modulo 20,000. Sequences 1..=events. And a stored `Deposit` command per
-/// event with the same tags, as a bounded context accumulates.
+/// event with the same tags, as a bounded context accumulates. Prints the
+/// time of each phase: the events (with the tag trigger), the commands, and
+/// the sequence update and vacuum.
 async fn write_history(pool: &Pool, bc: &str, events: i64) {
     let schema = format!("\"bc_{bc}\"");
+    let phase = |name: &str, started: Instant| {
+        println!("  {name}: {:.1} s", started.elapsed().as_secs_f64());
+    };
+    let started = Instant::now();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH g AS (SELECT s, \
             CASE WHEN s % 10 = 0 THEN '{HOT}' ELSE 'acc-' || (s / 10) END AS account, \
@@ -214,6 +222,8 @@ async fn write_history(pool: &Pool, bc: &str, events: i64) {
     .execute(pool)
     .await
     .unwrap();
+    phase("events", started);
+    let started = Instant::now();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {schema}.commands (external_id, command_type_name, payload, \
             metadata_type, metadata_version, metadata_client_id, metadata_created_at, \
@@ -224,6 +234,8 @@ async fn write_history(pool: &Pool, bc: &str, events: i64) {
     .execute(pool)
     .await
     .unwrap();
+    phase("commands", started);
+    let started = Instant::now();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {schema}.sequence SET next_value = $1"
     )))
@@ -239,6 +251,7 @@ async fn write_history(pool: &Pool, bc: &str, events: i64) {
         .await
         .unwrap();
     }
+    phase("vacuum", started);
 }
 
 fn tag(key: &str, value: &str) -> Tag {

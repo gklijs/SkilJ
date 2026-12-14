@@ -2306,7 +2306,9 @@ pub async fn ensure_registrations_generation<'e>(
 /// statement (docs/architecture.md §245, §268). The patch asks the server
 /// its major in SQL, with the same expression as
 /// [`server_major`](super::server_major), and replaces a function of the
-/// other variant - a bounded context `pg_upgrade`d from 18, say - with
+/// other variant - a bounded context `pg_upgrade`d from 18, say - or one
+/// from before both variants expanded a statement's tags once (without the
+/// marker `tags expanded once (#258)`, docs/architecture.md §270) with
 /// `CREATE OR REPLACE FUNCTION` alone, which locks no table. Later
 /// version-specific SQL asks the same way.
 #[tracing::instrument(skip_all)]

@@ -37,7 +37,7 @@ pub(super) fn migrator() -> Migrator {
 /// A function whose body differs between PostgreSQL majors has its hash
 /// for each: the line ends in one or more ` N:<hash>` tokens, each meaning
 /// "from major N on, the hash is `<hash>`" (`function index_event_tags()
-/// aceb6839ec2c 19:5c06ac16e1e5`, docs/architecture.md §249, §268).
+/// fa539b837bd6 19:aefe4c37f131`, docs/architecture.md §249, §268).
 /// [`expected_bounded_context_shape`] resolves them for one major.
 pub const EXPECTED_BOUNDED_CONTEXT_SHAPE: &str = include_str!("sql/bounded_context_shape.txt");
 

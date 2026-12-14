@@ -605,6 +605,10 @@ sequence's record every 32 identity values, since every tag calls `nextval`),
 under 1%. After the runs every event had both its references, and each
 reference the dictionary row of one of its event's tags.
 
+Both function bodies measured here were changed afterwards to expand a
+statement's tags once (docs/architecture.md §270); that section has single
+appends measured again with the new bodies on 18.6 and 19.0.
+
 ## Knobs
 
 All on `SkiljBuilder`:

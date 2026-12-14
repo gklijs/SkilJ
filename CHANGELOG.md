@@ -418,6 +418,18 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- Appending many events in one statement - a large command batch, or a
+  bulk `INSERT ... SELECT` into `events` - no longer slows down
+  quadratically in the tag-index trigger, which read every distinct tag of
+  the statement again for each of its events: the tag read benchmark's
+  1,000,000 events in one insert take 40 s on PostgreSQL 18.6 instead of
+  not finishing in 27 minutes, and a statement of 1,024 events 74 ms
+  instead of 252 ms. Both
+  variants of the trigger function (15 to 18, and 19) are changed, and
+  startup replaces the function of existing bounded contexts without
+  locking `events`; released versions leave the new one alone. The
+  recorded bounded context shape has the new hashes (#258,
+  docs/architecture.md §270).
 - `build()` and `migrate` no longer fail with `SchemaUpgradeRequired`
   ("command_proposals_open_idempotency has an unexpected definition") when
   another instance hard-deletes a bounded context while the startup check of
