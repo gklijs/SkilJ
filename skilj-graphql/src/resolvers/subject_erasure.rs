@@ -112,6 +112,28 @@ pub fn field(n: &Naming) -> Field {
                 )
                 .await
                 .map_err(to_graphql_error)?;
+                // Post-destroy sweep: any concurrent POST /v1/parked-deliveries
+                // that took FOR SHARE on the active key row before our UPDATE
+                // locked it has committed by now and is removed here; anything
+                // arriving afterwards sees status = 'destroyed' and discards
+                // itself with 204 No Content. Log and continue if the sweep
+                // fails after the key is already destroyed.
+                if let Err(err) = skilj_core::db::delete_parked_deliveries_for_subject(
+                    &state.pool,
+                    &bounded_context_name,
+                    &subject_key,
+                    &subject_value,
+                )
+                .await
+                {
+                    tracing::error!(
+                        bounded_context = %bounded_context_name,
+                        subject_key = %subject_key,
+                        subject_value = %subject_value,
+                        error = %err,
+                        "post-destroy parked-delivery sweep failed after destroying encryption key"
+                    );
+                }
 
                 Ok(Some(FieldValue::owned_any(destroyed)))
             })

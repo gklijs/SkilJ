@@ -5688,6 +5688,17 @@ rule ListParkedDeliveries {
         ParkedDeliveries where bounded_context = access_mapping.bounded_context
             and (kind = null or this.kind = kind)
     ensures: ParkedDeliveriesListed(deliveries: page_after(matched, after, config.max_events_per_read))
+
+    @guidance
+        -- Parked requests are stored unencrypted, so rendering masks
+        -- sensitive fields unless granted and always masks private fields.
+        -- ExternalEvent sourceContent is defensively overwritten with
+        -- "[redacted]" when rules are absent or protect source content
+        -- (sensitive_fields, private_fields, or subject-encrypted blob_fields),
+        -- even for sensitive-granted callers. Non-object request_json on
+        -- protected/unresolvable rows, non-object payload on protected types,
+        -- and payload objects missing a declared sensitive/private path are
+        -- nulled wholesale rather than leaking unmasked PII.
 }
 
 rule ParkDelivery {
@@ -5727,6 +5738,20 @@ rule ParkDelivery {
                 last_failed_at: now,
                 cursor: parked_cursor(now, identifier)
             )
+
+    @guidance
+        -- Over REST (POST /v1/parked-deliveries), the presented token must be
+        -- active, its type must allow external creation or REST triggers, its
+        -- bounded context must be active, the request must match its route
+        -- shape, and any token scope must match the payload's plain owner tag
+        -- (failing closed when owner_tag_key is set) before any forgotten-
+        -- subject check runs. ExternalEvent sourceContent is redacted to
+        -- "[redacted]" before persistence whenever the EventType protects
+        -- source content. Inside the park transaction, any subject named in
+        -- request.payload (via sensitive_fields or subject-encrypted
+        -- blob_fields) has its encryption_keys rows locked FOR SHARE; if any
+        -- was destroyed at or after first_failed_at, the park discards the
+        -- delivery (204 No Content) without storing a row or pinning blobs.
 }
 
 rule RetryParkedDelivery {
@@ -5742,10 +5767,14 @@ rule RetryParkedDelivery {
     @guidance
         -- The redrive runs under the row's own identity: the original
         -- token for a bridge, and the original idempotency key where one
-        -- was recorded. A row whose request no longer decodes is refused
-        -- as an invalid parked delivery rather than panicking. A
-        -- concurrent retry is refused as already in progress rather than
-        -- running twice.
+        -- was recorded. For all four delivery kinds (CrossContextRoute,
+        -- Deadline, ExternalEvent, and CommandTrigger), if any subject named
+        -- in the payload (via sensitive_fields or subject-encrypted
+        -- blob_fields) had its key destroyed at or after first_failed_at, the
+        -- delivery is discarded without redriving or provisioning a fresh key.
+        -- A row whose request no longer decodes is refused as an invalid
+        -- parked delivery rather than panicking. A concurrent retry is refused
+        -- as already in progress rather than running twice.
 }
 
 rule DiscardParkedDelivery {
@@ -9067,6 +9096,15 @@ rule ForgetSubject {
                 event.tags = without_key(event.tags, blind.tag_key)
             for command in key.bounded_context.commands where Tag(key: blind.erasure_subject_tag, value: key.subject_value) in consistency_tags:
                 command.consistency_tags = without_key(command.consistency_tags, blind.tag_key)
+
+    @guidance
+        -- Parked deliveries and deadlines holding unencrypted copies naming
+        -- the subject (via sensitive_fields, subject-encrypted blob_fields,
+        -- unredacted ExternalEvent sourceContent on protected or unresolvable
+        -- types, or non-object/subjectless poison requests on protected types)
+        -- are erased before key destruction, and parked deliveries are swept
+        -- again immediately after key destruction commits (serialized with
+        -- REST park writes via FOR SHARE on encryption_keys).
 }
 
 -- Master-key lifecycle (docs/architecture.md §129, §130). Only a
@@ -12807,7 +12845,11 @@ rule ReferenceBlob {
 -- A parked delivery or pending proposal replays its stored request later,
 -- without whoever uploaded, so it holds the blobs it names. The holder's row
 -- and its pins are written in one transaction: a stored holder always has its
--- blobs, and a failure stores neither. Forgetting a subject ignores pins.
+-- blobs, and a failure stores neither. Parked deliveries pin only valid
+-- references in declared blob_fields inside request.payload whose metadata
+-- and subject match (never sourceContent or undeclared keys; poison payloads
+-- still park without pinning or refreshing grace_from on incompatible blobs).
+-- Forgetting a subject ignores pins.
 rule PinBlob {
     when: PinBlob(blob)
     requires: blob.status != deleted
@@ -12867,6 +12909,8 @@ rule SetPayloadLimits {
         bounded_context.warn_payload_bytes = warn_payload_bytes
 }
 
--- A bridge's inbound message refused as too large is not parked: skilj will
--- never store it, and parking exists to retry what may yet succeed. The bridge
--- logs its identifier, counts it and moves past it, outside this specification.
+-- A bridge's inbound message refused as too large, or whose park call is
+-- permanently refused (archived context, disabled opt-in, scope mismatch,
+-- invalid/oversized park body), is not parked: skilj will never store it, and
+-- parking exists to retry what may yet succeed. The bridge logs its
+-- identifier, counts it and moves past it, outside this specification.

@@ -504,3 +504,15 @@ pub fn secret_matches(presented: &str, actual: &str) -> bool {
     }
     diff == 0
 }
+
+/// Whether raw `source_content` may expose sensitive, private, or
+/// subject-encrypted blob fields and must be redacted.
+pub fn protects_source_content(
+    sensitive_fields: &[SensitiveField],
+    private_fields: &[PrivateField],
+    blob_fields: &[crate::blob::BlobField],
+) -> bool {
+    !sensitive_fields.is_empty()
+        || !private_fields.is_empty()
+        || crate::blob::has_subject_encrypted_blob(blob_fields)
+}

@@ -104,8 +104,11 @@ Messages must be JSON.
 
 A message still over the limit is **not parked**: the bridge logs its
 identifier, counts it in `skilj.bridge.oversized_messages`, and moves past it.
-That message isn't in skilj anywhere. To recover it, raise the limit and resend
-it from the broker.
+Similarly, a permanent `POST /v1/parked-deliveries` refusal (archived context,
+disabled opt-in, scope mismatch, invalid park request) is logged, counted in
+`skilj.bridge.unparkable_messages`, and moved past instead of blocking the stream
+forever. That message isn't in skilj anywhere. To recover it, raise the limit or
+fix the configuration and resend it from the broker.
 
 ## When something is refused
 

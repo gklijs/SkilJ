@@ -888,3 +888,309 @@ fn forgetting_a_subject_forgets_its_pending_proposals() {
         assert_eq!(response["data"]["approveCommand"]["accepted"], true, "{response}");
     });
 }
+
+struct CustomerDocument;
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct CustomerDocumentPayload {
+    user_id: String,
+    doc: skilj_core::blob::BlobRef,
+}
+
+impl EventType for CustomerDocument {
+    type Payload = CustomerDocumentPayload;
+    const NAME: &'static str = "CustomerDocument";
+    fn external_creation_allowed() -> bool {
+        true
+    }
+    fn blob_fields() -> Vec<skilj_core::blob::BlobField> {
+        vec![skilj_core::blob::BlobField::with_subject(
+            "doc", "user", "user_id",
+        )]
+    }
+}
+
+struct UnprotectedInbound;
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct UnprotectedInboundPayload {
+    note: String,
+}
+
+impl EventType for UnprotectedInbound {
+    type Payload = UnprotectedInboundPayload;
+    const NAME: &'static str = "UnprotectedInbound";
+    fn external_creation_allowed() -> bool {
+        true
+    }
+}
+
+/// AC3 + OP-7: `forgetSubject` erases legacy `ExternalEvent` parked rows
+/// with unredacted PII in `sourceContent` (serialized JSON string or direct
+/// object) even when the payload resolves to another subject, non-object or
+/// subject-less poison payloads on protected types via `json_mentions`, and
+/// parked rows naming the subject through subject-encrypted `blob_fields`
+/// while preserving other subjects' rows.
+#[test]
+fn forgetting_a_subject_erases_legacy_source_content_non_object_and_blob_subject_parked_rows() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let database_url = test_database_url().await.unwrap();
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let admin_subject = unique_name("admin");
+        let admin_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: admin_subject.clone(),
+            name: "Admin".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &admin_role)
+            .await
+            .unwrap();
+        let bc_name = unique_name("erasure_parked");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+        let admin_mapping = RoleAccessMapping {
+            role: admin_role.clone(),
+            bounded_context: bc.clone(),
+            level: AccessLevel::Admin,
+            can_read_sensitive: false,
+            scope: None,
+            capabilities: Default::default(),
+            delegable: Default::default(),
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role_access_mapping(&pool, &admin_mapping)
+            .await
+            .unwrap();
+
+        let key_provider = skilj_core::encryption::InMemoryKeyProvider::from_bytes([42u8; 32]);
+        let key_service = skilj_core::encryption::KeyService::new(key_provider);
+        let (skilj, _) = Skilj::builder(database_url)
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(4))
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(bc_name.clone())
+            .event_type::<AccountOpened>()
+            .event_type::<CustomerDocument>()
+            .event_type::<UnprotectedInbound>()
+            .reconciliation_role(admin_subject.clone())
+            .key_provider(skilj_core::encryption::InMemoryKeyProvider::from_bytes(
+                [42u8; 32],
+            ))
+            .build()
+            .await
+            .unwrap();
+
+        skilj_core::db::get_or_create_encryption_key(&pool, &bc_name, "user", "42", &key_service)
+            .await
+            .unwrap();
+
+        let account_et = skilj_core::db::get_event_type(&pool, &bc_name, "AccountOpened")
+            .await
+            .unwrap()
+            .unwrap();
+        let doc_et = skilj_core::db::get_event_type(&pool, &bc_name, "CustomerDocument")
+            .await
+            .unwrap()
+            .unwrap();
+        let unprotected_et = skilj_core::db::get_event_type(&pool, &bc_name, "UnprotectedInbound")
+            .await
+            .unwrap()
+            .unwrap();
+        let account_token = skilj_core::access_control::create_external_event_token(
+            &admin_mapping,
+            &account_et,
+            generate_token_id(),
+            generate_token_secret(),
+            None,
+            test_now(),
+        )
+        .unwrap();
+        let doc_token = skilj_core::access_control::create_external_event_token(
+            &admin_mapping,
+            &doc_et,
+            generate_token_id(),
+            generate_token_secret(),
+            None,
+            test_now(),
+        )
+        .unwrap();
+        let unprotected_token = skilj_core::access_control::create_external_event_token(
+            &admin_mapping,
+            &unprotected_et,
+            generate_token_id(),
+            generate_token_secret(),
+            None,
+            test_now(),
+        )
+        .unwrap();
+        skilj_core::db::insert_external_event_token(&pool, &account_token)
+            .await
+            .unwrap();
+        skilj_core::db::insert_external_event_token(&pool, &doc_token)
+            .await
+            .unwrap();
+        skilj_core::db::insert_external_event_token(&pool, &unprotected_token)
+            .await
+            .unwrap();
+
+        let seed = |identifier: &'static str, token_id: &str, request_json: serde_json::Value| {
+            let pool = pool.clone();
+            let bc_name = bc_name.clone();
+            let token_id = token_id.to_string();
+            async move {
+                skilj_core::db::insert_parked_delivery(
+                    &pool,
+                    &bc_name,
+                    "kafka-inbound",
+                    skilj_core::db::ParkedDeliveryKind::ExternalEvent,
+                    identifier,
+                    Some(&token_id),
+                    None,
+                    None,
+                    &request_json,
+                    "timed out",
+                    1,
+                    test_now(),
+                    test_now(),
+                )
+                .await
+                .unwrap()
+                .id
+            }
+        };
+
+        // Legacy unredacted sourceContent (serialized JSON string & direct object),
+        // even though payload names user 43.
+        seed(
+            "legacy-str",
+            &account_token.id,
+            json!({
+                "payload": { "email": "other@example.com", "user_id": "43" },
+                "sourceContent": r#"{"email":"p@x","user_id":"42"}"#,
+            }),
+        )
+        .await;
+        seed(
+            "legacy-obj",
+            &account_token.id,
+            json!({
+                "payload": { "email": "other@example.com", "user_id": "43" },
+                "sourceContent": { "user_id": "42" },
+            }),
+        )
+        .await;
+        // Redacted sourceContent with payload resolving to another subject (even if
+        // email field happens to equal "42"): must be kept.
+        let kept_redacted = seed(
+            "kept-redacted",
+            &account_token.id,
+            json!({
+                "payload": { "email": "42", "user_id": "43" },
+                "sourceContent": "[redacted]",
+            }),
+        )
+        .await;
+        // OP-7: non-object payload (from parked_payload) & object missing subject_field.
+        seed(
+            "non-object",
+            &account_token.id,
+            json!({
+                "payload": "42",
+                "sourceContent": "[redacted]",
+            }),
+        )
+        .await;
+        seed(
+            "missing-subject",
+            &account_token.id,
+            json!({
+                "payload": { "wrong_field": "42" },
+                "sourceContent": "[redacted]",
+            }),
+        )
+        .await;
+        // Subject-encrypted blob_fields only (no sensitive_fields).
+        seed(
+            "blob-42",
+            &doc_token.id,
+            json!({
+                "payload": {
+                    "user_id": "42",
+                    "doc": { "$blob": "b1", "sha256": "aa", "size": 1, "media_type": "text/plain" }
+                },
+                "sourceContent": "[redacted]",
+            }),
+        )
+        .await;
+        let kept_blob = seed(
+            "blob-43",
+            &doc_token.id,
+            json!({
+                "payload": {
+                    "user_id": "43",
+                    "doc": { "$blob": "b2", "sha256": "bb", "size": 1, "media_type": "text/plain" }
+                },
+                "sourceContent": "[redacted]",
+            }),
+        )
+        .await;
+        // CODE-1: unprotected ExternalEvent rows legitimately store raw sourceContent
+        // and must survive forgetSubject for unrelated subjects even when sourceContent
+        // or payload happens to contain that string.
+        let kept_unprotected = seed(
+            "unprotected-raw-source",
+            &unprotected_token.id,
+            json!({
+                "payload": { "note": "42" },
+                "sourceContent": r#"{"note":"42"}"#,
+            }),
+        )
+        .await;
+
+        let graphql_router = skilj.graphql_router().await.unwrap();
+        let jwt = sign_jwt(&admin_subject);
+        let response = graphql_request(
+            &graphql_router,
+            &jwt,
+            FORGET_SUBJECT_MUTATION,
+            json!({ "bc": bc_name, "subjectKey": "user", "subjectValue": "42" }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response:?}");
+
+        let mut remaining: Vec<String> = skilj_core::db::list_parked_deliveries(&pool, &bc_name)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        remaining.sort();
+        let mut expected = vec![kept_redacted, kept_blob, kept_unprotected];
+        expected.sort();
+        assert_eq!(remaining, expected);
+    });
+}

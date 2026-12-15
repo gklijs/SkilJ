@@ -1119,7 +1119,9 @@ pub(super) async fn resolve_if_subject_forgotten(
                 }
             }
         };
-        if command_type.sensitive_fields.is_empty() {
+        if command_type.sensitive_fields.is_empty()
+            && !crate::blob::has_subject_encrypted_blob(&command_type.blob_fields)
+        {
             return Ok(false);
         }
         subject_forgotten_since(pool, command_type, &row.payload, row.created_at).await

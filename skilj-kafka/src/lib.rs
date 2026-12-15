@@ -62,7 +62,13 @@
 //!   (`report_parked_delivery`) and the offset is committed anyway -
 //!   without that, a poison message would block this mapping's own
 //!   durable commit point forever, redelivering an ever-growing backlog
-//!   on every future restart.
+//!   on every future restart. If `POST /v1/parked-deliveries` answers with a
+//!   permanent park refusal (archived context, disabled opt-in, owner-scope
+//!   mismatch, invalid/oversized park request), the message is logged, counted
+//!   via `skilj_bridge::record_unparkable_message`, and committed past rather
+//!   than stalling the partition forever; credential/auth (`401`,
+//!   `token_not_active`, `wrong_token_variant`), `5xx`, and transport errors
+//!   stay uncommitted and retry.
 //! - **Outbound**: an event that keeps failing to produce is retried with
 //!   backoff across [`produce_once`] calls (state threaded through
 //!   [`OutboundRetryState`]), same as inbound - but the default policy is
@@ -275,6 +281,16 @@ impl skilj_bridge::BridgeError for BridgeError {
 
     fn is_permanent(&self) -> bool {
         matches!(self, BridgeError::MalformedPayload(_))
+    }
+
+    fn is_permanent_park_refusal(&self) -> bool {
+        match self {
+            BridgeError::SkiljStatus { status, body } => {
+                skilj_bridge::permanent_park_refusal(*status, body)
+            }
+            BridgeError::OtherSkilj(err) => err.is_permanent_park_refusal(),
+            _ => false,
+        }
     }
 }
 
@@ -931,6 +947,14 @@ async fn dispatch_with_retry(
                 )
                 .await
                 {
+                    if report_err.is_permanent_park_refusal() {
+                        skilj_bridge::record_unparkable_message(
+                            "kafka",
+                            &identifier,
+                            &report_err.to_string(),
+                        );
+                        return Handled::Commit;
+                    }
                     report_attempt = report_attempt.saturating_add(1);
                     tracing::error!(
                         topic,
@@ -1011,7 +1035,11 @@ async fn dispatch_with_retry(
 /// `retry_policy`'s backoff, logged each time) until it succeeds, and
 /// nothing after this message in its partition is dispatched meanwhile:
 /// offsets are cumulative, so committing any later message would commit
-/// past this one and lose it (docs/architecture.md §97).
+/// past this one and lose it (docs/architecture.md §97). If the report
+/// fails with a permanent park refusal (`is_permanent_park_refusal`), the
+/// unparkable message is logged via `skilj_bridge::record_unparkable_message`
+/// and committed past so the partition does not wedge indefinitely, while
+/// credential/auth, `5xx`, and transport errors still keep retrying.
 /// An unmapped topic or an empty payload is logged and skipped - not
 /// silently swallowed, but also not something retrying could ever fix.
 /// Neither is committed here: an unmapped topic's messages stay
@@ -1237,5 +1265,34 @@ pub async fn run_inbound_until_with(
                 commit(consumer, msg);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_error_classifies_permanent_park_refusals() {
+        let err = BridgeError::SkiljStatus {
+            status: reqwest::StatusCode::CONFLICT,
+            body: r#"{"code":"bounded_context_archived"}"#.to_string(),
+        };
+        assert!(err.is_permanent_park_refusal());
+        let wrapped = BridgeError::from(skilj_bridge::SkiljError::SkiljStatus {
+            status: reqwest::StatusCode::FORBIDDEN,
+            body: r#"{"code":"grant_scope_mismatch"}"#.to_string(),
+        });
+        assert!(wrapped.is_permanent_park_refusal());
+        let retryable = BridgeError::SkiljStatus {
+            status: reqwest::StatusCode::FORBIDDEN,
+            body: r#"{"code":"token_not_active"}"#.to_string(),
+        };
+        assert!(!retryable.is_permanent_park_refusal());
+        assert!(!BridgeError::SkiljStatus {
+            status: reqwest::StatusCode::UNAUTHORIZED,
+            body: r#"{"code":"unrecognised_credential"}"#.to_string(),
+        }
+        .is_permanent_park_refusal());
     }
 }

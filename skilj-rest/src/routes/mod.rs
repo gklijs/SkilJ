@@ -2002,40 +2002,75 @@ async fn post_parked_deliveries(
     State(state): State<AppState>,
     credential: BearerCredential,
     Json(body): Json<ParkedDeliveryRequest>,
-) -> Result<impl IntoResponse, RestError> {
+) -> Result<Response, RestError> {
     // Nothing downstream re-checks the token's own status -
-    // `insert_parked_delivery` is a plain write, not a skilj-core rule - so
-    // this route relies on `resolve_token` refusing a revoked credential.
-    // `request` is checked against
-    // the exact body shape its kind's original route takes (the same
-    // DTOs, not a copy), since `retryParkedDelivery` later decodes it as
-    // exactly that.
-    let (bounded_context_name, access_token_id, kind, shape_check) = match body.kind {
+    // `insert_parked_delivery_holding_blobs` is a plain write, not a
+    // skilj-core rule - so this route checks token status, opt-in flags,
+    // active bounded context, request shape, and owner scope before touching
+    // the database (including before any forgotten-subject lookup).
+    let mut request = body.request;
+    let (
+        bounded_context_name,
+        access_token_id,
+        kind,
+        sensitive_fields,
+        blob_fields,
+        redacted_source_content,
+    ) = match body.kind {
         ParkedDeliveryKindRequest::ExternalEvent => {
             let token = resolve_token::<ExternalEventToken>(&state, &credential).await?;
+            event_store::check_external_event_token_access(&token)?;
+            let parsed =
+                serde_json::from_value::<ExternalEventRequest>(request.clone()).map_err(|e| {
+                    skilj_core::error::Error::from(
+                        event_store::Error::InvalidParkedDeliveryRequest(e.to_string()),
+                    )
+                })?;
+            let payload = parsed.payload.to_string();
+            event_store::check_plain_owner_scope(
+                &token.event_type.tag_mappings,
+                token.event_type.owner_tag_key.as_deref(),
+                token.scope.as_deref(),
+                &payload,
+            )?;
+            let redacted =
+                event_store::protect_source_content(&token.event_type, parsed.source_content);
             (
                 token.event_type.bounded_context.name,
                 token.id,
                 db::ParkedDeliveryKind::ExternalEvent,
-                serde_json::from_value::<ExternalEventRequest>(body.request.clone()).map(|_| ()),
+                token.event_type.sensitive_fields,
+                token.event_type.blob_fields,
+                Some(redacted),
             )
         }
         ParkedDeliveryKindRequest::CommandTrigger => {
             let token = resolve_token::<CommandToken>(&state, &credential).await?;
+            event_store::check_command_token_access(&token)?;
+            let parsed =
+                serde_json::from_value::<CommandTriggerRequest>(request.clone()).map_err(|e| {
+                    skilj_core::error::Error::from(
+                        event_store::Error::InvalidParkedDeliveryRequest(e.to_string()),
+                    )
+                })?;
+            let payload = parsed.payload.to_string();
+            event_store::check_plain_owner_scope(
+                &token.command_type.tag_mappings,
+                token.command_type.owner_tag_key.as_deref(),
+                token.scope.as_deref(),
+                &payload,
+            )?;
             (
                 token.command_type.bounded_context.name,
                 token.id,
                 db::ParkedDeliveryKind::CommandTrigger,
-                serde_json::from_value::<CommandTriggerRequest>(body.request.clone()).map(|_| ()),
+                token.command_type.sensitive_fields,
+                token.command_type.blob_fields,
+                None,
             )
         }
     };
-    shape_check.map_err(|e| {
-        skilj_core::error::Error::from(event_store::Error::InvalidParkedDeliveryRequest(
-            e.to_string(),
-        ))
-    })?;
-    let mut request = body.request;
+
     if let Some(idempotency_key) = body.idempotency_key {
         event_store::reject_reserved_idempotency_key(Some(&idempotency_key))?;
         // docs/architecture.md §175: an external event's key and its
@@ -2048,9 +2083,20 @@ async fn post_parked_deliveries(
             )
             .into());
         }
-        // An object: it just parsed as `CommandTriggerRequest` or
-        // `ExternalEventRequest`.
-        request["idempotencyKey"] = serde_json::Value::String(idempotency_key);
+        if let Some(obj) = request.as_object_mut() {
+            obj.insert(
+                "idempotencyKey".to_string(),
+                serde_json::Value::String(idempotency_key),
+            );
+        }
+    }
+    if let Some(source_content) = redacted_source_content {
+        if let Some(obj) = request.as_object_mut() {
+            obj.insert(
+                "sourceContent".to_string(),
+                serde_json::Value::String(source_content),
+            );
+        }
     }
 
     // A retry replays this request here, without the bridge that uploaded
@@ -2062,6 +2108,8 @@ async fn post_parked_deliveries(
         kind,
         &body.identifier,
         Some(&access_token_id),
+        &sensitive_fields,
+        &blob_fields,
         &request,
         &body.error,
         body.attempt_count,
@@ -2070,8 +2118,12 @@ async fn post_parked_deliveries(
     )
     .await?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(ParkedDeliveryResponse { id: delivery.id }),
-    ))
+    match delivery {
+        Some(delivery) => Ok((
+            StatusCode::CREATED,
+            Json(ParkedDeliveryResponse { id: delivery.id }),
+        )
+            .into_response()),
+        None => Ok(StatusCode::NO_CONTENT.into_response()),
+    }
 }

@@ -140,6 +140,28 @@ impl CommandType for ApprovedFiling {
     }
 }
 
+struct InboundForCustomer;
+impl EventType for InboundForCustomer {
+    type Payload = FiledPayload;
+    const NAME: &'static str = "InboundForCustomer";
+    fn external_creation_allowed() -> bool {
+        true
+    }
+    fn direct_creation_allowed() -> bool {
+        true
+    }
+    fn event_read_allowed() -> bool {
+        true
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::with_subject(
+            "document",
+            "customer",
+            "customer_id",
+        )]
+    }
+}
+
 struct Scoped;
 impl EventType for Scoped {
     type Payload = FiledPayload;
@@ -549,6 +571,7 @@ async fn setup_with(idp: Option<IdpConfig>) -> Setup {
         .event_type::<Filed>()
         .event_type::<FiledPrivately>()
         .event_type::<FiledForCustomer>()
+        .event_type::<InboundForCustomer>()
         .event_type::<Scoped>()
         .event_type::<Inbound>()
         .command_type::<ApprovedFiling>()
@@ -999,6 +1022,8 @@ fn collection_takes_orphans_and_spares_what_is_referenced_or_pinned() {
             db::ParkedDeliveryKind::ExternalEvent,
             "t:0:1",
             Some("token"),
+            &[],
+            &[BlobField::new("document")],
             &json!({"payload": {"document": pinned}}),
             "refused",
             1,
@@ -1006,6 +1031,7 @@ fn collection_takes_orphans_and_spares_what_is_referenced_or_pinned() {
             now(),
         )
         .await
+        .unwrap()
         .unwrap();
 
         // All three are past the grace period.
@@ -1725,5 +1751,237 @@ fn a_parked_delivery_that_cannot_pin_its_blob_is_not_stored() {
         report().await.unwrap();
         assert_eq!(count_rows(&setup, "parked_deliveries").await, 1);
         assert_eq!(count_rows(&setup, "blob_pins").await, 1);
+    });
+}
+
+#[test]
+fn post_parked_deliveries_only_pins_valid_declared_subject_matching_blobs() {
+    runtime().block_on(async {
+        if test_db().await.is_none() {
+            return;
+        }
+        let setup = setup().await;
+        let writer = setup.writer("InboundForCustomer").await;
+        let token = setup.external_token("InboundForCustomer").await;
+
+        let upload = |customer: &str, bytes: Vec<u8>| {
+            let setup = &setup;
+            let writer = &writer;
+            let query = format!("?subjectKey=customer&subjectValue={customer}");
+            async move {
+                let (status, body) = setup.upload(writer, &query, bytes).await;
+                assert_eq!(status, StatusCode::CREATED);
+                reference(&body)
+            }
+        };
+
+        let valid_declared = upload("c1", b"valid".to_vec()).await;
+        let in_source_content = upload("c2", b"source-smuggle".to_vec()).await;
+        let in_undeclared = upload("c2", b"undeclared-smuggle".to_vec()).await;
+        let wrong_subject = upload("c2", b"wrong-subject".to_vec()).await;
+        let wrong_metadata = upload("c1", b"wrong-meta".to_vec()).await;
+        let mut tampered_meta = wrong_metadata.clone();
+        tampered_meta.sha256 = "0000".to_string();
+
+        // Age every uploaded blob past the 24h orphan cutoff.
+        let old = now() - jiff::SignedDuration::from_hours(25);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE \"bc_{}\".blobs SET grace_from = $1",
+            setup.bc
+        )))
+        .bind(jiff_sqlx::ToSqlx::to_sqlx(old))
+        .execute(&setup.pool)
+        .await
+        .unwrap();
+
+        let park_report =
+            |identifier: &str, payload: serde_json::Value, source_content: serde_json::Value| {
+                let body = json!({
+                    "source": "kafka-inbound",
+                    "kind": "external_event",
+                    "identifier": identifier,
+                    "error": "refused",
+                    "attemptCount": 3,
+                    "firstFailedAt": now(),
+                    "request": {
+                        "payload": payload,
+                        "sourceContent": source_content.to_string(),
+                    },
+                });
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/parked-deliveries")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap()
+            };
+
+        // 1. Poison payload carrying valid declared blob, wrong_subject,
+        //    undeclared field, tampered metadata, and sourceContent ref.
+        let (status, body) = setup
+            .send(park_report(
+                "t:0:1",
+                json!({
+                    "customer_id": "c1",
+                    "document": valid_declared,
+                    "extra": in_undeclared,
+                    "list_attempt": [wrong_subject, tampered_meta],
+                }),
+                json!({ "smuggled": in_source_content }),
+            ))
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+
+        // 2. Declared field carrying wrong_subject + tampered_meta directly
+        //    still parks (poison message) without pinning either.
+        let (status, body) = setup
+            .send(park_report(
+                "t:0:2",
+                json!({
+                    "customer_id": "c1",
+                    "document": [wrong_subject, tampered_meta],
+                }),
+                json!("raw"),
+            ))
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+
+        // 3. Declared subject-encrypted field without subject_field in payload
+        //    still parks without pinning.
+        let missing_subject = upload("c1", b"no-subject".to_vec()).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE \"bc_{}\".blobs SET grace_from = $1 WHERE id = $2",
+            setup.bc
+        )))
+        .bind(jiff_sqlx::ToSqlx::to_sqlx(old))
+        .bind(&missing_subject.id)
+        .execute(&setup.pool)
+        .await
+        .unwrap();
+        let (status, _) = setup
+            .send(park_report(
+                "t:0:3",
+                json!({ "document": missing_subject }),
+                json!("raw"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // Only `valid_declared` has a pin; none of the others were pinned or
+        // had their grace_from refreshed, so collect_blobs removes all 5!
+        let pinned_ids: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT blob_id FROM \"bc_{}\".blob_pins",
+            setup.bc
+        )))
+        .fetch_all(&setup.pool)
+        .await
+        .unwrap();
+        assert_eq!(pinned_ids, vec![(valid_declared.id.clone(),)]);
+
+        for untouched in [
+            &in_source_content.id,
+            &in_undeclared.id,
+            &wrong_subject.id,
+            &wrong_metadata.id,
+            &missing_subject.id,
+        ] {
+            let (grace,): (jiff_sqlx::Timestamp,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT grace_from FROM \"bc_{}\".blobs WHERE id = $1",
+                setup.bc
+            )))
+            .bind(untouched)
+            .fetch_one(&setup.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                grace.to_jiff(),
+                old,
+                "grace_from must stay untouched for {untouched}"
+            );
+        }
+
+        let collected = setup.collect_at(now()).await;
+        assert_eq!(collected.orphans, 5);
+        assert_eq!(setup.state(&valid_declared.id).await, "pending");
+        for deleted in [
+            &in_source_content.id,
+            &in_undeclared.id,
+            &wrong_subject.id,
+            &wrong_metadata.id,
+            &missing_subject.id,
+        ] {
+            assert_eq!(setup.state(deleted).await, "deleted");
+        }
+
+        // 4. Forgotten subject at park time: valid uploaded blob is neither pinned
+        //    nor refreshed in grace_from, and no parked row is stored (204).
+        let forgotten_blob = upload("c3", b"forgotten".to_vec()).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE \"bc_{}\".blobs SET grace_from = $1 WHERE id = $2",
+            setup.bc
+        )))
+        .bind(jiff_sqlx::ToSqlx::to_sqlx(old))
+        .bind(&forgotten_blob.id)
+        .execute(&setup.pool)
+        .await
+        .unwrap();
+        let before_count = count_rows(&setup, "parked_deliveries").await;
+        let destroyed_at = now();
+        db::destroy_encryption_key(&setup.pool, &setup.bc, "customer", "c3", destroyed_at)
+            .await
+            .unwrap();
+        let park_forgotten = Request::builder()
+            .method("POST")
+            .uri("/v1/parked-deliveries")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "source": "kafka-inbound",
+                    "kind": "external_event",
+                    "identifier": "t:0:4",
+                    "error": "refused",
+                    "attemptCount": 3,
+                    "firstFailedAt": old,
+                    "request": {
+                        "payload": { "customer_id": "c3", "document": forgotten_blob },
+                        "sourceContent": "raw",
+                    },
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let (status, _) = setup.send(park_forgotten).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(count_rows(&setup, "parked_deliveries").await, before_count);
+        let (pins_for_forgotten,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM \"bc_{}\".blob_pins WHERE blob_id = $1",
+            setup.bc
+        )))
+        .bind(&forgotten_blob.id)
+        .fetch_one(&setup.pool)
+        .await
+        .unwrap();
+        assert_eq!(pins_for_forgotten, 0);
+        let (grace,): (jiff_sqlx::Timestamp,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT grace_from FROM \"bc_{}\".blobs WHERE id = $1",
+            setup.bc
+        )))
+        .bind(&forgotten_blob.id)
+        .fetch_one(&setup.pool)
+        .await
+        .unwrap();
+        assert_eq!(grace.to_jiff(), old);
     });
 }

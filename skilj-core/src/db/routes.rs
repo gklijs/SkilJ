@@ -499,9 +499,14 @@ pub async fn insert_parked_delivery<'e>(
 }
 
 /// [`insert_parked_delivery`] for a request a retry will replay here, without
-/// whoever uploaded its blobs (docs/architecture.md §239): holds them from
-/// collection, in one transaction with the row, so a stored delivery always
-/// has its blobs and a failure stores neither.
+/// whoever uploaded its blobs (docs/architecture.md §239): atomically checks
+/// whether any named subject was forgotten at or after `first_failed_at`
+/// (locking `encryption_keys` `FOR SHARE` so concurrent `forgetSubject`
+/// serializes with the insert), verifies and holds only valid declared blobs
+/// in `request_json["payload"]`, inserts the row, and pins those verified blobs.
+///
+/// Returns `Ok(None)` without writing or pinning when a named subject was
+/// forgotten at or after `first_failed_at`.
 #[allow(
     clippy::too_many_arguments,
     reason = "one parameter per value the statement or scan uses"
@@ -513,15 +518,39 @@ pub async fn insert_parked_delivery_holding_blobs(
     kind: ParkedDeliveryKind,
     identifier: &str,
     access_token_id: Option<&str>,
+    sensitive_fields: &[SensitiveField],
+    blob_fields: &[crate::blob::BlobField],
     request_json: &serde_json::Value,
     error: &str,
     attempt_count: i32,
     first_failed_at: Timestamp,
     last_failed_at: Timestamp,
-) -> crate::error::Result<ParkedDelivery> {
-    let ids = referenced_blob_ids(&request_json.to_string())?;
+) -> crate::error::Result<Option<ParkedDelivery>> {
+    let payload_value = match kind {
+        ParkedDeliveryKind::CrossContextRoute | ParkedDeliveryKind::Deadline => Some(request_json),
+        ParkedDeliveryKind::ExternalEvent | ParkedDeliveryKind::CommandTrigger => {
+            request_json.get("payload")
+        }
+    };
+    let (subjects, claims) = match payload_value {
+        Some(value) => {
+            let payload_json = value.to_string();
+            let subjects = try_protected_subjects(sensitive_fields, blob_fields, &payload_json)?;
+            let claims = claims_from_value(blob_fields, value);
+            (subjects, claims)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+
     let mut tx = pool.begin().await?;
-    hold_blobs_for_pin(&mut tx, bounded_context, &ids, last_failed_at).await?;
+    if lock_and_check_subjects_forgotten_since(&mut tx, bounded_context, &subjects, first_failed_at)
+        .await?
+    {
+        tx.rollback().await?;
+        return Ok(None);
+    }
+    let verified_ids =
+        filter_and_hold_blobs_for_pin(&mut tx, bounded_context, &claims, last_failed_at).await?;
     let delivery = insert_parked_delivery(
         &mut *tx,
         bounded_context,
@@ -543,11 +572,11 @@ pub async fn insert_parked_delivery_holding_blobs(
         bounded_context,
         BlobPinHolder::ParkedDelivery,
         &delivery.id,
-        &ids,
+        &verified_ids,
     )
     .await?;
     crate::db::commit(tx).await?;
-    Ok(delivery)
+    Ok(Some(delivery))
 }
 
 /// Every parked delivery in `bounded_context`, in page order (see
@@ -863,6 +892,29 @@ pub async fn delete_parked_deliveries_for_subject(
     }
 }
 
+fn unredacted_source_content_mentions(delivery: &ParkedDelivery, subject_value: &str) -> bool {
+    if delivery.kind != ParkedDeliveryKind::ExternalEvent {
+        return false;
+    }
+    let Some(source_content) = delivery.request_json.get("sourceContent") else {
+        return false;
+    };
+    if source_content.as_str() == Some("[redacted]") {
+        return false;
+    }
+    if json_mentions(source_content, subject_value) {
+        return true;
+    }
+    if let Some(raw) = source_content.as_str() {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
+            if json_mentions(&parsed, subject_value) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(super) async fn parked_delivery_references_subject(
     pool: &Pool,
     rules_cache: &mut ParkedPayloadRulesCache,
@@ -871,13 +923,36 @@ pub(super) async fn parked_delivery_references_subject(
     subject_value: &str,
 ) -> crate::error::Result<bool> {
     let rules = rules_cache.get(pool, delivery).await?;
+    if rules
+        .as_ref()
+        .is_none_or(ParkedPayloadRules::protects_source_content)
+        && unredacted_source_content_mentions(delivery, subject_value)
+    {
+        return Ok(true);
+    }
     Ok(match (rules, parked_delivery_payload(delivery)) {
         (Some(rules), Some(payload)) => {
-            let payload = serde_json::to_string(payload)
+            let has_protected_fields = !rules.sensitive_fields.is_empty()
+                || crate::blob::has_subject_encrypted_blob(&rules.blob_fields);
+            if !payload.is_object() {
+                return Ok(
+                    has_protected_fields && json_mentions(&delivery.request_json, subject_value)
+                );
+            }
+            let payload_str = serde_json::to_string(payload)
                 .expect("serde_json::Value serialization is infallible");
-            crate::event_store::try_sensitive_field_subjects(&rules.sensitive_fields, &payload)?
+            let subjects =
+                try_protected_subjects(&rules.sensitive_fields, &rules.blob_fields, &payload_str)?;
+            if subjects
                 .iter()
                 .any(|(key, value)| key == subject_key && value == subject_value)
+            {
+                true
+            } else if subjects.is_empty() && has_protected_fields {
+                json_mentions(&delivery.request_json, subject_value)
+            } else {
+                false
+            }
         }
         _ => json_mentions(&delivery.request_json, subject_value),
     })
@@ -891,8 +966,21 @@ pub(super) async fn parked_delivery_references_subject(
 pub struct ParkedPayloadRules {
     pub sensitive_fields: Vec<SensitiveField>,
     pub private_fields: Vec<PrivateField>,
+    pub blob_fields: Vec<crate::blob::BlobField>,
     pub tag_mappings: Vec<TagMapping>,
     pub owner_tag_key: Option<String>,
+}
+
+impl ParkedPayloadRules {
+    /// Whether an external event's raw `sourceContent` may leak protected
+    /// fields and must be redacted.
+    pub fn protects_source_content(&self) -> bool {
+        crate::shared::protects_source_content(
+            &self.sensitive_fields,
+            &self.private_fields,
+            &self.blob_fields,
+        )
+    }
 }
 
 /// [`ParkedPayloadRules`] for `delivery`, or `None` when its type can't be
@@ -905,6 +993,7 @@ pub async fn parked_delivery_payload_rules(
     let from_command = |ct: CommandType| ParkedPayloadRules {
         sensitive_fields: ct.sensitive_fields,
         private_fields: ct.private_fields,
+        blob_fields: ct.blob_fields,
         tag_mappings: ct.tag_mappings,
         owner_tag_key: ct.owner_tag_key,
     };
@@ -922,6 +1011,7 @@ pub async fn parked_delivery_payload_rules(
                 ParkedPayloadRules {
                     sensitive_fields: et.sensitive_fields,
                     private_fields: et.private_fields,
+                    blob_fields: et.blob_fields,
                     tag_mappings: et.tag_mappings,
                     owner_tag_key: et.owner_tag_key,
                 }
@@ -1032,6 +1122,20 @@ pub fn render_parked_delivery(
     access_mapping: &RoleAccessMapping,
 ) -> ParkedDelivery {
     let mut rendered = delivery.clone();
+    let protects_source = rules.is_none_or(ParkedPayloadRules::protects_source_content);
+    if !rendered.request_json.is_object() {
+        if protects_source {
+            rendered.request_json = serde_json::Value::Null;
+        }
+        return rendered;
+    }
+    if rendered.kind == ParkedDeliveryKind::ExternalEvent && protects_source {
+        if let Some(obj) = rendered.request_json.as_object_mut() {
+            if let Some(source_content) = obj.get_mut("sourceContent") {
+                *source_content = serde_json::Value::String("[redacted]".to_string());
+            }
+        }
+    }
     let payload = match rendered.kind {
         ParkedDeliveryKind::CrossContextRoute | ParkedDeliveryKind::Deadline => {
             Some(&mut rendered.request_json)
@@ -1047,8 +1151,18 @@ pub fn render_parked_delivery(
         *payload = serde_json::Value::Null;
         return rendered;
     };
+    if !payload.is_object() {
+        if rules.protects_source_content() {
+            *payload = serde_json::Value::Null;
+        }
+        return rendered;
+    }
     let original = payload.clone();
     for sf in &rules.sensitive_fields {
+        let Some(leaf) = crate::event_store::payload_field_value_mut(payload, &sf.field) else {
+            *payload = serde_json::Value::Null;
+            return rendered;
+        };
         let subject = crate::event_store::payload_field_value(&original, &sf.subject_field)
             .and_then(crate::event_store::json_scalar_to_string);
         let granted = subject.is_some_and(|subject| {
@@ -1059,15 +1173,15 @@ pub fn render_parked_delivery(
             )
         });
         if !granted {
-            if let Some(leaf) = crate::event_store::payload_field_value_mut(payload, &sf.field) {
-                *leaf = serde_json::Value::Null;
-            }
+            *leaf = serde_json::Value::Null;
         }
     }
     for pf in &rules.private_fields {
-        if let Some(leaf) = crate::event_store::payload_field_value_mut(payload, &pf.field) {
-            *leaf = serde_json::Value::Null;
-        }
+        let Some(leaf) = crate::event_store::payload_field_value_mut(payload, &pf.field) else {
+            *payload = serde_json::Value::Null;
+            return rendered;
+        };
+        *leaf = serde_json::Value::Null;
     }
     rendered
 }

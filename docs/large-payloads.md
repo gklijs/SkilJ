@@ -89,8 +89,13 @@ InboundMapping {
 The bridge always uploads the marked fields, whatever their size, so the
 stored field has one shape. Anything still over the limit is refused: the
 bridge logs its identifier, counts it in `skilj.bridge.oversized_messages`,
-and moves past it without parking. If you raise the limit, resend it from the
-broker. A base64 string is stored as that text; there is no decoding.
+and moves past it without parking. Likewise, if `POST /v1/parked-deliveries`
+permanently refuses a message (archived bounded context, disabled opt-in flag,
+owner-scope mismatch, or malformed park body), the bridge logs an error, counts
+it in `skilj.bridge.unparkable_messages`, and moves past it rather than stalling
+the partition or consumer forever. If you raise the limit or fix the context/type
+configuration, resend it from the broker. A base64 string is stored as that
+text; there is no decoding.
 
 ## Limits and stores
 

@@ -2090,3 +2090,1011 @@ fn retrying_a_parked_external_event_whose_keyed_original_committed_is_deduplicat
             .is_empty());
     });
 }
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+struct HardenedInboundPayload {
+    tenant: String,
+    user_id: String,
+    email: String,
+}
+
+struct SensitiveInbound;
+impl skilj::EventType for SensitiveInbound {
+    type Payload = HardenedInboundPayload;
+    const NAME: &'static str = "SensitiveInbound";
+    fn external_creation_allowed() -> bool {
+        true
+    }
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping::new("tenant", "tenant")]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("tenant")
+    }
+    fn sensitive_fields() -> Vec<skilj_core::shared::SensitiveField> {
+        vec![skilj_core::shared::SensitiveField::new(
+            "email", "user", "user_id",
+        )]
+    }
+}
+
+struct PrivateInbound;
+impl skilj::EventType for PrivateInbound {
+    type Payload = HardenedInboundPayload;
+    const NAME: &'static str = "PrivateInbound";
+    fn external_creation_allowed() -> bool {
+        true
+    }
+    fn private_fields() -> Vec<skilj_core::shared::PrivateField> {
+        vec![skilj_core::shared::PrivateField {
+            field: "email".to_string(),
+            kind: skilj_core::shared::PrivateFieldKind::Own,
+            capability: None,
+            addressee_field: None,
+        }]
+    }
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+struct BlobSubjectInboundPayload {
+    tenant: String,
+    user_id: String,
+    doc: skilj_core::blob::BlobRef,
+}
+
+struct BlobSubjectInbound;
+impl skilj::EventType for BlobSubjectInbound {
+    type Payload = BlobSubjectInboundPayload;
+    const NAME: &'static str = "BlobSubjectInbound";
+    fn external_creation_allowed() -> bool {
+        true
+    }
+    fn blob_fields() -> Vec<skilj_core::blob::BlobField> {
+        vec![skilj_core::blob::BlobField::with_subject(
+            "doc", "user", "user_id",
+        )]
+    }
+}
+
+struct PlainInbound;
+impl skilj::EventType for PlainInbound {
+    type Payload = HardenedInboundPayload;
+    const NAME: &'static str = "PlainInbound";
+    fn external_creation_allowed() -> bool {
+        true
+    }
+}
+
+struct DisallowedInbound;
+impl skilj::EventType for DisallowedInbound {
+    type Payload = HardenedInboundPayload;
+    const NAME: &'static str = "DisallowedInbound";
+}
+
+struct HardenedCommand;
+impl skilj::CommandType for HardenedCommand {
+    type Payload = HardenedInboundPayload;
+    type Event = DepositEvent;
+    const NAME: &'static str = "HardenedCommand";
+    fn rest_trigger_allowed() -> bool {
+        true
+    }
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping::new("tenant", "tenant")]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("tenant")
+    }
+    fn sensitive_fields() -> Vec<skilj_core::shared::SensitiveField> {
+        vec![skilj_core::shared::SensitiveField::new(
+            "email", "user", "user_id",
+        )]
+    }
+    fn decide(
+        _payload: &Self::Payload,
+        _matching_events: &[Self::Event],
+    ) -> skilj_core::shared::CommandDecision {
+        skilj_core::shared::CommandDecision::Accepted {
+            events: vec![skilj_core::shared::EventSpec {
+                event_type: "Deposited".to_string(),
+                payload: json!({ "amount": 1 }),
+            }],
+        }
+    }
+}
+
+struct DisallowedCommand;
+impl skilj::CommandType for DisallowedCommand {
+    type Payload = HardenedInboundPayload;
+    type Event = DepositEvent;
+    const NAME: &'static str = "DisallowedCommand";
+    fn decide(
+        _payload: &Self::Payload,
+        _matching_events: &[Self::Event],
+    ) -> skilj_core::shared::CommandDecision {
+        skilj_core::shared::CommandDecision::Accepted { events: vec![] }
+    }
+}
+
+/// SEC-04 + PLAN-1 + OP-8 + OP-9: `render_parked_delivery` defensively redacts
+/// `ExternalEvent` `sourceContent` whenever rules are absent or protect source
+/// content (even without `payload` and even for sensitive-granted admins),
+/// nulls non-object `request_json` on protected/unresolvable rows without
+/// panicking, nulls non-object `payload` on protected types, and nulls object
+/// payloads when any declared sensitive/private path fails to resolve.
+#[test]
+fn render_parked_delivery_defensively_redacts_source_content_and_malformed_payloads() {
+    let bc = BoundedContext {
+        name: "clinic".to_string(),
+        status: BoundedContextStatus::Active,
+        created_at: test_now(),
+        created_by: ContextCreator::SystemCreator,
+        template: None,
+    };
+    let reader_mapping = RoleAccessMapping {
+        role: Role {
+            identity_subject_key: None,
+            id: "r1".to_string(),
+            external_subject: "reader".to_string(),
+            name: "Reader".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        },
+        bounded_context: bc,
+        level: AccessLevel::Admin,
+        can_read_sensitive: true,
+        scope: None,
+        capabilities: Default::default(),
+        delegable: Default::default(),
+        status: RoleStatus::Active,
+        created_at: test_now(),
+        revoked_at: None,
+    };
+    let make_delivery =
+        |kind: db::ParkedDeliveryKind, request_json: serde_json::Value| db::ParkedDelivery {
+            id: "pd-1".to_string(),
+            source: "kafka-inbound".to_string(),
+            kind,
+            identifier: "id-1".to_string(),
+            access_token_id: Some("tok-1".to_string()),
+            target_bounded_context: None,
+            target_command_type: None,
+            request_json,
+            error: "err".to_string(),
+            attempt_count: 1,
+            first_failed_at: test_now(),
+            last_failed_at: test_now(),
+        };
+    let sensitive_rules = db::ParkedPayloadRules {
+        sensitive_fields: vec![skilj_core::shared::SensitiveField::new(
+            "user.email",
+            "user",
+            "user.id",
+        )],
+        private_fields: Vec::new(),
+        blob_fields: Vec::new(),
+        tag_mappings: Vec::new(),
+        owner_tag_key: None,
+    };
+    let private_rules = db::ParkedPayloadRules {
+        sensitive_fields: Vec::new(),
+        private_fields: vec![skilj_core::shared::PrivateField {
+            field: "notes".to_string(),
+            kind: skilj_core::shared::PrivateFieldKind::Own,
+            capability: None,
+            addressee_field: None,
+        }],
+        blob_fields: Vec::new(),
+        tag_mappings: Vec::new(),
+        owner_tag_key: None,
+    };
+    let plain_rules = db::ParkedPayloadRules {
+        sensitive_fields: Vec::new(),
+        private_fields: Vec::new(),
+        blob_fields: Vec::new(),
+        tag_mappings: Vec::new(),
+        owner_tag_key: None,
+    };
+
+    // 1. Rules absent: redacts sourceContent even without payload, and nulls payload when present.
+    let no_payload = make_delivery(
+        db::ParkedDeliveryKind::ExternalEvent,
+        json!({ "sourceContent": "raw secret" }),
+    );
+    let rendered = db::render_parked_delivery(&no_payload, None, &reader_mapping);
+    assert_eq!(rendered.request_json["sourceContent"], json!("[redacted]"));
+
+    // 2. Sensitive-granted admin still sees redacted sourceContent on protected type.
+    let valid_sensitive = make_delivery(
+        db::ParkedDeliveryKind::ExternalEvent,
+        json!({
+            "payload": { "user": { "id": "u1", "email": "a@b.c" } },
+            "sourceContent": "raw secret",
+        }),
+    );
+    let rendered =
+        db::render_parked_delivery(&valid_sensitive, Some(&sensitive_rules), &reader_mapping);
+    assert_eq!(rendered.request_json["sourceContent"], json!("[redacted]"));
+    assert_eq!(
+        rendered.request_json["payload"]["user"]["email"],
+        json!("a@b.c")
+    );
+
+    // 3. Non-object payload (e.g. raw non-JSON string from parked_payload) is nulled on protected types.
+    let non_obj_payload = make_delivery(
+        db::ParkedDeliveryKind::ExternalEvent,
+        json!({ "payload": "raw non-json pii", "sourceContent": "raw secret" }),
+    );
+    let rendered =
+        db::render_parked_delivery(&non_obj_payload, Some(&sensitive_rules), &reader_mapping);
+    assert_eq!(rendered.request_json["sourceContent"], json!("[redacted]"));
+    assert!(rendered.request_json["payload"].is_null());
+
+    // 4. PLAN-1 + OP-9: non-object request_json is nulled wholesale without panicking when
+    //    rules are absent or protect source content, and left intact for unprotected types.
+    let non_obj_req = make_delivery(
+        db::ParkedDeliveryKind::ExternalEvent,
+        json!("legacy non-object row"),
+    );
+    assert!(
+        db::render_parked_delivery(&non_obj_req, None, &reader_mapping)
+            .request_json
+            .is_null()
+    );
+    assert!(
+        db::render_parked_delivery(&non_obj_req, Some(&sensitive_rules), &reader_mapping)
+            .request_json
+            .is_null()
+    );
+    assert_eq!(
+        db::render_parked_delivery(&non_obj_req, Some(&plain_rules), &reader_mapping).request_json,
+        json!("legacy non-object row")
+    );
+
+    // 5. OP-8: mis-shaped/flattened payload object missing declared sensitive/private path nulls whole payload.
+    let misshaped_sensitive = make_delivery(
+        db::ParkedDeliveryKind::ExternalEvent,
+        json!({
+            "payload": { "user_email": "leak@example.com", "user": { "id": "u1" } },
+            "sourceContent": "raw",
+        }),
+    );
+    let rendered = db::render_parked_delivery(
+        &misshaped_sensitive,
+        Some(&sensitive_rules),
+        &reader_mapping,
+    );
+    assert_eq!(rendered.request_json["sourceContent"], json!("[redacted]"));
+    assert!(rendered.request_json["payload"].is_null());
+
+    let misshaped_private = make_delivery(
+        db::ParkedDeliveryKind::CommandTrigger,
+        json!({ "payload": { "private_notes": "secret" } }),
+    );
+    let rendered =
+        db::render_parked_delivery(&misshaped_private, Some(&private_rules), &reader_mapping);
+    assert!(rendered.request_json["payload"].is_null());
+
+    // 6. Unprotected type preserves sourceContent.
+    let plain = make_delivery(
+        db::ParkedDeliveryKind::ExternalEvent,
+        json!({ "payload": { "amount": 5 }, "sourceContent": "kafka:0:1" }),
+    );
+    let rendered = db::render_parked_delivery(&plain, Some(&plain_rules), &reader_mapping);
+    assert_eq!(rendered.request_json["sourceContent"], json!("kafka:0:1"));
+}
+
+async fn setup_hardened_context() -> (Skilj, Pool, String, RoleAccessMapping, String, String) {
+    let database_url = test_database_url()
+        .await
+        .expect("test_database_url() must be Some - caller already checked");
+    let jwks_url = serve_jwks().await;
+    let pool = db::connect_with(&database_url, db::PgPoolOptions::new().max_connections(2))
+        .await
+        .unwrap();
+    let admin_subject = unique_name("admin");
+    let role = Role {
+        identity_subject_key: None,
+        id: generate_token_id(),
+        external_subject: admin_subject.clone(),
+        name: "Admin".to_string(),
+        superadmin: false,
+        status: RoleStatus::Active,
+        created_at: test_now(),
+        revoked_at: None,
+    };
+    db::insert_role(&pool, &role).await.unwrap();
+    let bc_name = unique_name("hardened");
+    let bc = BoundedContext {
+        name: bc_name.clone(),
+        status: BoundedContextStatus::Active,
+        created_at: test_now(),
+        created_by: ContextCreator::SystemCreator,
+        template: None,
+    };
+    db::insert_bounded_context(&pool, &bc).await.unwrap();
+    let mapping = RoleAccessMapping {
+        role,
+        bounded_context: bc,
+        level: AccessLevel::Admin,
+        can_read_sensitive: true,
+        scope: None,
+        capabilities: Default::default(),
+        delegable: Default::default(),
+        status: RoleStatus::Active,
+        created_at: test_now(),
+        revoked_at: None,
+    };
+    db::insert_role_access_mapping(&pool, &mapping)
+        .await
+        .unwrap();
+
+    let (skilj, _) = Skilj::builder(database_url)
+        .pool_options(db::PgPoolOptions::new().max_connections(4))
+        .key_provider(skilj_core::encryption::InMemoryKeyProvider::from_bytes(
+            [7; 32],
+        ))
+        .identity_provider(IdpConfig::new(
+            jwks_url.parse().unwrap(),
+            TEST_ISSUER,
+            TEST_AUDIENCE,
+            SigningAlgorithm::Rs256,
+        ))
+        .bounded_context(bc_name.clone())
+        .event_type::<Deposited>()
+        .event_type::<SensitiveInbound>()
+        .event_type::<PrivateInbound>()
+        .event_type::<BlobSubjectInbound>()
+        .event_type::<PlainInbound>()
+        .event_type::<DisallowedInbound>()
+        .command_type::<HardenedCommand>()
+        .command_type::<DisallowedCommand>()
+        .reconciliation_role(admin_subject.clone())
+        .build()
+        .await
+        .unwrap();
+
+    let jwt = sign_jwt(&admin_subject);
+    (skilj, pool, bc_name, mapping, admin_subject, jwt)
+}
+
+async fn mint_event_token(
+    pool: &Pool,
+    mapping: &RoleAccessMapping,
+    bc_name: &str,
+    event_type_name: &str,
+    scope: Option<&str>,
+) -> (String, String) {
+    let et = db::get_event_type(pool, bc_name, event_type_name)
+        .await
+        .unwrap()
+        .unwrap();
+    let secret = generate_token_secret();
+    let token = access_control::create_external_event_token(
+        mapping,
+        &et,
+        generate_token_id(),
+        secret.clone(),
+        scope.map(str::to_string),
+        test_now(),
+    )
+    .unwrap();
+    db::insert_external_event_token(pool, &token).await.unwrap();
+    (token.id, secret)
+}
+
+async fn mint_cmd_token(
+    pool: &Pool,
+    mapping: &RoleAccessMapping,
+    bc_name: &str,
+    command_type_name: &str,
+    scope: Option<&str>,
+) -> (String, String) {
+    let ct = db::get_command_type(pool, bc_name, command_type_name)
+        .await
+        .unwrap()
+        .unwrap();
+    let secret = generate_token_secret();
+    let token = access_control::create_command_token(
+        mapping,
+        &ct,
+        generate_token_id(),
+        secret.clone(),
+        scope.map(str::to_string),
+        test_now(),
+    )
+    .unwrap();
+    db::insert_command_token(pool, &token).await.unwrap();
+    (token.id, secret)
+}
+
+async fn post_park(
+    router: &axum::Router,
+    (id, secret): &(String, String),
+    kind: &str,
+    identifier: &str,
+    first_failed_at: jiff::Timestamp,
+    request: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/parked-deliveries")
+        .header("authorization", format!("Bearer {id}.{secret}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "source": "kafka-inbound",
+                "kind": kind,
+                "identifier": identifier,
+                "error": "refused",
+                "attemptCount": 2,
+                "firstFailedAt": first_failed_at,
+                "request": request,
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+/// AC1 + AC2: `POST /v1/parked-deliveries` stores `"[redacted]"` in
+/// `sourceContent` when the `EventType` declares `sensitive_fields`,
+/// `private_fields`, or subject-encrypted `blob_fields` while keeping raw
+/// `sourceContent` on unprotected types; GraphQL `parkedDeliveries` also
+/// defensively redacts legacy unredacted rows even for sensitive-granted admins.
+#[test]
+fn post_parked_deliveries_redacts_source_content_for_protected_types_and_preserves_unprotected() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, mapping, _admin, jwt) = setup_hardened_context().await;
+        let rest = skilj.rest_router();
+        let graphql = skilj.graphql_router().await.unwrap();
+
+        let sensitive_tok =
+            mint_event_token(&pool, &mapping, &bc_name, "SensitiveInbound", None).await;
+        let private_tok = mint_event_token(&pool, &mapping, &bc_name, "PrivateInbound", None).await;
+        let blob_tok =
+            mint_event_token(&pool, &mapping, &bc_name, "BlobSubjectInbound", None).await;
+        let plain_tok = mint_event_token(&pool, &mapping, &bc_name, "PlainInbound", None).await;
+
+        let payload = json!({ "tenant": "acme", "user_id": "u1", "email": "alice@example.com" });
+        let blob_payload = json!({
+            "tenant": "acme",
+            "user_id": "u1",
+            "doc": { "$blob": "missing", "sha256": "aa", "size": 1, "media_type": "text/plain" },
+        });
+
+        for (tok, id, p) in [
+            (&sensitive_tok, "s-1", payload.clone()),
+            (&private_tok, "p-1", payload.clone()),
+            (&blob_tok, "b-1", blob_payload),
+            (&plain_tok, "plain-1", payload.clone()),
+        ] {
+            let (status, _) = post_park(
+                &rest,
+                tok,
+                "external_event",
+                id,
+                test_now(),
+                json!({ "payload": p, "sourceContent": "raw-pii-secret" }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+
+        // Seed a legacy unredacted row directly on SensitiveInbound too.
+        db::insert_parked_delivery(
+            &pool,
+            &bc_name,
+            "kafka-inbound",
+            db::ParkedDeliveryKind::ExternalEvent,
+            "legacy-1",
+            Some(&sensitive_tok.0),
+            None,
+            None,
+            &json!({ "payload": payload, "sourceContent": "legacy-raw-pii" }),
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+
+        let stored = db::list_parked_deliveries(&pool, &bc_name).await.unwrap();
+        let by_id: std::collections::HashMap<_, _> = stored
+            .into_iter()
+            .map(|d| (d.identifier.clone(), d.request_json))
+            .collect();
+        for protected_id in ["s-1", "p-1", "b-1"] {
+            assert_eq!(
+                by_id[protected_id]["sourceContent"],
+                json!("[redacted]"),
+                "{protected_id}"
+            );
+        }
+        assert_eq!(by_id["plain-1"]["sourceContent"], json!("raw-pii-secret"));
+        assert_eq!(by_id["legacy-1"]["sourceContent"], json!("legacy-raw-pii"));
+
+        // Over GraphQL (even with can_read_sensitive = true), legacy-1 renders redacted!
+        let listed = graphql_request(
+            &graphql,
+            Some(&jwt),
+            "query($bc: String!) { parkedDeliveries(boundedContext: $bc) { identifier requestJson } }",
+            json!({ "bc": bc_name }),
+        )
+        .await;
+        let items = listed["data"]["parkedDeliveries"].as_array().unwrap();
+        let legacy_row = items
+            .iter()
+            .find(|r| r["identifier"] == "legacy-1")
+            .unwrap();
+        let rendered_req: serde_json::Value =
+            serde_json::from_str(legacy_row["requestJson"].as_str().unwrap()).unwrap();
+        assert_eq!(rendered_req["sourceContent"], json!("[redacted]"));
+        assert_eq!(rendered_req["payload"]["email"], json!("alice@example.com"));
+    });
+}
+
+/// AC6 + OP-2: `POST /v1/parked-deliveries` rejects archived contexts
+/// (`409 bounded_context_archived`), disabled opt-ins (`403
+/// external_creation_not_allowed` / `rest_trigger_not_allowed`), and owner-scope
+/// mismatches/missing tags/non-object poison payloads (`403
+/// grant_scope_mismatch`, checked before any forgotten-subject DB check).
+#[test]
+fn post_parked_deliveries_enforces_token_authz_and_owner_scope() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, mapping, _admin, jwt) = setup_hardened_context().await;
+        let rest = skilj.rest_router();
+        let graphql = skilj.graphql_router().await.unwrap();
+
+        let disallowed_et =
+            mint_event_token(&pool, &mapping, &bc_name, "DisallowedInbound", None).await;
+        let disallowed_ct =
+            mint_cmd_token(&pool, &mapping, &bc_name, "DisallowedCommand", None).await;
+        let scoped_et =
+            mint_event_token(&pool, &mapping, &bc_name, "SensitiveInbound", Some("acme")).await;
+        let scoped_ct =
+            mint_cmd_token(&pool, &mapping, &bc_name, "HardenedCommand", Some("acme")).await;
+
+        let valid_ev_req = json!({
+            "payload": { "tenant": "acme", "user_id": "u1", "email": "a@b.c" },
+            "sourceContent": "raw",
+        });
+        let valid_cmd_req = json!({
+            "payload": { "tenant": "acme", "user_id": "u1", "email": "a@b.c" },
+        });
+
+        // 1. Disabled opt-in flags.
+        let (status, body) = post_park(
+            &rest,
+            &disallowed_et,
+            "external_event",
+            "dis-ev",
+            test_now(),
+            valid_ev_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], "external_creation_not_allowed");
+
+        let (status, body) = post_park(
+            &rest,
+            &disallowed_ct,
+            "command_trigger",
+            "dis-cmd",
+            test_now(),
+            valid_cmd_req.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], "rest_trigger_not_allowed");
+
+        // 2. Scoped tokens: matching owner succeeds even for schema-invalid poison payload;
+        //    mismatched owner, missing/null owner, and non-object payload fail closed.
+        let (status, _) = post_park(
+            &rest,
+            &scoped_et,
+            "external_event",
+            "ok-ev",
+            test_now(),
+            json!({ "payload": { "tenant": "acme", "broken": true }, "sourceContent": "raw" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        let (status, _) = post_park(
+            &rest,
+            &scoped_ct,
+            "command_trigger",
+            "ok-cmd",
+            test_now(),
+            valid_cmd_req,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+
+        // Forget globex-user so we also prove scope runs BEFORE forgotten-subject lookup!
+        let key_service = skilj_core::encryption::KeyService::new(
+            skilj_core::encryption::InMemoryKeyProvider::from_bytes([7; 32]),
+        );
+        db::get_or_create_encryption_key(&pool, &bc_name, "user", "globex-user", &key_service)
+            .await
+            .unwrap();
+        let forget_resp = graphql_request(
+            &graphql,
+            Some(&jwt),
+            "mutation($bc: String!, $k: String!, $v: String!) { \
+                forgetSubject(boundedContext: $bc, subjectKey: $k, subjectValue: $v) { status } }",
+            json!({ "bc": bc_name, "k": "user", "v": "globex-user" }),
+        )
+        .await;
+        assert!(forget_resp.get("errors").is_none(), "{forget_resp:?}");
+
+        for bad_payload in [
+            json!({ "tenant": "globex", "user_id": "globex-user", "email": "g@b.c" }),
+            json!({ "user_id": "u1", "email": "a@b.c" }),
+            json!({ "tenant": null, "user_id": "u1", "email": "a@b.c" }),
+            json!("raw non-json poison string"),
+        ] {
+            let (status, body) = post_park(
+                &rest,
+                &scoped_et,
+                "external_event",
+                "bad-ev",
+                test_now(),
+                json!({ "payload": bad_payload, "sourceContent": "raw" }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{bad_payload}: {body}");
+            assert_eq!(body["code"], "grant_scope_mismatch");
+
+            let (status, body) = post_park(
+                &rest,
+                &scoped_ct,
+                "command_trigger",
+                "bad-cmd",
+                test_now(),
+                json!({ "payload": bad_payload }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{bad_payload}: {body}");
+            assert_eq!(body["code"], "grant_scope_mismatch");
+        }
+
+        // 3. Archived bounded context rejects both kinds with 409 bounded_context_archived.
+        sqlx::query("UPDATE bounded_contexts SET status = 'archived' WHERE name = $1")
+            .bind(&bc_name)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let (status, body) = post_park(
+            &rest,
+            &scoped_et,
+            "external_event",
+            "arch-ev",
+            test_now(),
+            valid_ev_req,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "bounded_context_archived");
+
+        let (status, body) = post_park(
+            &rest,
+            &scoped_ct,
+            "command_trigger",
+            "arch-cmd",
+            test_now(),
+            json!({ "payload": { "tenant": "acme", "user_id": "u1", "email": "a@b.c" } }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "bounded_context_archived");
+    });
+}
+
+/// AC4 + AC5: `retryParkedDelivery` discards `ExternalEvent` and
+/// `CommandTrigger` deliveries (covering both `sensitive_fields` and
+/// subject-encrypted `blob_fields`) when a named subject was forgotten at or
+/// after `first_failed_at` without creating events/commands/keys, and
+/// `POST /v1/parked-deliveries` discards them at park time with `204 No Content`.
+#[test]
+fn forgotten_subject_discards_external_event_and_command_trigger_at_park_and_redrive() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, mapping, _admin, jwt) = setup_hardened_context().await;
+        let rest = skilj.rest_router();
+        let graphql = skilj.graphql_router().await.unwrap();
+
+        let ev_tok = mint_event_token(&pool, &mapping, &bc_name, "SensitiveInbound", None).await;
+        let blob_ev_tok =
+            mint_event_token(&pool, &mapping, &bc_name, "BlobSubjectInbound", None).await;
+        let cmd_tok = mint_cmd_token(&pool, &mapping, &bc_name, "HardenedCommand", None).await;
+
+        let t0 = test_now() - jiff::SignedDuration::from_secs(60);
+        let t1 = test_now() - jiff::SignedDuration::from_secs(30);
+        let t2 = test_now();
+
+        let key_service = skilj_core::encryption::KeyService::new(
+            skilj_core::encryption::InMemoryKeyProvider::from_bytes([7; 32]),
+        );
+        db::get_or_create_encryption_key(&pool, &bc_name, "user", "u-gone", &key_service)
+            .await
+            .unwrap();
+        db::get_or_create_encryption_key(&pool, &bc_name, "user", "u-blob-gone", &key_service)
+            .await
+            .unwrap();
+
+        let ev_payload = json!({ "tenant": "acme", "user_id": "u-gone", "email": "gone@example.com" });
+        let blob_payload = json!({
+            "tenant": "acme",
+            "user_id": "u-blob-gone",
+            "doc": { "$blob": "b1", "sha256": "aa", "size": 1, "media_type": "text/plain" },
+        });
+
+        let seed_ev = db::insert_parked_delivery(
+            &pool,
+            &bc_name,
+            "kafka-inbound",
+            db::ParkedDeliveryKind::ExternalEvent,
+            "ev-1",
+            Some(&ev_tok.0),
+            None,
+            None,
+            &json!({ "payload": ev_payload, "sourceContent": "[redacted]" }),
+            "err",
+            1,
+            t0,
+            t0,
+        )
+        .await
+        .unwrap();
+        let seed_blob_ev = db::insert_parked_delivery(
+            &pool,
+            &bc_name,
+            "kafka-inbound",
+            db::ParkedDeliveryKind::ExternalEvent,
+            "ev-blob-1",
+            Some(&blob_ev_tok.0),
+            None,
+            None,
+            &json!({ "payload": blob_payload, "sourceContent": "[redacted]" }),
+            "err",
+            1,
+            t0,
+            t0,
+        )
+        .await
+        .unwrap();
+        let seed_cmd = db::insert_parked_delivery(
+            &pool,
+            &bc_name,
+            "kafka-inbound",
+            db::ParkedDeliveryKind::CommandTrigger,
+            "cmd-1",
+            Some(&cmd_tok.0),
+            None,
+            None,
+            &json!({ "payload": ev_payload }),
+            "err",
+            1,
+            t0,
+            t0,
+        )
+        .await
+        .unwrap();
+
+        // Forget both subjects at t1 (> t0).
+        db::destroy_encryption_key(&pool, &bc_name, "user", "u-gone", t1)
+            .await
+            .unwrap();
+        db::destroy_encryption_key(&pool, &bc_name, "user", "u-blob-gone", t1)
+            .await
+            .unwrap();
+        // Provision a fresh active key for u-gone afterwards: pre-forget parked rows
+        // must STILL be discarded on redrive!
+        db::get_or_create_encryption_key(&pool, &bc_name, "user", "u-gone", &key_service)
+            .await
+            .unwrap();
+
+        for id in [&seed_ev.id, &seed_blob_ev.id, &seed_cmd.id] {
+            let resp = graphql_request(
+                &graphql,
+                Some(&jwt),
+                "mutation($bc: String!, $id: String!) { retryParkedDelivery(boundedContext: $bc, id: $id) { id } }",
+                json!({ "bc": bc_name, "id": id }),
+            )
+            .await;
+            assert!(resp.get("errors").is_none(), "{resp:?}");
+        }
+        assert!(db::list_parked_deliveries(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(db::list_events_for_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(db::list_commands_for_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db::get_active_encryption_key(&pool, &bc_name, "user", "u-blob-gone")
+                .await
+                .unwrap(),
+            None
+        );
+
+        // A delivery failing strictly AFTER t1 (at t2) under the new key IS parked & redriven.
+        let (status, body) = post_park(
+            &rest,
+            &ev_tok,
+            "external_event",
+            "ev-after",
+            t2,
+            json!({ "payload": ev_payload, "sourceContent": "raw" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let resp = graphql_request(
+            &graphql,
+            Some(&jwt),
+            "mutation($bc: String!, $id: String!) { retryParkedDelivery(boundedContext: $bc, id: $id) { id } }",
+            json!({ "bc": bc_name, "id": body["id"] }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "{resp:?}");
+        assert_eq!(
+            db::list_events_for_bounded_context(&pool, &bc_name)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Park-time check with firstFailedAt <= destroyed_at returns 204 No Content and inserts nothing.
+        for (tok, kind, id, payload) in [
+            (&ev_tok, "external_event", "park-ev-gone", json!({ "payload": ev_payload, "sourceContent": "raw" })),
+            (&blob_ev_tok, "external_event", "park-blob-gone", json!({ "payload": blob_payload, "sourceContent": "raw" })),
+            (&cmd_tok, "command_trigger", "park-cmd-gone", json!({ "payload": ev_payload })),
+        ] {
+            let (status, body) = post_park(&rest, tok, kind, id, t0, payload).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{id}: {body}");
+        }
+        assert!(db::list_parked_deliveries(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+    });
+}
+
+/// Concurrency: `insert_parked_delivery_holding_blobs` locks `encryption_keys`
+/// `FOR SHARE`, so an uncommitted `destroy_encryption_key` blocks it until
+/// commit and then resolves to `204 No Content`; conversely, a park that raced
+/// ahead of `destroy_encryption_key` blocks `destroy_encryption_key` until
+/// commit and is removed by `forgetSubject`'s post-destroy sweep.
+#[test]
+fn concurrent_park_and_forget_subject_never_leaves_surviving_parked_row() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, mapping, _admin, jwt) = setup_hardened_context().await;
+        let rest = skilj.rest_router();
+        let graphql = skilj.graphql_router().await.unwrap();
+        let ev_tok = mint_event_token(&pool, &mapping, &bc_name, "SensitiveInbound", None).await;
+        let key_service = skilj_core::encryption::KeyService::new(
+            skilj_core::encryption::InMemoryKeyProvider::from_bytes([7; 32]),
+        );
+
+        // 1. Deterministic lock ordering: uncommitted destroy holds FOR UPDATE on encryption_keys.
+        db::get_or_create_encryption_key(&pool, &bc_name, "user", "u-locked", &key_service)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let schema = format!("\"bc_{bc_name}\"");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \
+             wrapped_key = NULL, wrap_nonce = NULL \
+             WHERE subject_key = 'user' AND subject_value = 'u-locked' AND status = 'active'"
+        )))
+        .bind(jiff_sqlx::ToSqlx::to_sqlx(test_now()))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        let rest_clone = rest.clone();
+        let tok_clone = ev_tok.clone();
+        let park_task = tokio::spawn(async move {
+            post_park(
+                &rest_clone,
+                &tok_clone,
+                "external_event",
+                "locked-1",
+                test_now() - jiff::SignedDuration::from_secs(5),
+                json!({
+                    "payload": { "tenant": "acme", "user_id": "u-locked", "email": "l@b.c" },
+                    "sourceContent": "raw",
+                }),
+            )
+            .await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(
+            !park_task.is_finished(),
+            "FOR SHARE in park must block while destroy holds FOR UPDATE on encryption_keys"
+        );
+        db::commit(tx).await.unwrap();
+        let (status, _) = park_task.await.unwrap();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(db::list_parked_deliveries(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // 2. Concurrent race between forgetSubject and POST /v1/parked-deliveries.
+        for i in 0..8 {
+            let subject = format!("u-race-{i}");
+            db::get_or_create_encryption_key(&pool, &bc_name, "user", &subject, &key_service)
+                .await
+                .unwrap();
+            let first_failed_at = test_now() - jiff::SignedDuration::from_secs(10);
+            let rest_a = rest.clone();
+            let tok_a = ev_tok.clone();
+            let subj_a = subject.clone();
+            let park_fut = async move {
+                post_park(
+                    &rest_a,
+                    &tok_a,
+                    "external_event",
+                    &format!("race-{i}"),
+                    first_failed_at,
+                    json!({
+                        "payload": { "tenant": "acme", "user_id": subj_a, "email": "r@b.c" },
+                        "sourceContent": "raw",
+                    }),
+                )
+                .await
+            };
+            let forget_fut = graphql_request(
+                &graphql,
+                Some(&jwt),
+                "mutation($bc: String!, $k: String!, $v: String!) { \
+                    forgetSubject(boundedContext: $bc, subjectKey: $k, subjectValue: $v) { status } }",
+                json!({ "bc": bc_name, "k": "user", "v": subject }),
+            );
+            let ((park_status, _), forget_resp) = tokio::join!(park_fut, forget_fut);
+            assert!(forget_resp.get("errors").is_none(), "{forget_resp:?}");
+            assert!(
+                matches!(park_status, StatusCode::CREATED | StatusCode::NO_CONTENT),
+                "unexpected park status {park_status}"
+            );
+        }
+        assert!(
+            db::list_parked_deliveries(&pool, &bc_name)
+                .await
+                .unwrap()
+                .is_empty(),
+            "post-destroy sweep and FOR SHARE check must leave zero parked rows after forgetSubject"
+        );
+    });
+}

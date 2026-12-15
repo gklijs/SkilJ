@@ -165,6 +165,15 @@ impl SkiljError {
             _ => false,
         }
     }
+
+    /// Whether skilj permanently refused a `POST /v1/parked-deliveries` call
+    /// ([`permanent_park_refusal`]): retrying the park call will never succeed.
+    pub fn is_permanent_park_refusal(&self) -> bool {
+        match self {
+            SkiljError::SkiljStatus { status, body } => permanent_park_refusal(*status, body),
+            _ => false,
+        }
+    }
 }
 
 /// Classification shared by every bridge's own error type, so `skilj_bridge`
@@ -186,6 +195,13 @@ pub trait BridgeError: std::error::Error + Send + Sync + 'static {
     /// Whether skilj refused the message as too large
     /// ([`too_large_refusal`]): not retried and not parked.
     fn is_too_large(&self) -> bool;
+
+    /// Whether `POST /v1/parked-deliveries` permanently refused this message
+    /// ([`permanent_park_refusal`]): logged loudly and moved past instead of
+    /// retried indefinitely.
+    fn is_permanent_park_refusal(&self) -> bool {
+        false
+    }
 }
 
 /// Whether a skilj error response `body` carries one of
@@ -414,6 +430,30 @@ pub fn too_large_refusal(body: &str) -> bool {
     error_code(body).is_some_and(|code| code == "payload_too_large" || code == "blob_too_large")
 }
 
+/// Whether a skilj error response from `POST /v1/parked-deliveries` is a
+/// permanent refusal that retrying can never fix: `400`, `413`, `409
+/// bounded_context_archived`, or `403` with `external_creation_not_allowed`,
+/// `rest_trigger_not_allowed`, or `grant_scope_mismatch`.
+///
+/// Credential/auth failures (`401`, `403 token_not_active`, `403
+/// wrong_token_variant`), `5xx`, and transport errors stay retryable so a
+/// revoked or misconfigured credential is not silently turned into message loss.
+pub fn permanent_park_refusal(status: reqwest::StatusCode, body: &str) -> bool {
+    status == reqwest::StatusCode::BAD_REQUEST
+        || status == reqwest::StatusCode::PAYLOAD_TOO_LARGE
+        || (status == reqwest::StatusCode::CONFLICT
+            && error_code(body).as_deref() == Some("bounded_context_archived"))
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && matches!(
+                error_code(body).as_deref(),
+                Some(
+                    "external_creation_not_allowed"
+                        | "rest_trigger_not_allowed"
+                        | "grant_scope_mismatch"
+                )
+            ))
+}
+
 /// Logs and counts a message refused as too large that the bridge is moving
 /// past. Its identifier is what finds it again in the broker.
 pub fn record_oversized_message(source: &str, identifier: &str, error: &str) {
@@ -434,6 +474,31 @@ pub fn record_oversized_message(source: &str, identifier: &str, error: &str) {
         error,
         "a message is too large to store - moving past it, not parking it \
          (docs/architecture.md §238): resend it from the broker if the limit is raised"
+    );
+}
+
+/// Logs and counts an inbound message whose `POST /v1/parked-deliveries` call
+/// was permanently refused and that the bridge is moving past. Its identifier
+/// is what finds it again in the broker.
+pub fn record_unparkable_message(source: &str, identifier: &str, error: &str) {
+    static COUNTER: std::sync::LazyLock<opentelemetry::metrics::Counter<u64>> =
+        std::sync::LazyLock::new(|| {
+            opentelemetry::global::meter("skilj-bridge")
+                .u64_counter("skilj.bridge.unparkable_messages")
+                .with_description(
+                    "Inbound messages permanently refused by parked-delivery reporting and moved past",
+                )
+                .build()
+        });
+    COUNTER.add(
+        1,
+        &[opentelemetry::KeyValue::new("source", source.to_string())],
+    );
+    tracing::error!(
+        source,
+        identifier,
+        error,
+        "parked-delivery report was permanently refused - moving past message without storing it"
     );
 }
 
@@ -770,6 +835,11 @@ pub async fn post_inbound_batch(
 /// the key it was sent with (through [`wire_idempotency_key`], as
 /// [`post_inbound`] sends it), both stored so a later
 /// `retryParkedDelivery` redrives the identical request.
+///
+/// Returns `Ok(())` on `201 Created` or `204 No Content` (subject already
+/// forgotten). Permanent park refusals (`is_permanent_park_refusal`) should
+/// be logged with [`record_unparkable_message`] and moved past rather than
+/// retried indefinitely.
 #[allow(
     clippy::too_many_arguments,
     reason = "the HTTP client, skilj URL and mapping, plus the message's own fields"
@@ -1440,5 +1510,122 @@ mod tests {
             !status(503, r#"{"code":"database_error","message":"x"}"#).another_instance_can_do_it()
         );
         assert!(!TestBridgeError::Broker("boom".into()).another_instance_can_do_it());
+    }
+
+    #[test]
+    fn permanent_park_refusals_classify_statuses_and_codes() {
+        use reqwest::StatusCode;
+
+        for (status, body) in [
+            (
+                StatusCode::BAD_REQUEST,
+                r#"{"code":"invalid_parked_delivery_request"}"#,
+            ),
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                r#"{"code":"payload_too_large"}"#,
+            ),
+            (
+                StatusCode::CONFLICT,
+                r#"{"code":"bounded_context_archived"}"#,
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                r#"{"code":"external_creation_not_allowed"}"#,
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                r#"{"code":"rest_trigger_not_allowed"}"#,
+            ),
+            (StatusCode::FORBIDDEN, r#"{"code":"grant_scope_mismatch"}"#),
+        ] {
+            assert!(
+                permanent_park_refusal(status, body),
+                "expected permanent park refusal for {status} {body}"
+            );
+            assert!(
+                SkiljError::SkiljStatus {
+                    status,
+                    body: body.to_string()
+                }
+                .is_permanent_park_refusal(),
+                "expected SkiljError::is_permanent_park_refusal for {status} {body}"
+            );
+        }
+
+        for (status, body) in [
+            (
+                StatusCode::UNAUTHORIZED,
+                r#"{"code":"unrecognised_credential"}"#,
+            ),
+            (StatusCode::FORBIDDEN, r#"{"code":"token_not_active"}"#),
+            (StatusCode::FORBIDDEN, r#"{"code":"wrong_token_variant"}"#),
+            (StatusCode::CONFLICT, r#"{"code":"epoch_changed"}"#),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"code":"database_error"}"#,
+            ),
+            (StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"),
+        ] {
+            assert!(
+                !permanent_park_refusal(status, body),
+                "expected retryable park failure for {status} {body}"
+            );
+            assert!(
+                !SkiljError::SkiljStatus {
+                    status,
+                    body: body.to_string()
+                }
+                .is_permanent_park_refusal(),
+                "expected retryable SkiljError for {status} {body}"
+            );
+        }
+
+        assert!(!SkiljError::EventTypeMismatch {
+            declared: "A".into(),
+            actual: "B".into(),
+        }
+        .is_permanent_park_refusal());
+    }
+
+    #[tokio::test]
+    async fn report_parked_delivery_treats_204_no_content_as_success() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        });
+        let http = http_client();
+        let mapping = InboundMapping {
+            credential: "tok.sec".to_string(),
+            action: InboundAction::Record {
+                event_type: "OrderPlaced".to_string(),
+            },
+            blobs: None,
+        };
+        report_parked_delivery(
+            &http,
+            &format!("http://{addr}"),
+            &mapping,
+            "kafka-inbound",
+            "orders:0:1",
+            &serde_json::json!({ "payload": { "id": "1" }, "sourceContent": "raw" }),
+            None,
+            "err",
+            1,
+            Timestamp::now(),
+        )
+        .await
+        .expect("204 No Content must succeed in report_parked_delivery");
+        record_unparkable_message("test", "orders:0:1", "409 bounded_context_archived");
     }
 }

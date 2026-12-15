@@ -114,6 +114,11 @@
 //!   (`report_parked_delivery`) and the delivery is accepted anyway -
 //!   without that, a poison message would block redelivery forever on
 //!   whichever broker-side redelivery/ack-timeout mechanism applies.
+//!   Permanent park refusals (`is_permanent_park_refusal`) are logged,
+//!   counted via `skilj_bridge::record_unparkable_message`, and accepted past
+//!   so they do not redeliver indefinitely, while credential/auth (`401`,
+//!   `token_not_active`, `wrong_token_variant`), `5xx`, and transport errors
+//!   stay released for redelivery.
 //! - **Outbound**: an event that keeps failing to send is retried with
 //!   backoff across [`produce_once`] calls (state threaded through
 //!   [`OutboundRetryState`]) - but the default policy is
@@ -241,6 +246,16 @@ impl skilj_bridge::BridgeError for BridgeError {
 
     fn is_permanent(&self) -> bool {
         matches!(self, BridgeError::MalformedPayload(_))
+    }
+
+    fn is_permanent_park_refusal(&self) -> bool {
+        match self {
+            BridgeError::SkiljStatus { status, body } => {
+                skilj_bridge::permanent_park_refusal(*status, body)
+            }
+            BridgeError::OtherSkilj(err) => err.is_permanent_park_refusal(),
+            _ => false,
+        }
     }
 }
 
@@ -665,7 +680,11 @@ async fn report_parked_delivery(
 /// section. Once `retry_policy` exhausts, the message is reported to
 /// skilj via `report_parked_delivery` and the delivery is accepted
 /// anyway - without that, a poison message would block redelivery
-/// forever. If the *report* itself fails, the delivery is released
+/// forever. If the *report* itself fails with a permanent park refusal
+/// (`is_permanent_park_refusal`), the unparkable message is logged via
+/// `skilj_bridge::record_unparkable_message` and accepted past so it does
+/// not loop forever; otherwise (credential/auth, `5xx`, transport failures)
+/// the delivery is released
 /// (AMQP's "not processed" outcome), so the broker redelivers it and the
 /// next round of retries reports it again - a loud, visible redelivery
 /// loop rather than a silently unreported poison message. Left unsettled
@@ -1078,6 +1097,17 @@ async fn handle_one<S: std::future::Future<Output = ()>>(
                 )
                 .await
                 {
+                    if report_err.is_permanent_park_refusal() {
+                        skilj_bridge::record_unparkable_message(
+                            "amqp",
+                            &identifier,
+                            &report_err.to_string(),
+                        );
+                        if let Err(accept_err) = receiver.accept(delivery).await {
+                            tracing::error!("accepting an AMQP delivery failed: {accept_err}");
+                        }
+                        return One::Handled;
+                    }
                     // docs/architecture.md §98: released, not left
                     // unsettled - an unsettled delivery stays with this link
                     // (redelivered only once the connection closes) and
@@ -1155,5 +1185,19 @@ mod tests {
         let first = message_id_to_string(&MessageId::Ulong(7));
         let redelivered = message_id_to_string(&MessageId::Ulong(7));
         assert_eq!(first, redelivered);
+    }
+
+    #[test]
+    fn bridge_error_classifies_permanent_park_refusals() {
+        let err = BridgeError::SkiljStatus {
+            status: reqwest::StatusCode::FORBIDDEN,
+            body: r#"{"code":"external_creation_not_allowed"}"#.to_string(),
+        };
+        assert!(err.is_permanent_park_refusal());
+        let retryable = BridgeError::SkiljStatus {
+            status: reqwest::StatusCode::FORBIDDEN,
+            body: r#"{"code":"token_not_active"}"#.to_string(),
+        };
+        assert!(!retryable.is_permanent_park_refusal());
     }
 }
