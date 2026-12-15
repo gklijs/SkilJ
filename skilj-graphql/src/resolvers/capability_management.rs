@@ -32,7 +32,7 @@ async fn actor_for(
     caller: &Role,
     bounded_context_name: &str,
 ) -> async_graphql::Result<Option<RoleAccessMapping>> {
-    if caller.superadmin {
+    if caller.superadmin && caller.status == skilj_core::access_control::RoleStatus::Active {
         return Ok(None);
     }
     require_admin_mapping(ctx, &state.pool, bounded_context_name)

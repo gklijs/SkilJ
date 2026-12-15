@@ -7,11 +7,12 @@
 
 use jiff::{SignedDuration, Timestamp};
 use skilj_core::access_control::{
-    AccessLevel, PrivateFieldGrant, Role, RoleAccessMapping, RoleStatus, TokenStatus,
+    self, AccessLevel, PrivateFieldGrant, Role, RoleAccessMapping, RoleStatus, TokenStatus,
 };
 use skilj_core::access_trail::{fold_access_events, AccessEventKind, AccessEventRecord};
 use skilj_core::bootstrap::{ContextCreator, ADMIN_BOUNDED_CONTEXT_NAME};
 use skilj_core::db::{self, Pool};
+use skilj_core::error::SkiljRejection;
 use skilj_core::event_store::{BoundedContext, BoundedContextStatus, EventOrigin};
 use skilj_core::shared::generate_token_id;
 use std::collections::BTreeSet;
@@ -27,6 +28,13 @@ static TEST_DB: tokio::sync::OnceCell<Option<Pool>> = tokio::sync::OnceCell::con
 /// test that makes one and then looks at its trail cannot share the
 /// database with another test's baseline. Those tests take this first.
 static BASELINES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// `hard_delete_bounded_context_with_trail` runs `DROP SCHEMA ... CASCADE`,
+/// which takes `AccessExclusiveLock` on `public.roles` for foreign keys.
+/// The deterministic lock-order tests hold `RowExclusiveLock` on `roles`
+/// while waiting in `pg_stat_activity`, so they take `.write()` while deletion
+/// tests take `.read()`.
+static ROLE_LOCK_OR_SCHEMA_DROP: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 async fn test_pool() -> Option<Pool> {
     TEST_DB.get_or_init(provision).await.clone()
@@ -421,27 +429,25 @@ fn revoking_a_role_records_one_event_per_ended_grant() {
             seed_bounded_context(&pool).await,
             seed_bounded_context(&pool).await,
         );
-        let mut revoked_mappings = Vec::new();
         let revoked_at = now();
         for bc in [&bc_a, &bc_b] {
             let granted = mapping(&role, bc, AccessLevel::Read);
             db::grant_role_access_mapping_with_trail(&pool, &granted, Some(&actor.id))
                 .await
                 .unwrap();
-            revoked_mappings.push(RoleAccessMapping {
-                status: RoleStatus::Revoked,
-                revoked_at: Some(revoked_at),
-                ..granted
-            });
         }
         let revoked_role = Role {
             status: RoleStatus::Revoked,
             revoked_at: Some(revoked_at),
             ..role.clone()
         };
-        db::revoke_role_and_mappings(&pool, &revoked_role, &revoked_mappings, &actor.id)
+        let mut revoked_contexts = db::revoke_role_and_mappings(&pool, &revoked_role, &actor.id)
             .await
             .unwrap();
+        revoked_contexts.sort();
+        let mut expected_contexts = vec![bc_a.name.clone(), bc_b.name.clone()];
+        expected_contexts.sort();
+        assert_eq!(revoked_contexts, expected_contexts);
 
         for bc in [&bc_a, &bc_b] {
             let records = trail(&pool, &role, bc).await;
@@ -480,18 +486,12 @@ fn revoking_a_role_waits_for_a_baseline_holding_one_of_its_rows_without_holding_
         } else {
             (second, first)
         };
-        let mut revoked_mappings = Vec::new();
         let revoked_at = now();
         for bc in [&first, &second] {
             let granted = mapping(&role, bc, AccessLevel::Read);
             db::grant_role_access_mapping_with_trail(&pool, &granted, Some(&actor.id))
                 .await
                 .unwrap();
-            revoked_mappings.push(RoleAccessMapping {
-                status: RoleStatus::Revoked,
-                revoked_at: Some(revoked_at),
-                ..granted
-            });
         }
 
         // A baseline at the second row: holding it, about to take the
@@ -514,9 +514,9 @@ fn revoking_a_role_waits_for_a_baseline_holding_one_of_its_rows_without_holding_
                 ..role.clone()
             };
             let actor = actor.id.clone();
-            tokio::spawn(async move {
-                db::revoke_role_and_mappings(&pool, &revoked_role, &revoked_mappings, &actor).await
-            })
+            tokio::spawn(
+                async move { db::revoke_role_and_mappings(&pool, &revoked_role, &actor).await },
+            )
         };
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(!revocation.is_finished(), "waits for the baseline's row");
@@ -856,6 +856,7 @@ fn deleting_a_bounded_context_ends_its_active_grants_in_the_trail() {
         .await
         .unwrap();
 
+        let _ddl_guard = ROLE_LOCK_OR_SCHEMA_DROP.read().await;
         db::hard_delete_bounded_context_with_trail(&pool, &bc.name, &deleter.id)
             .await
             .unwrap();
@@ -903,6 +904,7 @@ fn deleting_a_bounded_context_nobody_was_granted_in_records_nothing() {
         };
         let deleter = seed_role(&pool).await;
         let bc = seed_bounded_context(&pool).await;
+        let _ddl_guard = ROLE_LOCK_OR_SCHEMA_DROP.read().await;
         db::hard_delete_bounded_context_with_trail(&pool, &bc.name, &deleter.id)
             .await
             .unwrap();
@@ -962,6 +964,9 @@ fn a_deletion_waits_for_a_private_field_grant_in_flight_and_records_it() {
         let bc = seed_bounded_context(&pool).await;
         let grant_id = generate_token_id();
 
+        // Acquire the shared guard before opening `share` so Tokio's write-preferring
+        // RwLock cannot block `share.commit()` behind a waiting DDL-exclusivity writer.
+        let _ddl_guard = ROLE_LOCK_OR_SCHEMA_DROP.read().await;
         // A grant inserted and not yet committed when the deletion starts.
         let mut share = pool.begin().await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1331,5 +1336,383 @@ fn the_registered_types_are_the_eight_and_registering_again_changes_nothing() {
         }
         // The origin check is widened once and stays so.
         db::ensure_admin_events_origin_kind(&pool).await.unwrap();
+    });
+}
+
+async fn single_connection_pool(pool: &Pool) -> (Pool, i32) {
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .min_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(&single)
+        .await
+        .unwrap();
+    (single, pid)
+}
+
+async fn wait_until_pid_blocked_on_lock(pool: &Pool, pid: i32, query_prefix: &str) {
+    for attempt in 0.. {
+        let waiting: Option<(i32,)> = sqlx::query_as(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE wait_event_type = 'Lock' AND pid = $1 AND query LIKE $2",
+        )
+        .bind(pid)
+        .bind(query_prefix)
+        .fetch_optional(pool)
+        .await
+        .unwrap();
+        if waiting.is_some() {
+            return;
+        }
+        assert!(
+            attempt < 3000,
+            "backend {pid} never blocked on a Lock for {query_prefix:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// Deterministic lock-ordered concurrency test: `revoke_role_and_mappings`
+/// takes the `roles` row lock first and pauses on an existing mapping row,
+/// blocking a concurrent `grant_role_access_mapping_with_trail` on `roles`
+/// until the revoke commits, after which the grant rejects with `RoleNotActive`.
+#[test]
+fn revoke_holding_roles_lock_blocks_concurrent_grant_and_rejects_with_role_not_active() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let role = seed_role(&pool).await;
+        let actor = seed_role(&pool).await;
+        let bc_existing = seed_bounded_context(&pool).await;
+        let bc_new = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &mapping(&role, &bc_existing, AccessLevel::Read),
+            Some(&actor.id),
+        )
+        .await
+        .unwrap();
+
+        let (control, _) = single_connection_pool(&pool).await;
+        let (blocker_pool, _) = single_connection_pool(&pool).await;
+        let (revoke_pool, revoke_pid) = single_connection_pool(&pool).await;
+        let (grant_pool, grant_pid) = single_connection_pool(&pool).await;
+
+        let mut blocker = blocker_pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM role_access_mappings \
+             WHERE role_id = $1 AND bounded_context = $2 AND status = 'active' FOR UPDATE",
+        )
+        .bind(&role.id)
+        .bind(&bc_existing.name)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+        let revoked_role = Role {
+            status: RoleStatus::Revoked,
+            revoked_at: Some(now()),
+            ..role.clone()
+        };
+        let revoke_task = {
+            let actor_id = actor.id.clone();
+            tokio::spawn(async move {
+                db::revoke_role_and_mappings(&revoke_pool, &revoked_role, &actor_id).await
+            })
+        };
+        wait_until_pid_blocked_on_lock(
+            &control,
+            revoke_pid,
+            "SELECT bounded_context FROM role_access_mappings%",
+        )
+        .await;
+
+        let new_mapping = mapping(&role, &bc_new, AccessLevel::Write);
+        let grant_task = {
+            let actor_id = actor.id.clone();
+            tokio::spawn(async move {
+                db::grant_role_access_mapping_with_trail(&grant_pool, &new_mapping, Some(&actor_id))
+                    .await
+            })
+        };
+        wait_until_pid_blocked_on_lock(&control, grant_pid, "SELECT status FROM roles%").await;
+
+        blocker.rollback().await.unwrap();
+
+        let revoked_contexts = revoke_task.await.unwrap().unwrap();
+        assert_eq!(revoked_contexts, vec![bc_existing.name.clone()]);
+        let grant_err = grant_task
+            .await
+            .unwrap()
+            .expect_err("grant after concurrent role revocation must fail");
+        assert_eq!(
+            grant_err.code(),
+            access_control::Error::RoleNotActive.code()
+        );
+
+        assert!(
+            db::get_active_role_access_mapping(&pool, &role.id, &bc_new.name)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(trail(&pool, &role, &bc_new).await.is_empty());
+        assert_eq!(
+            kinds(&trail(&pool, &role, &bc_existing).await),
+            vec![
+                AccessEventKind::AccessGranted,
+                AccessEventKind::AccessRevoked
+            ]
+        );
+    });
+}
+
+/// Deterministic lock-ordered concurrency test: when `grant_role_access_mapping_with_trail`
+/// takes the `roles` lock first and pauses before commit, a concurrent
+/// `revoke_role_and_mappings` blocks on `roles`, then loads and revokes BOTH
+/// the pre-existing mapping and the newly committed one in the same transaction.
+#[test]
+fn grant_committing_first_has_both_preexisting_and_new_mappings_revoked_and_trailed() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let role = seed_role(&pool).await;
+        let actor = seed_role(&pool).await;
+        let bc_existing = seed_bounded_context(&pool).await;
+        let bc_new = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &mapping(&role, &bc_existing, AccessLevel::Read),
+            Some(&actor.id),
+        )
+        .await
+        .unwrap();
+
+        let (control, _) = single_connection_pool(&pool).await;
+        let (blocker_pool, _) = single_connection_pool(&pool).await;
+        let (grant_pool, grant_pid) = single_connection_pool(&pool).await;
+        let (revoke_pool, revoke_pid) = single_connection_pool(&pool).await;
+
+        let admin_schema = format!("\"bc_{ADMIN_BOUNDED_CONTEXT_NAME}\"");
+        let mut blocker = blocker_pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT next_value FROM {admin_schema}.sequence FOR UPDATE"
+        )))
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+        let new_mapping = mapping(&role, &bc_new, AccessLevel::Write);
+        let grant_task = {
+            let actor_id = actor.id.clone();
+            tokio::spawn(async move {
+                db::grant_role_access_mapping_with_trail(&grant_pool, &new_mapping, Some(&actor_id))
+                    .await
+            })
+        };
+        wait_until_pid_blocked_on_lock(
+            &control,
+            grant_pid,
+            &format!("UPDATE {admin_schema}.sequence%"),
+        )
+        .await;
+
+        let revoked_role = Role {
+            status: RoleStatus::Revoked,
+            revoked_at: Some(now()),
+            ..role.clone()
+        };
+        let revoke_task = {
+            let actor_id = actor.id.clone();
+            tokio::spawn(async move {
+                db::revoke_role_and_mappings(&revoke_pool, &revoked_role, &actor_id).await
+            })
+        };
+        wait_until_pid_blocked_on_lock(&control, revoke_pid, "UPDATE roles%").await;
+
+        blocker.rollback().await.unwrap();
+
+        grant_task.await.unwrap().unwrap();
+        let mut revoked_contexts = revoke_task.await.unwrap().unwrap();
+        revoked_contexts.sort();
+        let mut expected = vec![bc_existing.name.clone(), bc_new.name.clone()];
+        expected.sort();
+        assert_eq!(revoked_contexts, expected);
+
+        assert!(
+            db::list_active_role_access_mappings_for_role(&pool, &role.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        for bc in [&bc_existing, &bc_new] {
+            assert_eq!(
+                kinds(&trail(&pool, &role, bc).await),
+                vec![
+                    AccessEventKind::AccessGranted,
+                    AccessEventKind::AccessRevoked
+                ]
+            );
+        }
+    });
+}
+
+/// Deterministic concurrent double `revoke_role_and_mappings`: the second caller
+/// blocks on the `roles` row lock and returns `RoleNotActive` once the first commits.
+#[test]
+fn concurrent_double_revoke_second_returns_role_not_active() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let role = seed_role(&pool).await;
+        let actor = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &mapping(&role, &bc, AccessLevel::Read),
+            Some(&actor.id),
+        )
+        .await
+        .unwrap();
+
+        let (control, _) = single_connection_pool(&pool).await;
+        let (blocker_pool, _) = single_connection_pool(&pool).await;
+        let (revoke1_pool, revoke1_pid) = single_connection_pool(&pool).await;
+        let (revoke2_pool, revoke2_pid) = single_connection_pool(&pool).await;
+
+        let mut blocker = blocker_pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT 1 FROM role_access_mappings \
+             WHERE role_id = $1 AND bounded_context = $2 AND status = 'active' FOR UPDATE",
+        )
+        .bind(&role.id)
+        .bind(&bc.name)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+        let revoked_role = Role {
+            status: RoleStatus::Revoked,
+            revoked_at: Some(now()),
+            ..role.clone()
+        };
+        let revoke1 = {
+            let revoked_role = revoked_role.clone();
+            let actor_id = actor.id.clone();
+            tokio::spawn(async move {
+                db::revoke_role_and_mappings(&revoke1_pool, &revoked_role, &actor_id).await
+            })
+        };
+        wait_until_pid_blocked_on_lock(
+            &control,
+            revoke1_pid,
+            "SELECT bounded_context FROM role_access_mappings%",
+        )
+        .await;
+
+        let revoke2 = {
+            let actor_id = actor.id.clone();
+            tokio::spawn(async move {
+                db::revoke_role_and_mappings(&revoke2_pool, &revoked_role, &actor_id).await
+            })
+        };
+        wait_until_pid_blocked_on_lock(&control, revoke2_pid, "UPDATE roles%").await;
+
+        blocker.rollback().await.unwrap();
+
+        assert_eq!(revoke1.await.unwrap().unwrap(), vec![bc.name.clone()]);
+        let err = revoke2
+            .await
+            .unwrap()
+            .expect_err("second concurrent revoke must fail with RoleNotActive");
+        assert_eq!(err.code(), access_control::Error::RoleNotActive.code());
+        assert_eq!(
+            kinds(&trail(&pool, &role, &bc).await),
+            vec![
+                AccessEventKind::AccessGranted,
+                AccessEventKind::AccessRevoked
+            ]
+        );
+    });
+}
+
+/// Multi-iteration concurrent spawn race between `revoke_role_and_mappings` and
+/// `grant_role_access_mapping_with_trail`: never leaves an active mapping on a revoked role.
+#[test]
+fn concurrent_revoke_and_grant_race_never_leaves_active_mapping_on_revoked_role() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let actor = seed_role(&pool).await;
+        for _ in 0..20 {
+            let role = seed_role(&pool).await;
+            let bc = seed_bounded_context(&pool).await;
+            let new_mapping = mapping(&role, &bc, AccessLevel::Write);
+            let revoked_role = Role {
+                status: RoleStatus::Revoked,
+                revoked_at: Some(now()),
+                ..role.clone()
+            };
+
+            let revoke_task = {
+                let pool = pool.clone();
+                let actor_id = actor.id.clone();
+                tokio::spawn(async move {
+                    db::revoke_role_and_mappings(&pool, &revoked_role, &actor_id).await
+                })
+            };
+            let grant_task = {
+                let pool = pool.clone();
+                let actor_id = actor.id.clone();
+                tokio::spawn(async move {
+                    db::grant_role_access_mapping_with_trail(&pool, &new_mapping, Some(&actor_id))
+                        .await
+                })
+            };
+
+            let (revoke_res, grant_res) = tokio::join!(revoke_task, grant_task);
+            let revoked_contexts = revoke_res.unwrap().unwrap();
+            match grant_res.unwrap() {
+                Ok(()) => {
+                    assert_eq!(revoked_contexts, vec![bc.name.clone()]);
+                    assert_eq!(
+                        kinds(&trail(&pool, &role, &bc).await),
+                        vec![
+                            AccessEventKind::AccessGranted,
+                            AccessEventKind::AccessRevoked
+                        ]
+                    );
+                }
+                Err(err) => {
+                    assert_eq!(err.code(), access_control::Error::RoleNotActive.code());
+                    assert!(revoked_contexts.is_empty());
+                    assert!(trail(&pool, &role, &bc).await.is_empty());
+                }
+            }
+            assert!(
+                db::get_active_role_access_mapping(&pool, &role.id, &bc.name)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                db::list_active_role_access_mappings_for_role(&pool, &role.id)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     });
 }

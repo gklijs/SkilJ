@@ -223,7 +223,7 @@
       "file": "<registry>/serde_json-1.0.157/src/macros.rs",
       "message": "call to method `<T as std::convert::Into<U>>::into` which can panic",
       "source": "let _ = $object.insert(($($key)+).into(), $value);",
-      "count": 2
+      "count": 3
     },
     {
       "file": "<registry>/serde_json-1.0.157/src/map.rs",
@@ -283,7 +283,7 @@
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 158
+      "count": 159
     },
     {
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
@@ -1123,6 +1123,12 @@
       "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to method `std::collections::HashMap::<K, V, S, A>::insert` which can panic",
       "source": "keys.keys.insert(kid, decoding_key);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_field1_finish` which can panic",
+      "source": "#[derive(Debug, Clone, PartialEq, Eq)]",
       "count": 1
     },
     {
@@ -1968,7 +1974,7 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to associated function `access_trail::AccessChange::revoked` which can panic",
-      "source": "AccessChange::revoked(&role.id, &mapping.bounded_context.name, actor_role_id, true),",
+      "source": "AccessChange::revoked(&role.id, &bounded_context, actor_role_id, true),",
       "count": 1
     },
     {
@@ -2004,8 +2010,14 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\",
+      "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\",
-      "count": 4
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2041,6 +2053,12 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
       "source": "std::collections::HashMap::new();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
+      "source": "let mut revoked_contexts = Vec::with_capacity(bounded_contexts.len());",
       "count": 1
     },
     {
@@ -2125,7 +2143,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(revoked_at.to_sqlx())",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2154,6 +2172,18 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, db::access::RoleAccessMappingRow, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".fetch_optional(&mut *tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".fetch_all(&mut *tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".fetch_optional(&mut *tx)",
       "count": 1
     },
@@ -2221,7 +2251,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2315,7 +2345,19 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -2340,31 +2382,31 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.bounded_context = $2 AND m.status = 'active' \\ AND r.status = 'active'\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND bounded_context = $2 AND status = 'active' FOR UPDATE\" )))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND bounded_context = $2 AND status = 'active'\" )))",
+      "source": "let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as( \"SELECT m.bounded_context, m.capabilities, m.level FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'\", )",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as( \"SELECT bounded_context, capabilities, level FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\", )",
+      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.bounded_context = $1 AND m.status = 'active' AND r.status = 'active' \\ ORDER BY m.id\" )))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE bounded_context = $1 AND status = 'active' ORDER BY id\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\" )))",
+      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'\" )))",
       "count": 1
     },
     {
@@ -2388,7 +2430,19 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query_scalar` which can panic",
-      "source": "let names: Vec<String> = sqlx::query_scalar( \"SELECT DISTINCT bounded_context FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\", )",
+      "source": "let bounded_contexts: Vec<String> = sqlx::query_scalar( \"SELECT bounded_context FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active' ORDER BY bounded_context FOR UPDATE\", )",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to function `sqlx::query_scalar` which can panic",
+      "source": "let names: Vec<String> = sqlx::query_scalar( \"SELECT DISTINCT m.bounded_context FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'\", )",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to function `sqlx::query_scalar` which can panic",
+      "source": "sqlx::query_scalar(\"SELECT status FROM roles WHERE id = $1 FOR UPDATE\")",
       "count": 1
     },
     {
@@ -2418,7 +2472,7 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query( \"SELECT 1 FROM role_access_mappings WHERE role_id = $1 AND status = 'active' \\ ORDER BY bounded_context FOR UPDATE\", )",
+      "source": "let updated = sqlx::query( \"UPDATE roles SET status = 'revoked', revoked_at = $1 \\ WHERE id = $2 AND status = 'active'\", )",
       "count": 1
     },
     {
@@ -2460,20 +2514,20 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "&mut *tx,",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".execute(&mut *tx)",
       "count": 5
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": ".fetch_all(&mut *tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".fetch_optional(&mut *tx)",
-      "count": 2
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2485,6 +2539,12 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "add_mapping_capability(&mut *tx, role_id, bounded_context, capability).await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "if !revoke_active_role_access_mapping(&mut *tx, &role.id, &bounded_context, revoked_at)",
       "count": 1
     },
     {
@@ -2521,18 +2581,6 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "remove_mapping_capability(&mut *tx, role_id, bounded_context, capability).await?",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "update_role(&mut *tx, role).await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
-      "source": "for mapping in mappings {",
       "count": 1
     },
     {
@@ -2658,7 +2706,13 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"SELECT 1 FROM role_access_mappings WHERE role_id = $1 AND status = 'active' \\ ORDER BY bounded_context FOR UPDATE\", ) .bind(&role.id)",
+      "source": "let updated = sqlx::query( \"UPDATE roles SET status = 'revoked', revoked_at = $1 \\ WHERE id = $2 AND status = 'active'\", ) .bind(revoked_at.to_sqlx())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let updated = sqlx::query( \"UPDATE roles SET status = 'revoked', revoked_at = $1 \\ WHERE id = $2 AND status = 'active'\", ) .bind(revoked_at.to_sqlx()) .bind(&role.id)",
       "count": 1
     },
     {
@@ -2724,6 +2778,18 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.bounded_context = $2 AND m.status = 'active' \\ AND r.status = 'active'\" ))) .bind(role_id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.bounded_context = $2 AND m.status = 'active' \\ AND r.status = 'active'\" ))) .bind(role_id) .bind(bounded_context)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND bounded_context = $2 AND status = 'active' FOR UPDATE\" ))) .bind(&listed.role.id)",
       "count": 1
     },
@@ -2736,31 +2802,19 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND bounded_context = $2 AND status = 'active'\" ))) .bind(role_id)",
+      "source": "let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as( \"SELECT m.bounded_context, m.capabilities, m.level FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'\", ) .bind(role_id)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND bounded_context = $2 AND status = 'active'\" ))) .bind(role_id) .bind(bounded_context)",
+      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.bounded_context = $1 AND m.status = 'active' AND r.status = 'active' \\ ORDER BY m.id\" ))) .bind(&bounded_context.name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as( \"SELECT bounded_context, capabilities, level FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\", ) .bind(role_id)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE bounded_context = $1 AND status = 'active' ORDER BY id\" ))) .bind(&bounded_context.name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\" ))) .bind(role_id)",
+      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'\" ))) .bind(role_id)",
       "count": 1
     },
     {
@@ -2790,7 +2844,19 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let names: Vec<String> = sqlx::query_scalar( \"SELECT DISTINCT bounded_context FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active'\", ) .bind(role_id)",
+      "source": "let bounded_contexts: Vec<String> = sqlx::query_scalar( \"SELECT bounded_context FROM role_access_mappings \\ WHERE role_id = $1 AND status = 'active' ORDER BY bounded_context FOR UPDATE\", ) .bind(&role.id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let names: Vec<String> = sqlx::query_scalar( \"SELECT DISTINCT m.bounded_context FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'\", ) .bind(role_id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_scalar(\"SELECT status FROM roles WHERE id = $1 FOR UPDATE\") .bind(&mapping.role.id)",
       "count": 1
     },
     {
@@ -2891,12 +2957,6 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to method `std::option::Option::<T>::expect` which can panic",
-      "source": "let revoked_at = mapping .revoked_at .expect(\"revoke_role always stamps revoked_at on every mapping it returns\");",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
       "message": "call to method `std::option::Option::<T>::is_some_and` which can panic",
       "source": "let up_to_date = current.as_ref().is_some_and(|current| { let parse = |schema: &str| serde_json::from_str::<serde_json::Value>(schema).ok(); parse(&current.schema).is_some() && parse(&current.schema) == parse(&wanted.schema) });",
       "count": 1
@@ -2911,6 +2971,12 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `std::vec::Vec::<T, A>::dedup` which can panic",
       "source": "role_ids.dedup();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
+      "source": "revoked_contexts.push(bounded_context);",
       "count": 1
     },
     {
@@ -16981,7 +17047,7 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `serde_json::Value` which can panic",
       "source": ".to_string();",
-      "count": 2
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -16993,7 +17059,7 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `sqlx::Error` which can panic",
       "source": "}",
-      "count": 5
+      "count": 6
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -17047,7 +17113,7 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 2
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -17107,7 +17173,7 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await",
-      "count": 4
+      "count": 5
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -17130,6 +17196,12 @@
     {
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to function `sqlx::query` which can panic",
+      "source": "if let Err(err) = sqlx::query(\"SELECT pg_notify('skilj_role_revocations', $1)\")",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(\"SELECT pg_notify('skilj_events', payload) FROM unnest($1::text[]) AS payload\")",
       "count": 1
     },
@@ -17143,6 +17215,12 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
       "source": "let payload = serde_json::json!({ \"role_id\": mapping.role_id, \"bounded_context\": mapping.bounded_context, \"origin_instance_id\": origin_instance_id, }) .to_string();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
+      "source": "let payload = serde_json::json!({ \"role_id\": revoked.role_id, \"origin_instance_id\": origin_instance_id, }) .to_string();",
       "count": 1
     },
     {
@@ -17167,6 +17245,12 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "if let Err(err) = sqlx::query(\"SELECT pg_notify('skilj_revocations', $1)\") .bind(payload)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "if let Err(err) = sqlx::query(\"SELECT pg_notify('skilj_role_revocations', $1)\") .bind(payload)",
       "count": 1
     },
     {
@@ -22123,19 +22207,19 @@
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(role.created_at.to_sqlx())",
-      "count": 3
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(role.revoked_at.map(|t| t.to_sqlx()))",
-      "count": 3
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(role_status_to_str(role.status))",
-      "count": 3
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
@@ -22159,13 +22243,13 @@
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
-      "count": 5
+      "count": 4
     },
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
@@ -22177,7 +22261,7 @@
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 3
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/roles.rs",
@@ -22230,12 +22314,6 @@
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", )",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(\"SELECT pg_advisory_xact_lock(hashtext('skilj_create_superadmin')::bigint)\")",
       "count": 1
     },
@@ -22261,54 +22339,6 @@
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::Row::try_get` which can panic",
       "source": "#[derive(sqlx::FromRow)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx())",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx()))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx())) .bind(&role.id)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query( \"UPDATE roles SET external_subject = $1, name = $2, superadmin = $3, status = $4, \\ created_at = $5, revoked_at = $6, identity_subject_key = $8 WHERE id = $7\", ) .bind(&role.external_subject) .bind(&role.name) .bind(role.superadmin) .bind(role_status_to_str(role.status)) .bind(role.created_at.to_sqlx()) .bind(role.revoked_at.map(|t| t.to_sqlx())) .bind(&role.id) .bind(&role.identity_subject_key)",
       "count": 1
     },
     {

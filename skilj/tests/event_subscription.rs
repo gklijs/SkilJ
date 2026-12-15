@@ -2067,3 +2067,449 @@ fn a_live_subscription_delivers_in_sequence_order_across_an_unpublished_event() 
         assert_eq!(ws_try_recv_json(&mut ws, Duration::from_millis(300)).await, None);
     });
 }
+
+/// docs/architecture.md §272: every GraphQL operation over an authenticated
+/// WebSocket re-verifies the connection's `Role` against Postgres instead of
+/// trusting the `connection_init` snapshot, so even if revocation bypassed the
+/// broadcaster (e.g. a direct DB write or missed notification), a revoked
+/// superadmin cannot run mutations or queries on the already-open socket.
+#[test]
+fn a_revoked_superadmin_cannot_execute_mutations_or_queries_over_an_open_websocket() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let sa_subject = unique_name("superadmin");
+        let sa_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: sa_subject.clone(),
+            name: "Superadmin".to_string(),
+            superadmin: true,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &sa_role).await.unwrap();
+
+        let target_subject = unique_name("target");
+        let target_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: target_subject,
+            name: "Target".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &target_role)
+            .await
+            .unwrap();
+
+        let bc_name = unique_name("banking");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: target_role.clone(),
+                bounded_context: bc,
+                level: AccessLevel::Read,
+                can_read_sensitive: false,
+                scope: None,
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let (skilj, _) = Skilj::builder(database_url)
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(4))
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let mut ws = ws_connect(&format!("ws://{addr}/graphql")).await;
+        ws_send_json(
+            &mut ws,
+            json!({
+                "type": "connection_init",
+                "payload": { "Authorization": format!("Bearer {}", sign_jwt(&sa_subject)) },
+            }),
+        )
+        .await;
+        assert_eq!(ws_recv_json(&mut ws).await["type"], "connection_ack");
+
+        // While active, a superadmin query over the WebSocket succeeds.
+        ws_send_json(
+            &mut ws,
+            json!({
+                "id": "q-active",
+                "type": "subscribe",
+                "payload": {
+                    "query": "query { boundedContexts { name } }",
+                },
+            }),
+        )
+        .await;
+        let active_resp = ws_recv_json(&mut ws).await;
+        assert_eq!(active_resp["id"], "q-active", "{active_resp}");
+        assert!(
+            active_resp["payload"].get("errors").is_none(),
+            "{active_resp}"
+        );
+        assert_eq!(ws_recv_json(&mut ws).await["type"], "complete");
+
+        // Revoke directly in Postgres (bypassing RevocationBroadcaster so the
+        // WebSocket stays open and exercises per-operation live Role checks).
+        let revoked_sa = Role {
+            status: RoleStatus::Revoked,
+            revoked_at: Some(test_now()),
+            ..sa_role.clone()
+        };
+        skilj_core::db::update_role(&pool, &revoked_sa)
+            .await
+            .unwrap();
+
+        let sneaky_subject = unique_name("sneaky");
+        ws_send_json(
+            &mut ws,
+            json!({
+                "id": "m-create-role",
+                "type": "subscribe",
+                "payload": {
+                    "query": "mutation($subject: String!) { \
+                        createRole(name: \"Sneaky\", superadmin: true, externalSubject: $subject) { id } \
+                    }",
+                    "variables": { "subject": sneaky_subject },
+                },
+            }),
+        )
+        .await;
+        let create_resp = ws_recv_json(&mut ws).await;
+        assert_eq!(create_resp["id"], "m-create-role", "{create_resp}");
+        assert_eq!(
+            create_resp["payload"]["errors"][0]["extensions"]["code"], "role_not_active",
+            "{create_resp}"
+        );
+        assert_eq!(ws_recv_json(&mut ws).await["type"], "complete");
+        assert!(
+            skilj_core::db::active_roles_by_external_subject(&pool, &sneaky_subject)
+                .await
+                .unwrap()
+                .is_empty(),
+            "refused createRole over WebSocket must have no side effect"
+        );
+
+        ws_send_json(
+            &mut ws,
+            json!({
+                "id": "m-grant-cap",
+                "type": "subscribe",
+                "payload": {
+                    "query": "mutation($roleId: ID!, $bc: String!) { \
+                        grantCapability(roleId: $roleId, boundedContext: $bc, capability: \"staff\") { \
+                            capabilities \
+                        } \
+                    }",
+                    "variables": { "roleId": target_role.id, "bc": bc_name },
+                },
+            }),
+        )
+        .await;
+        let cap_resp = ws_recv_json(&mut ws).await;
+        assert_eq!(cap_resp["id"], "m-grant-cap", "{cap_resp}");
+        assert_eq!(
+            cap_resp["payload"]["errors"][0]["extensions"]["code"], "role_not_active",
+            "{cap_resp}"
+        );
+        assert_eq!(ws_recv_json(&mut ws).await["type"], "complete");
+        let mapping = skilj_core::db::get_active_role_access_mapping(&pool, &target_role.id, &bc_name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            mapping.capabilities.is_empty(),
+            "refused grantCapability over WebSocket must have no side effect"
+        );
+
+        ws_send_json(
+            &mut ws,
+            json!({
+                "id": "q-revoked",
+                "type": "subscribe",
+                "payload": {
+                    "query": "query { boundedContexts { name } }",
+                },
+            }),
+        )
+        .await;
+        let query_resp = ws_recv_json(&mut ws).await;
+        assert_eq!(query_resp["id"], "q-revoked", "{query_resp}");
+        assert_eq!(
+            query_resp["payload"]["errors"][0]["extensions"]["code"], "role_not_active",
+            "{query_resp}"
+        );
+        assert_eq!(ws_recv_json(&mut ws).await["type"], "complete");
+    });
+}
+
+/// docs/architecture.md §272: revoking a superadmin role via `revokeRole` (even
+/// with zero mappings and no active subscription) immediately closes its open
+/// authenticated WebSocket with close code `4401` and reason `"role revoked"`.
+#[test]
+fn revoking_a_superadmin_role_via_graphql_closes_open_websocket_immediately() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let actor_subject = unique_name("actor_sa");
+        let actor_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: actor_subject.clone(),
+            name: "Actor Superadmin".to_string(),
+            superadmin: true,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &actor_role)
+            .await
+            .unwrap();
+
+        let target_subject = unique_name("target_sa");
+        let target_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: target_subject.clone(),
+            name: "Target Superadmin".to_string(),
+            superadmin: true,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &target_role)
+            .await
+            .unwrap();
+
+        let (skilj, _) = Skilj::builder(database_url)
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(4))
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve_router = router.clone();
+        tokio::spawn(async move {
+            axum::serve(listener, serve_router).await.unwrap();
+        });
+
+        let mut ws = ws_connect(&format!("ws://{addr}/graphql")).await;
+        ws_send_json(
+            &mut ws,
+            json!({
+                "type": "connection_init",
+                "payload": { "Authorization": format!("Bearer {}", sign_jwt(&target_subject)) },
+            }),
+        )
+        .await;
+        assert_eq!(ws_recv_json(&mut ws).await["type"], "connection_ack");
+        assert_eq!(
+            ws_try_recv_json(&mut ws, Duration::from_millis(200)).await,
+            None
+        );
+
+        let response = graphql_request(
+            &router,
+            Some(&sign_jwt(&actor_subject)),
+            "mutation($roleId: ID!) { revokeRole(roleId: $roleId) { status } }",
+            json!({ "roleId": target_role.id }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        assert_eq!(response["data"]["revokeRole"]["status"], "REVOKED");
+
+        assert_closed_with(
+            next_non_ping(&mut ws, Duration::from_secs(2)).await,
+            4401,
+            "role revoked",
+        );
+    });
+}
+
+/// Revoking a single `RoleAccessMapping` via `revokeRoleAccessMapping` closes the
+/// matching subscription with `grant_not_active` while leaving the authenticated
+/// WebSocket itself open (only role revocation closes the socket with `4401`).
+#[test]
+fn revoking_a_mapping_closes_subscription_with_grant_not_active_while_keeping_socket_open() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let sa_subject = unique_name("superadmin");
+        let sa_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: sa_subject.clone(),
+            name: "Superadmin".to_string(),
+            superadmin: true,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &sa_role).await.unwrap();
+
+        let reader_subject = unique_name("reader");
+        let reader_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: reader_subject.clone(),
+            name: "Reader".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &reader_role)
+            .await
+            .unwrap();
+
+        let bc_name = unique_name("banking");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: reader_role.clone(),
+                bounded_context: bc,
+                level: AccessLevel::Read,
+                can_read_sensitive: false,
+                scope: None,
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let (skilj, _) = Skilj::builder(database_url)
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(4))
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve_router = router.clone();
+        tokio::spawn(async move {
+            axum::serve(listener, serve_router).await.unwrap();
+        });
+
+        let mut ws = ws_connect(&format!("ws://{addr}/graphql")).await;
+        init_and_subscribe(&mut ws, &sign_jwt(&reader_subject), &bc_name).await;
+        assert_eq!(
+            ws_try_recv_json(&mut ws, Duration::from_millis(200)).await,
+            None
+        );
+
+        let response = graphql_request(
+            &router,
+            Some(&sign_jwt(&sa_subject)),
+            REVOKE_ROLE_ACCESS_MAPPING_MUTATION,
+            json!({ "roleId": reader_role.id, "bc": bc_name }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+
+        let closing = ws_recv_json(&mut ws).await;
+        assert_eq!(closing["id"], "1");
+        assert_eq!(closing["type"], "next");
+        assert_eq!(
+            closing["payload"]["errors"][0]["extensions"]["code"],
+            "grant_not_active"
+        );
+        let complete = ws_recv_json(&mut ws).await;
+        assert_eq!(complete["id"], "1");
+        assert_eq!(complete["type"], "complete");
+
+        // The Role itself is still active, so the WebSocket stays open.
+        ws_send_json(
+            &mut ws,
+            json!({
+                "id": "2",
+                "type": "subscribe",
+                "payload": { "query": "{ epoch }" },
+            }),
+        )
+        .await;
+        let alive = ws_recv_json(&mut ws).await;
+        assert_eq!(alive["id"], "2", "{alive}");
+        assert!(alive["payload"].get("errors").is_none(), "{alive}");
+        assert_eq!(ws_recv_json(&mut ws).await["type"], "complete");
+    });
+}

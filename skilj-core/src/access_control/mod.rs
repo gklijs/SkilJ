@@ -1596,27 +1596,32 @@ pub struct RevokedMapping {
     pub bounded_context: String,
 }
 
-/// `EventSubscription`'s own second broadcast channel, alongside
-/// `event_store::EventBroadcaster` - drift audit finding #4 (2026-08-20,
-/// see project memory `skilj-drift-audit-2026-08-20`). Fixes
-/// `RevocationClosesTheConnection`'s real gap: the per-delivered-event
-/// re-check `resolvers::event_subscription` already did only ever ran
-/// when an event happened to arrive, so a subscription in a bounded
-/// context that had gone quiet stayed open indefinitely after its own
-/// grant was revoked - exactly the scenario that guarantee's own spec
-/// text exists to rule out ("the caller would wait on it indefinitely
-/// believing itself current"). This is the push half of the fix: every
-/// site that revokes a `RoleAccessMapping` - `revoke_role_and_mappings`'s
-/// own cascade and `revoke_active_role_access_mapping` directly, both in
-/// `skilj-graphql/src/resolvers/access_management.rs` - publishes here
+/// One revoked [`Role`], broadcast over [`RevocationBroadcaster`] so open
+/// authenticated GraphQL WebSocket connections for that role close
+/// immediately rather than waiting for JWT expiry (docs/architecture.md §272).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevokedRole {
+    /// The id of the revoked role.
+    pub role_id: String,
+}
+
+/// `EventSubscription`'s and GraphQL WebSocket connections' broadcast channel,
+/// alongside `event_store::EventBroadcaster` - drift audit finding #4
+/// (2026-08-20, see project memory `skilj-drift-audit-2026-08-20`) and
+/// docs/architecture.md §272. Fixes `RevocationClosesTheConnection`'s real gap:
+/// the per-delivered-event re-check `resolvers::event_subscription` already
+/// did only ever ran when an event happened to arrive, so a subscription in a
+/// bounded context that had gone quiet stayed open indefinitely after its own
+/// grant was revoked - exactly the scenario that guarantee's own spec text
+/// exists to rule out ("the caller would wait on it indefinitely believing
+/// itself current"). Likewise, an open WebSocket connection would otherwise
+/// keep trusting its `connection_init` `Role` until JWT expiry. This is the
+/// push half of the fix: every site that revokes a `RoleAccessMapping` or a
+/// `Role` in `skilj-graphql/src/resolvers/access_management.rs` publishes here
 /// right after the revocation is durably committed, and both subscription
-/// resolvers `tokio::select!` against it alongside their own
-/// `EventBroadcaster` receiver, closing the instant a notification names
-/// their own `(role_id, bounded_context)` rather than waiting for the
-/// next matching event. The identical "same choke point, one shared
-/// process-wide instance, silently-ignored `SendError` when nobody's
-/// listening" shape `EventBroadcaster` already establishes - see its own
-/// doc comment, not repeated here.
+/// resolvers and `serve_websocket` `tokio::select!` against it, closing the
+/// instant a notification names their own `(role_id, bounded_context)` or
+/// `role_id` rather than waiting for the next matching event or token expiry.
 ///
 /// Revocations are rare and low-volume compared to events, so unlike
 /// `EventBroadcaster`'s own `capacity` this has no builder-configurable
@@ -1626,6 +1631,8 @@ pub struct RevokedMapping {
 #[derive(Clone)]
 pub struct RevocationBroadcaster {
     sender: tokio::sync::broadcast::Sender<RevokedMapping>,
+    role_sender: tokio::sync::broadcast::Sender<RevokedRole>,
+    gap_tx: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
     instance_id: String,
 }
 
@@ -1642,22 +1649,26 @@ impl RevocationBroadcaster {
     /// Creates a broadcaster, returning OS randomness failures.
     pub fn try_new() -> crate::error::Result<Self> {
         let (sender, _receiver) = tokio::sync::broadcast::channel(256);
+        let (role_sender, _role_receiver) = tokio::sync::broadcast::channel(256);
+        let (gap_tx, _gap_rx) = tokio::sync::watch::channel(0);
         Ok(Self {
             sender,
+            role_sender,
+            gap_tx: std::sync::Arc::new(gap_tx),
             instance_id: crate::shared::try_generate_token_id()?,
         })
     }
 
     /// See `EventBroadcaster::instance_id`'s own doc comment - identical
-    /// role, for `db::notify_revocation`/this instance's cross-instance
-    /// dispatch loop instead of `db::notify_event_appended`/the
-    /// `EventBroadcaster` one.
+    /// role, for `db::notify_revocation`/`db::notify_role_revocation` and
+    /// this instance's cross-instance dispatch loop instead of
+    /// `db::notify_event_appended`/the `EventBroadcaster` one.
     pub fn instance_id(&self) -> &str {
         &self.instance_id
     }
 
-    /// A fresh, independent receiver - one call per live GraphQL
-    /// subscription, the same as `EventBroadcaster::subscribe`.
+    /// A fresh, independent receiver for mapping revocations - one call per
+    /// live GraphQL subscription, the same as `EventBroadcaster::subscribe`.
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<RevokedMapping> {
         self.sender.subscribe()
     }
@@ -1669,6 +1680,34 @@ impl RevocationBroadcaster {
     /// failure - identical reasoning to `EventBroadcaster::publish`.
     pub fn publish(&self, revoked: RevokedMapping) {
         let _ = self.sender.send(revoked);
+    }
+
+    /// A fresh, independent receiver for role-level revocations - one call per
+    /// GraphQL WebSocket connection so open connections for a revoked role
+    /// close immediately (docs/architecture.md §272).
+    pub fn subscribe_roles(&self) -> tokio::sync::broadcast::Receiver<RevokedRole> {
+        self.role_sender.subscribe()
+    }
+
+    /// Called once when a `Role` is revoked, right after the revocation is
+    /// durably committed. A `SendError` (zero receivers currently subscribed)
+    /// is the expected steady state, not a failure.
+    pub fn publish_role(&self, revoked: RevokedRole) {
+        let _ = self.role_sender.send(revoked);
+    }
+
+    /// Tells every live subscriber that cross-instance revocations may have
+    /// been missed while the `PgListener` connection was down, so receivers
+    /// re-check Postgres directly (docs/architecture.md §83, §272).
+    pub fn signal_gap(&self) {
+        self.gap_tx.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// A receiver for [`signal_gap`](Self::signal_gap), taken before auth
+    /// completes on a GraphQL WebSocket connection: its `changed()` resolves
+    /// on the next gap signalled after this call.
+    pub fn subscribe_gaps(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.gap_tx.subscribe()
     }
 }
 

@@ -284,6 +284,35 @@ pub async fn notify_revocation(
     }
 }
 
+/// `crate::cross_instance`'s sending half for the `skilj_role_revocations`
+/// channel - `skilj-graphql`'s `access_management` `revokeRole` resolver calls
+/// this alongside `RevocationBroadcaster::publish_role` so other instances
+/// immediately close open authenticated WebSocket connections for the revoked
+/// `Role`. Same self-NOTIFY-dedup and "log and swallow" treatment as
+/// [`notify_revocation`].
+pub async fn notify_role_revocation(
+    pool: &Pool,
+    revoked: &crate::access_control::RevokedRole,
+    origin_instance_id: &str,
+) {
+    let payload = serde_json::json!({
+        "role_id": revoked.role_id,
+        "origin_instance_id": origin_instance_id,
+    })
+    .to_string();
+    if let Err(err) = sqlx::query("SELECT pg_notify('skilj_role_revocations', $1)")
+        .bind(payload)
+        .execute(pool)
+        .await
+    {
+        tracing::warn!(
+            error = %err,
+            "NOTIFY skilj_role_revocations failed - other instances may miss this role \
+             revocation's live push until their next direct database re-check"
+        );
+    }
+}
+
 /// An opaque handle to the connection pool - re-exported so `skilj-rest`/
 /// `skilj-graphql` can hold one without depending on `sqlx` directly
 /// themselves, the same crate-boundary reasoning docs/architecture.md
