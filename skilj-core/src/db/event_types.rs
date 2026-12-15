@@ -495,7 +495,7 @@ pub async fn fire_system_event(
     .execute(&mut *tx)
     .await?;
 
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     broadcaster.publish(&event);
     record_event_appended(&event);
     notify_event_appended(pool, &event, broadcaster.instance_id()).await;
@@ -548,7 +548,7 @@ pub async fn skip_missed_occurrences_for_event_type(
     .bind(event_type_name)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
 
     Ok(Some(new_position))
 }

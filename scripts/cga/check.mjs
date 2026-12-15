@@ -228,13 +228,11 @@ export function main(args = process.argv.slice(2)) {
     console.log(toolCacheKey());
     return;
   }
-  const lock = join(ROOT, 'Cargo.lock');
-  const snapshot = join(HERE, 'workspace.lock');
-  if (values.record) {
-    if (!existsSync(lock)) throw new Error('--record needs an existing workspace Cargo.lock');
-  } else if (!existsSync(lock)) writeFileSync(lock, readFileSync(snapshot));
-  else if (!readFileSync(lock).equals(readFileSync(snapshot))) {
-    throw new Error('Cargo.lock differs from scripts/cga/workspace.lock; review dependencies and use --record');
+  // The analysis builds against the workspace's own, tracked Cargo.lock:
+  // the baseline records its hash, so a dependency change fails the check
+  // until it is reviewed and re-recorded.
+  if (!existsSync(join(ROOT, 'Cargo.lock'))) {
+    throw new Error('Cargo.lock is missing; it is tracked in the repository, restore it with git');
   }
   const binary = install({ prefix: process.env.CGA_TOOL_ROOT
     ? resolve(process.env.CGA_TOOL_ROOT) : join(ROOT, 'target/cga-tool') });
@@ -261,10 +259,8 @@ export function main(args = process.argv.slice(2)) {
   const encoded = `${JSON.stringify(actual, null, 2)}\n`;
   writeFileSync(join(output, 'findings.json'), encoded);
   const baseline = join(HERE, 'baseline.json');
-  if (values.record) {
-    writeFileSync(snapshot, readFileSync(lock));
-    writeFileSync(baseline, encoded);
-  } else compare(actual, JSON.parse(readFileSync(baseline, 'utf8')));
+  if (values.record) writeFileSync(baseline, encoded);
+  else compare(actual, JSON.parse(readFileSync(baseline, 'utf8')));
   console.log(`CGA: ${actual.findings.reduce((sum, f) => sum + f.count, 0)} potential panics; ` +
     `${Object.values(actual.analysis_gaps).reduce((a, b) => a + b, 0)} analysis gaps. ` +
     'Partial skilj-core coverage; see scripts/cga/README.md.');

@@ -709,7 +709,7 @@ async fn authorized_sql_matches_pure_rules_and_cursor_progress() {
         db::count_authorized_events(&pool, &query).await.unwrap(),
         48
     );
-    tx.commit().await.unwrap();
+    skilj_core::db::commit(tx).await.unwrap();
     assert_eq!(
         db::count_authorized_events(&pool, &query).await.unwrap(),
         49

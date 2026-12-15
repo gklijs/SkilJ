@@ -196,10 +196,9 @@ async fn connect_and_migrate(database_url: &str, label: &str) -> Option<Pool> {
             return None;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating {label} failed: {e}");
-        return None;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some(pool)
 }
 
@@ -753,7 +752,7 @@ fn a_command_holding_the_lock_needs_no_second_connection() {
             send("/v1/events/direct", direct_credential, None),
         ];
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        blocker.commit().await.unwrap();
+        skilj_core::db::commit(blocker).await.unwrap();
 
         let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(4), command)
             .await

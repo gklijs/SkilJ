@@ -1894,6 +1894,20 @@ pub fn create_command_token(
     })
 }
 
+/// Refuses a token that isn't active, with [`Error::TokenNotActive`].
+///
+/// The one statement of the rule: each surface applies it where it
+/// resolves a presented credential (REST's `resolve_token`, the MCP agent
+/// endpoint), and the `event_store` rules a token is checked against apply
+/// it again, so a route that reaches a rule without the first check is
+/// still refused.
+pub fn require_active(status: TokenStatus) -> crate::error::Result<()> {
+    if status != TokenStatus::Active {
+        return Err(Error::TokenNotActive.into());
+    }
+    Ok(())
+}
+
 /// See `rule RevokeToken`. One function for all four `AccessToken`
 /// variants, matching the spec's own "one revocation rule for every
 /// variant" framing - `token_scope` is `AccessToken::scope`, the only

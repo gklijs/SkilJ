@@ -132,8 +132,16 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 
 async fn pool() -> Option<Pool> {
     let url = skilj_test_support::database_url("skilj_consistency_query_read").await?;
-    let pool = db::connect(&url).await.ok()?;
-    db::migrate(&pool).await.ok()?;
+    let pool = match db::connect(&url).await {
+        Ok(pool) => pool,
+        Err(e) => {
+            eprintln!("skipping: connecting to the test database failed: {e}");
+            return None;
+        }
+    };
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some(pool)
 }
 
@@ -240,7 +248,7 @@ async fn seed(pool: &Pool, tickets: usize) -> (CommandType, CommandType) {
         };
         db::insert_event(&mut *tx, &event, None).await.unwrap();
     }
-    tx.commit().await.unwrap();
+    skilj_core::db::commit(tx).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "ANALYZE \"bc_{}\".events",
         bc.name

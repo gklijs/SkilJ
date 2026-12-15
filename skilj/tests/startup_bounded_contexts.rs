@@ -46,10 +46,9 @@ async fn test_database() -> Option<(String, Pool)> {
                     return None;
                 }
             };
-            if let Err(e) = db::migrate(&pool).await {
-                eprintln!("skipping: migrating PostgreSQL failed: {e}");
-                return None;
-            }
+            db::migrate(&pool)
+                .await
+                .expect("a migration failing is the code under test failing, never a skip");
             Some((url, pool))
         })
         .await
@@ -129,7 +128,7 @@ async fn delete_while_waiting<T: Send + 'static>(
         .execute(&mut *delete)
         .await
         .unwrap();
-    delete.commit().await.unwrap();
+    skilj_core::db::commit(delete).await.unwrap();
     task.await.unwrap()
 }
 
@@ -363,7 +362,7 @@ async fn change_while_waiting<T: Send + 'static>(
             .await
             .unwrap();
     }
-    change.commit().await.unwrap();
+    skilj_core::db::commit(change).await.unwrap();
     (task.await.unwrap(), blocked)
 }
 
@@ -1330,7 +1329,7 @@ fn concurrent_upgrades_install_the_sequence_singleton() {
         })
         .await
         .expect("both upgrades should wait for the singleton table lock");
-        blocker.commit().await.unwrap();
+        skilj_core::db::commit(blocker).await.unwrap();
         for contender in contenders {
             contender.await.unwrap().unwrap();
         }

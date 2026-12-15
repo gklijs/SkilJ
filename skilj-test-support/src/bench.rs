@@ -41,7 +41,7 @@
 //!
 //! The lines are written by hand rather than through `serde_json`: a new
 //! dependency here would change the workspace lock that the CGA panic
-//! analysis pins (`scripts/cga/workspace.lock`). The benchmarks build
+//! analysis pins (the tracked `Cargo.lock`). The benchmarks build
 //! their settings with `serde_json` themselves and pass the JSON text.
 
 use std::io::Write as _;

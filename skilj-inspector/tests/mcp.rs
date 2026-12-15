@@ -29,13 +29,12 @@ async fn test_database_url() -> Option<String> {
         .get_or_init(|| async {
             let url = skilj_test_support::database_url("skilj_inspector_mcp_test").await?;
             match skilj_core::db::connect(&url).await {
-                Ok(pool) => match skilj_core::db::migrate(&pool).await {
-                    Ok(()) => Some(url),
-                    Err(e) => {
-                        eprintln!("skipping: migrating the test database failed: {e}");
-                        None
-                    }
-                },
+                Ok(pool) => {
+                    skilj_core::db::migrate(&pool)
+                        .await
+                        .expect("a migration failing is the code under test failing, never a skip");
+                    Some(url)
+                }
                 Err(e) => {
                     eprintln!("skipping: connecting to the test database failed: {e}");
                     None

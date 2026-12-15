@@ -624,7 +624,7 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
             .await?;
     }
 
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 
@@ -960,7 +960,7 @@ pub(super) async fn catch_up_partitioned_projection(
             .execute(&mut *tx)
             .await?;
 
-            tx.commit().await?;
+            crate::db::commit(tx).await?;
             progress.insert(partition_index, this_partition_progress);
         }
     }
@@ -1367,7 +1367,7 @@ pub(super) async fn fold_snapshots_chunk(
             .await?;
             upsert_snapshot_progress(&mut *tx, schema, name, chunk_end).await?;
         }
-        tx.commit().await?;
+        crate::db::commit(tx).await?;
         Ok(())
     }
     .await;
@@ -1785,7 +1785,7 @@ pub(super) async fn catch_up_partitioned_snapshot(
             .execute(&mut *tx)
             .await?;
 
-            tx.commit().await?;
+            crate::db::commit(tx).await?;
             progress.insert(partition_index, this_partition_progress);
         }
     }
@@ -1917,7 +1917,7 @@ pub async fn fold_history_into_new_sync_projection(
                 owner_tag_key,
             )
             .await?;
-            tx.commit().await?;
+            crate::db::commit(tx).await?;
             caught_up_to = Some(event.sequence);
         }
         if exhausted {
@@ -2169,7 +2169,7 @@ pub async fn register_new_sync_projection(
         .await?;
     }
     upsert_projection_in_tx(&mut tx, &stored).await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     notify_registration_changed(pool).await;
     Ok(stored)
 }
@@ -2373,7 +2373,7 @@ pub async fn promote_projection_rebuild(
     .execute(&mut *tx)
     .await?;
 
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     // The live `schema` just changed, so every instance's GraphQL type
     // for this projection is stale - this one's included (#69).
     notify_registration_changed(pool).await;

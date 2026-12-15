@@ -1409,7 +1409,7 @@ pub async fn grant_private_field_access_with_trail(
     let mut tx = pool.begin().await?;
     insert_private_field_grant_row(&mut *tx, grant, command_id).await?;
     record_access_event(&mut tx, &admin, AccessChange::private_field_granted(grant)).await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 
@@ -1432,7 +1432,7 @@ pub async fn revoke_private_field_access_with_trail(
         AccessChange::private_field_revoked(revoked),
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(true)
 }
 
@@ -1703,7 +1703,7 @@ pub async fn migrate_idempotency_keys_client_id_scoping(
     .await?;
 
     if already_migrated {
-        tx.commit().await?;
+        crate::db::commit(tx).await?;
         return Ok(());
     }
 
@@ -1725,7 +1725,7 @@ pub async fn migrate_idempotency_keys_client_id_scoping(
     .execute(&mut *tx)
     .await?;
 
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 
@@ -2518,7 +2518,7 @@ pub async fn register_blind_tag(
             .await?;
         }
     }
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 
@@ -2743,7 +2743,7 @@ pub async fn rotate_blind_tag(
     )))
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(true)
 }
 
@@ -3505,7 +3505,7 @@ pub async fn hard_delete_bounded_context(pool: &Pool, name: &str) -> crate::erro
         .bind(name)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     notify_registration_changed(pool).await;
     Ok(())
 }
@@ -3582,7 +3582,7 @@ pub async fn hard_delete_bounded_context_with_trail(
         )
         .await?;
     }
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     notify_registration_changed(pool).await;
     Ok(())
 }
@@ -3691,6 +3691,6 @@ pub async fn ensure_source_content_protection(
         .execute(&mut *tx)
         .await?;
     }
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }

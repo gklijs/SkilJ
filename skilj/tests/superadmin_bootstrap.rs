@@ -26,10 +26,9 @@ async fn test_database() -> Option<(String, Pool)> {
             return None;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating PostgreSQL failed: {e}");
-        return None;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some((url, pool))
 }
 

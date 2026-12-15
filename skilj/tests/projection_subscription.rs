@@ -323,10 +323,10 @@ async fn test_database_url() -> Option<String> {
 async fn check_reachable(database_url: &str, label: &str) -> bool {
     match skilj_core::db::connect(database_url).await {
         Ok(pool) => {
-            skilj_core::db::migrate(&pool).await.is_ok() || {
-                eprintln!("skipping: migrating {label} failed");
-                false
-            }
+            skilj_core::db::migrate(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("migrating {label}: {e} (a migration failing is the code under test failing, never a skip)"));
+            true
         }
         Err(e) => {
             eprintln!("skipping: connecting to {label} failed: {e}");

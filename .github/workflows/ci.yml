@@ -427,7 +427,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo +1.95 check --workspace --lib --bins
+      - run: cargo +1.95 check --locked --workspace --lib --bins
 
   # Its own job, next to `test` rather than before it: neither needs the
   # other's output, since clippy and rustdoc build dependencies as
@@ -445,17 +445,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # skilj-kafka's TLS (on by default, issue #124) and zstd build: the bundled
       # OpenSSL and libzstd are the ones with build requirements of their own.
-      - run: cargo check -p skilj-kafka --features zstd
+      - run: cargo check --locked -p skilj-kafka --features zstd
       # skilj's `mcp` feature without `local` (docs/architecture.md §262):
       # `mcp --local` is then a usage error. Compiled here, not linted - the
       # clippy run above has no --all-features.
-      - run: cargo check -p skilj --features mcp
+      - run: cargo check --locked -p skilj --features mcp
       # Broken intra-doc links and public docs linking to private items
       # don't fail a build, and docs.rs renders them as dead text.
-      - run: cargo doc --workspace --no-deps
+      - run: cargo doc --locked --workspace --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
 

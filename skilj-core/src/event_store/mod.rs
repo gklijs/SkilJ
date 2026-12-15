@@ -4180,9 +4180,7 @@ pub fn fetch_events(
 /// depend on the events - so a caller can check them before loading any
 /// (docs/architecture.md §140).
 pub fn check_fetch_events(token: &EventReadToken, filters: &[Filter]) -> crate::error::Result<()> {
-    if token.status != TokenStatus::Active {
-        return Err(crate::access_control::Error::TokenNotActive.into());
-    }
+    crate::access_control::require_active(token.status)?;
     let read_type = &token.event_type;
     if !read_type.event_read_allowed {
         return Err(Error::EventReadNotAllowed.into());
@@ -4581,9 +4579,7 @@ pub fn acknowledge_events(
     sequence: i64,
     now: jiff::Timestamp,
 ) -> crate::error::Result<(i64, jiff::Timestamp)> {
-    if token.status != TokenStatus::Active {
-        return Err(crate::access_control::Error::TokenNotActive.into());
-    }
+    crate::access_control::require_active(token.status)?;
     let cursor = cursor.ok_or(Error::NoReadCursor)?;
     if cursor.ack_mode != AckMode::ManualAck {
         return Err(Error::NotManualAckCursor.into());
@@ -4610,9 +4606,7 @@ pub fn check_create_external_event(
     causation_id: Option<&str>,
     blind: &BlindIndex,
 ) -> crate::error::Result<Vec<Tag>> {
-    if adapter.status != TokenStatus::Active {
-        return Err(crate::access_control::Error::TokenNotActive.into());
-    }
+    crate::access_control::require_active(adapter.status)?;
     if !adapter.event_type.external_creation_allowed {
         return Err(Error::ExternalCreationNotAllowed.into());
     }
@@ -4635,9 +4629,7 @@ pub fn check_create_direct_event(
     causation_id: Option<&str>,
     blind: &BlindIndex,
 ) -> crate::error::Result<Vec<Tag>> {
-    if adapter.status != TokenStatus::Active {
-        return Err(crate::access_control::Error::TokenNotActive.into());
-    }
+    crate::access_control::require_active(adapter.status)?;
     if !adapter.event_type.direct_creation_allowed {
         return Err(Error::DirectCreationNotAllowed.into());
     }
@@ -5084,9 +5076,7 @@ pub fn authorise_command_trigger(
     correlation_id: Option<String>,
     causation_id: Option<String>,
 ) -> crate::error::Result<CommandAuthorised> {
-    if token.status != TokenStatus::Active {
-        return Err(crate::access_control::Error::TokenNotActive.into());
-    }
+    crate::access_control::require_active(token.status)?;
     let command_type = &token.command_type;
     if !command_type.rest_trigger_allowed {
         return Err(Error::RestTriggerNotAllowed.into());

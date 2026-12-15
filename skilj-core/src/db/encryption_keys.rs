@@ -298,7 +298,7 @@ pub(super) async fn provision_encryption_key(
                 )
                 .await?;
                 if matches!(stored, Stored::Inserted(_)) {
-                    tx.commit().await?;
+                    crate::db::commit(tx).await?;
                 }
                 stored
             }
@@ -526,7 +526,7 @@ pub(super) async fn unwrap_row(
         .bind(stored.ciphertext)
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
+        crate::db::commit(tx).await?;
     }
     Ok(data_key)
 }

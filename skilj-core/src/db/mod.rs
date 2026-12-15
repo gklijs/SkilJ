@@ -381,6 +381,38 @@ pub fn effective_statement_cache_capacity(database_url: &str, explicit: Option<u
 /// busy one (docs/architecture.md §193).
 pub const STATEMENT_CACHE_MIN_PER_BOUNDED_CONTEXT: usize = 10;
 
+/// Commits `tx`, refusing one Postgres has already aborted.
+///
+/// A statement that fails inside a transaction aborts it, and `COMMIT` on
+/// an aborted transaction is not an error: Postgres answers it with
+/// `ROLLBACK`, and sqlx reports success (`COMMIT AND CHAIN` does the
+/// same). Code that caught such a failure and carried on would answer for
+/// writes that never happened - the command batch did, until the
+/// 2026-11-30 audit. sqlx tracks the server's transaction status but
+/// doesn't expose it, so this asks: `SELECT 1` fails with `25P02` in an
+/// aborted transaction, and the transaction is rolled back when `tx`
+/// drops. That costs one round trip per commit.
+///
+/// Every commit in the workspace goes through here: `clippy.toml`
+/// disallows `Transaction::commit` everywhere else. Releasing a savepoint
+/// needs no probe, since `RELEASE SAVEPOINT` already fails in an aborted
+/// transaction.
+pub async fn commit(mut tx: Transaction<'_, Postgres>) -> crate::error::Result<()> {
+    if let Err(probe) = sqlx::raw_sql("SELECT 1").execute(&mut *tx).await {
+        tracing::error!(
+            error = %probe,
+            "refusing to commit: Postgres already aborted this transaction, \
+             so COMMIT would roll it back without an error"
+        );
+        return Err(crate::error::Error::Database(probe));
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place that commits, after the probe above"
+    )]
+    tx.commit().await.map_err(crate::error::Error::from_commit)
+}
+
 /// Runs every embedded migration under `skilj-core/migrations/` - see
 /// this module's own doc comment and docs/architecture.md §2.2 for why
 /// `skilj-core` owns its schema this way. Only ever touches the global

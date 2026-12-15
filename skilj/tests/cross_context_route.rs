@@ -205,10 +205,9 @@ async fn connect_and_migrate(database_url: &str, label: &str) -> Option<Pool> {
             return None;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating {label} failed: {e}");
-        return None;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some(pool)
 }
 
@@ -1607,7 +1606,7 @@ fn shutdown_finishes_ticks_aborts_at_the_timeout_and_drop_stops_nothing() {
         let shutdown = tokio::spawn(skilj.shutdown(std::time::Duration::from_secs(20)));
         settle().await;
         assert!(!shutdown.is_finished(), "shutdown must wait for the route's tick");
-        blocker.commit().await.unwrap();
+        skilj_core::db::commit(blocker).await.unwrap();
         let report = shutdown.await.unwrap();
         assert_eq!(labels().await, 1, "the tick in progress must complete");
         let mut stopped = report.stopped.clone();
@@ -1640,7 +1639,7 @@ fn shutdown_finishes_ticks_aborts_at_the_timeout_and_drop_stops_nothing() {
         settle().await;
         let report = skilj.shutdown(std::time::Duration::from_secs(1)).await;
         assert_eq!(report.aborted, ["cross_context_routes"], "{report:?}");
-        blocker.commit().await.unwrap();
+        skilj_core::db::commit(blocker).await.unwrap();
         settle().await;
         assert_eq!(labels().await, 1, "the aborted tick must not have written");
 

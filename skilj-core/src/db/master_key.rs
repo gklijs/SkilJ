@@ -372,7 +372,7 @@ async fn rotate_master_key_inner(
         ),
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(Some(version))
 }
 
@@ -489,7 +489,7 @@ pub async fn retire_master_key_versions(
         MasterKeyChange::retired(provider.name(), version),
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     key_service.clear_cache();
     Ok(true)
 }
@@ -678,7 +678,7 @@ pub async fn assign_encryption_key(
         .bind(provider.name())
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
+        crate::db::commit(tx).await?;
         return Err(crate::error::Error::row_not_found());
     }
     let previous: Option<String> = sqlx::query_scalar(
@@ -731,7 +731,7 @@ pub async fn assign_encryption_key(
         ),
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     master_key_state(pool, provider.name())
         .await?
         .ok_or_else(crate::error::Error::row_not_found)
@@ -815,7 +815,7 @@ pub async fn schedule_key_deletion(
     .bind(at.to_sqlx())
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 
@@ -854,7 +854,7 @@ pub async fn delete_unused_key(
             .bind(provider.name())
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
+        crate::db::commit(tx).await?;
         return Ok(false);
     }
     if state.created_by_skilj {
@@ -870,7 +870,7 @@ pub async fn delete_unused_key(
         MasterKeyChange::deleted(provider.name(), state.created_by_skilj),
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     key_service.clear_cache();
     Ok(true)
 }
@@ -1491,7 +1491,7 @@ pub async fn rewrap_data_keys(
             if outcome != RewrapOutcome::default() {
                 let mut tx = pool.begin().await?;
                 record(&mut tx, &admin, event(outcome)).await?;
-                tx.commit().await?;
+                crate::db::commit(tx).await?;
             }
             break;
         }
@@ -1514,7 +1514,7 @@ pub async fn rewrap_data_keys(
             if outcome != RewrapOutcome::default() {
                 let mut tx = pool.begin().await?;
                 record(&mut tx, &admin, event(outcome)).await?;
-                tx.commit().await?;
+                crate::db::commit(tx).await?;
             }
             break;
         };
@@ -1713,7 +1713,7 @@ pub async fn rewrap_data_keys(
         if !more && outcome != RewrapOutcome::default() {
             record(&mut tx, &admin, event(outcome)).await?;
         }
-        tx.commit().await?;
+        crate::db::commit(tx).await?;
         stale_versions = 0;
         if !more {
             break;

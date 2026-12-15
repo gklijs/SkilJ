@@ -507,7 +507,7 @@ async fn write_proposal(
         };
         row
     };
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(ProposalWrite::Proposed(Box::new(
         row.into_domain(command_type.bounded_context.clone()),
     )))

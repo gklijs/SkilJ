@@ -406,7 +406,7 @@ pub async fn migrate_parked_deliveries_dedup_and_unique_index(
     .await?;
 
     if has_current && !has_legacy {
-        tx.commit().await?;
+        crate::db::commit(tx).await?;
         return Ok(());
     }
 
@@ -431,7 +431,7 @@ pub async fn migrate_parked_deliveries_dedup_and_unique_index(
     .execute(&mut *tx)
     .await?;
 
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 
@@ -546,7 +546,7 @@ pub async fn insert_parked_delivery_holding_blobs(
         &ids,
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(delivery)
 }
 
@@ -1377,7 +1377,7 @@ pub async fn catch_up_cross_context_route(
         retry_policy,
     )
     .await;
-    lock_tx.commit().await?;
+    crate::db::commit(lock_tx).await?;
     result
 }
 

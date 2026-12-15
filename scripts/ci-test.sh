@@ -114,7 +114,7 @@ if [[ -n "${CI_POSTGRES_MAJOR:-}" && ! "$CI_POSTGRES_MAJOR" =~ ^[1-9][0-9]$ ]]; 
 fi
 case "${1:-}" in
     --build-only)
-        cargo test "${test_args[@]}" --no-run --timings
+        cargo test --locked "${test_args[@]}" --no-run --timings
         exit 0
         ;;
     ''|--setup-only) ;;
@@ -153,11 +153,11 @@ test_exit=0
 # CI_CARGO_TEST swaps the runner for the coverage job (`cargo llvm-cov
 # --no-report`), which then reuses this skip guard.
 # shellcheck disable=SC2086 # the command is meant to word-split
-${CI_CARGO_TEST:-cargo test} "${test_args[@]}" --no-fail-fast -- --nocapture >"$log_output" 2>&1 || test_exit=$?
+${CI_CARGO_TEST:-cargo test} --locked "${test_args[@]}" --no-fail-fast -- --nocapture >"$log_output" 2>&1 || test_exit=$?
 if $test_app_docs; then
   # Preserve doctests for skilj, which the app shard's explicit targets omit.
   # shellcheck disable=SC2086
-  ${CI_CARGO_TEST:-cargo test} -p skilj --features local,mcp --doc --no-fail-fast -- --nocapture >>"$log_output" 2>&1 || test_exit=$?
+  ${CI_CARGO_TEST:-cargo test} --locked -p skilj --features local,mcp --doc --no-fail-fast -- --nocapture >>"$log_output" 2>&1 || test_exit=$?
 fi
 cat "$log_output"
 

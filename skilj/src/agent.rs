@@ -182,7 +182,7 @@ mod endpoint {
     use crate::Skilj;
     use futures_util::future::BoxFuture;
     use serde_json::Value;
-    use skilj_core::access_control::{IdpConfig, JwksCache, TokenStatus};
+    use skilj_core::access_control::{IdpConfig, JwksCache};
     use skilj_core::db::Pool;
     use skilj_mcp::agent::{AgentCaller, MarkedCommand, SubmissionContext};
     use skilj_mcp::http::{Backend, Credential, Failure, ProtectedResource};
@@ -233,7 +233,7 @@ mod endpoint {
                         .ok_or(rejected)?;
                     let hashed = skilj_core::shared::hash_secret(secret);
                     if !skilj_core::shared::secret_matches(&hashed, &token.secret)
-                        || token.status != TokenStatus::Active
+                        || skilj_core::access_control::require_active(token.status).is_err()
                     {
                         return Err(rejected);
                     }

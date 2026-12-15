@@ -1,0 +1,6 @@
+# A failed statement aborts a Postgres transaction, and COMMIT then rolls it
+# back without an error. skilj_core::db::commit checks first; every commit
+# goes through it (docs/architecture.md §271).
+disallowed-methods = [
+    { path = "sqlx::Transaction::commit", reason = "use skilj_core::db::commit: COMMIT on an aborted transaction rolls back without an error" },
+]
