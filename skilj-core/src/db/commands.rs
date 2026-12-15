@@ -217,9 +217,7 @@ pub async fn submit_command(
     )
     .await?;
 
-    tx.commit()
-        .await
-        .map_err(crate::error::Error::from_commit)?;
+    crate::db::commit(tx).await?;
     broadcast_appended_events(pool, broadcaster, event_cache, &outcome).await;
 
     Ok(outcome)
@@ -1955,9 +1953,7 @@ pub async fn commit_command_batch(
     };
 
     let commit_started = std::time::Instant::now();
-    tx.commit()
-        .await
-        .map_err(crate::error::Error::from_commit)?;
+    crate::db::commit(tx).await?;
     let commit_elapsed = commit_started.elapsed();
 
     tracing::debug!(
@@ -3010,6 +3006,10 @@ pub(super) async fn commit_command_batch_per_command(
                 // in `tx`, visible to every subsequent command in this
                 // same batch, but still no more durable than the rest of
                 // `tx` until the one `tx.commit()` below succeeds.
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "releases a savepoint, which fails on an aborted transaction by itself"
+                )]
                 nested.commit().await?;
                 persist_total += persist_started.elapsed();
                 sequence_pool.confirm_last_draw();

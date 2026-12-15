@@ -54,10 +54,9 @@ async fn provision() -> Option<TestDb> {
             return None;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating the test database failed: {e}");
-        return None;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some(TestDb { pool, url })
 }
 
@@ -547,7 +546,7 @@ fn appending_an_event_does_not_scan_the_tag_dictionary() {
             sequences.push(sequence);
         }
         let after = dictionary_scans(&mut conn, &schema_name).await;
-        conn.commit().await.unwrap();
+        skilj_core::db::commit(conn).await.unwrap();
         assert_eq!(
             after, before,
             "appending 20 events read the whole tag dictionary"
@@ -925,7 +924,7 @@ fn the_tag_trigger_swap_neither_takes_nor_waits_for_a_lock_on_events() {
         .await
         .unwrap();
         assert!(held.is_empty(), "the swap holds {held:?}");
-        ensuring.commit().await.unwrap();
+        skilj_core::db::commit(ensuring).await.unwrap();
 
         let (source, written_by) = tag_trigger(&pool, &schema).await;
         assert_this_servers_variant(&pool, &source).await;
@@ -1240,7 +1239,7 @@ fn concurrent_inserts_of_one_new_tag_share_one_dictionary_id() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
 
-        a_tx.commit().await.unwrap();
+        skilj_core::db::commit(a_tx).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(10), b)
             .await
             .expect("the second append didn't finish after the first committed")

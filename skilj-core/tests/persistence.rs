@@ -94,10 +94,9 @@ async fn provision() -> Option<TestDb> {
             return None;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating the test database failed: {e}");
-        return None;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     // The admin context and its access trail, which the grant writers
     // that record history (`revoke_role_and_mappings` and friends) append to.
     // A failure here is the code under test failing, so it fails the run.
@@ -1621,7 +1620,7 @@ fn a_command_type_lookup_does_not_deadlock_with_deleting_its_context() {
             .execute(&mut *deletion)
             .await
             .unwrap();
-        deletion.commit().await.unwrap();
+        skilj_core::db::commit(deletion).await.unwrap();
 
         let loaded = lookup
             .await
@@ -1674,7 +1673,7 @@ fn a_command_type_lookup_during_a_deletion_reads_as_missing() {
         });
         wait_until_blocked(&control, Some(lookup_pid), None).await;
 
-        reader.commit().await.unwrap();
+        skilj_core::db::commit(reader).await.unwrap();
         deletion.await.unwrap().expect("the deletion failed");
         let loaded = lookup.await.unwrap().expect("the lookup failed");
         assert_eq!(loaded, None, "a deleted context has no command type");
@@ -1743,7 +1742,7 @@ async fn assert_the_drop_locks_the_context_before_roles(trail: bool) {
         wait_until_blocked(&control, Some(deletion_pid), None).await;
         reader = Some(hold_roles(&reader_pool).await);
     }
-    gate.commit().await.unwrap();
+    skilj_core::db::commit(gate).await.unwrap();
 
     let drop_pid = wait_until_blocked(
         &control,
@@ -1770,7 +1769,7 @@ async fn assert_the_drop_locks_the_context_before_roles(trail: bool) {
     let command_types = exclusive(format!("{schema}.command_types")).await;
     let roles = exclusive("public.roles".to_string()).await;
 
-    reader.unwrap().commit().await.unwrap();
+    skilj_core::db::commit(reader.unwrap()).await.unwrap();
     deletion.await.unwrap().expect("the deletion failed");
     assert_eq!(
         command_types,
@@ -3666,5 +3665,58 @@ fn external_source_protection_scrubs_history_and_guards_legacy_writers() {
         let plain_event=sample_event(&bc,&plain,2,"adapter");
         db::insert_event(&pool,&plain_event,None).await.unwrap();
         assert_eq!(db::get_event_by_sequence(&pool,&bc.name,2).await.unwrap().unwrap(),plain_event);
+    });
+}
+
+/// `db::commit` refuses a transaction a failed statement aborted, where a
+/// plain `COMMIT` would roll it back and report success, and keeps nothing
+/// written in it; a healthy transaction commits as before
+/// (docs/architecture.md §271).
+#[test]
+fn commit_refuses_a_transaction_postgres_already_aborted() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        sqlx::raw_sql("CREATE TABLE IF NOT EXISTS commit_probe (id int PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql("TRUNCATE commit_probe")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // A write, then a failure the caller catches and carries on from.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("INSERT INTO commit_probe VALUES (1)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert!(sqlx::raw_sql("SELECT 1/0").execute(&mut *tx).await.is_err());
+        let refused = db::commit(tx)
+            .await
+            .expect_err("an aborted transaction was committed");
+        match refused {
+            skilj_core::Error::Database(e) => assert_eq!(
+                e.as_database_error().and_then(|d| d.code()).as_deref(),
+                Some("25P02"),
+                "{e}"
+            ),
+            other => panic!("not the aborted transaction's error: {other:?}"),
+        }
+
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("INSERT INTO commit_probe VALUES (2)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        db::commit(tx).await.unwrap();
+
+        let ids: Vec<i32> = sqlx::query_scalar("SELECT id FROM commit_probe ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(ids, vec![2]);
     });
 }

@@ -41,10 +41,9 @@ async fn provision() -> Option<Pool> {
             return None;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating the test database failed: {e}");
-        return None;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     // From here a failure is the code under test failing, not a missing
     // service, so it fails the run instead of skipping it.
     let existing = db::get_bounded_context(&pool, ADMIN_BOUNDED_CONTEXT_NAME)
@@ -941,7 +940,7 @@ fn a_baseline_does_not_resurrect_a_grant_revoked_after_it_listed() {
             async move { db::baseline_access_events(&pool).await }
         });
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        revoke.commit().await.unwrap();
+        skilj_core::db::commit(revoke).await.unwrap();
         baseline.await.unwrap().unwrap();
 
         assert!(
@@ -985,7 +984,7 @@ fn a_deletion_waits_for_a_private_field_grant_in_flight_and_records_it() {
         });
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         assert!(!deletion.is_finished(), "the deletion waits for the grant");
-        share.commit().await.unwrap();
+        skilj_core::db::commit(share).await.unwrap();
         deletion.await.unwrap().unwrap();
 
         let events = private_field_events(&pool, &grant_id).await;

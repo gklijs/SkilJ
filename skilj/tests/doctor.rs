@@ -733,10 +733,9 @@ async fn database() -> Option<String> {
                     return None;
                 }
             };
-            if let Err(e) = skilj_core::db::migrate(&pool).await {
-                eprintln!("skipping: migrating PostgreSQL failed: {e}");
-                return None;
-            }
+            skilj_core::db::migrate(&pool)
+                .await
+                .expect("a migration failing is the code under test failing, never a skip");
             pool.close().await;
             Some(url)
         })

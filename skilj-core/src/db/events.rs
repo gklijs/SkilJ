@@ -2214,7 +2214,7 @@ pub async fn insert_event_and_update_sync_projections(
         &sync_projections,
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
 
     // EventSubscription's own real-time delivery - after the commit, not
     // before: a subscriber must never see an event that could still have
@@ -2771,7 +2771,7 @@ pub async fn create_and_insert_external_event(
         }
         None => {}
     }
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     broadcaster.publish(&event);
     record_event_appended(&event);
     notify_event_appended(pool, &event, broadcaster.instance_id()).await;
@@ -2954,6 +2954,10 @@ pub async fn create_and_insert_external_events(
             )
             .await;
             match &outcome {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "releases a savepoint, which fails on an aborted transaction by itself"
+                )]
                 Ok(CreateExternalEventOutcome::Created(_)) => savepoint.commit().await?,
                 // A redelivery wrote nothing; a failure is undone alone.
                 // Awaited, not left to `Drop`: the next item reuses the
@@ -2963,7 +2967,7 @@ pub async fn create_and_insert_external_events(
             failed |= outcome.is_err();
             outcomes.push(outcome);
         }
-        tx.commit().await?;
+        crate::db::commit(tx).await?;
         Ok::<_, crate::error::Error>(outcomes)
     }
     .await;
@@ -3195,7 +3199,7 @@ pub async fn create_and_insert_direct_event(
     )
     .await?;
     record_blob_claims(&mut tx, &bounded_context_name, &blob_claims, None, now).await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     broadcaster.publish(&event);
     record_event_appended(&event);
     notify_event_appended(pool, &event, broadcaster.instance_id()).await;

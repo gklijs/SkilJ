@@ -62,10 +62,9 @@ async fn each_background_loop_emits_a_span_per_tick() {
             return;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating the test database failed: {e}");
-        return;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
 
     let captured = CapturedSpans::default();
     let subscriber = tracing_subscriber::registry().with(CapturingLayer(captured.clone()));

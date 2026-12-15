@@ -180,7 +180,7 @@ async fn correctness(pool: &PgPool, other: &PgPool) {
             .await
             .unwrap();
     assert!(older < cursor);
-    tx.commit().await.unwrap();
+    skilj_core::db::commit(tx).await.unwrap();
     assert_eq!(scalar(pool, "SELECT count(*) FROM dcb158.events").await, 2);
     let missed: i64 = sqlx::query_scalar("SELECT count(*) FROM dcb158.events WHERE id > $1::uuid")
         .bind(&cursor)
@@ -704,7 +704,7 @@ fn tag_interning_experiment() {
         let plan: Vec<String> = sqlx::query_scalar("EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM suggest_tags('account',$1,20)").bind("ff").fetch_all(&mut *search_tx).await.unwrap();
         assert!(!plan.iter().any(|line| line.contains("hashed SubPlan")), "suggestions must not build a hash of every tag reference");
         println!("SEARCH PLAN\n{}", plan.join("\n"));
-        search_tx.commit().await.unwrap();
+        skilj_core::db::commit(search_tx).await.unwrap();
         pool.close().await;
     });
 }

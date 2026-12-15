@@ -61,8 +61,16 @@ impl ProjectionDispatcher for NoopProjectionDispatcher {
 
 async fn provisioned_pool() -> Option<db::Pool> {
     let url = skilj_test_support::database_url("skilj_metrics_instrumentation_test").await?;
-    let pool = db::connect(&url).await.ok()?;
-    db::migrate(&pool).await.ok()?;
+    let pool = match db::connect(&url).await {
+        Ok(pool) => pool,
+        Err(e) => {
+            eprintln!("skipping: connecting to the test database failed: {e}");
+            return None;
+        }
+    };
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some(pool)
 }
 

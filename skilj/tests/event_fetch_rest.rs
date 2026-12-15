@@ -75,10 +75,9 @@ async fn connect_and_migrate(database_url: &str, label: &str) -> Option<()> {
             return None;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating {label} failed: {e}");
-        return None;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some(())
 }
 

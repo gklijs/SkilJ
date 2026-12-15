@@ -341,7 +341,7 @@ pub async fn put_secret_value(
     .fetch_one(&mut *tx)
     .await?;
 
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(row.to_domain(bc))
 }
 
@@ -379,7 +379,7 @@ pub async fn revoke_secret(
     let subject_value = secrets::subject_value(name, row.version);
     destroy_encryption_key_on(&mut *tx, &schema, secrets::SUBJECT_KEY, &subject_value, now).await?;
 
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
 
     let mut revoked = row.to_domain(bc);
     revoked.status = SecretStatus::Revoked;
@@ -712,6 +712,6 @@ pub async fn forget_subject_in_blind_tags(
     )))
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(events_changed)
 }

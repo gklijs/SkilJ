@@ -134,7 +134,7 @@ test('building a shard does not probe Postgres and emits Cargo timings', t => {
   const result = run('ci-test.sh', ['--build-only'], { ...env, CI_TEST_GROUP: 'business' });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(env.CAPTURE, 'utf8').split('\n')[0],
-    'test -p skilj --features local,mcp --test graphql_business_surfaces --no-run --timings');
+    'test --locked -p skilj --features local,mcp --test graphql_business_surfaces --no-run --timings');
   assert.doesNotMatch(result.stdout, /preflight/);
 });
 
@@ -145,9 +145,43 @@ test('shards preserve the skip guard and a test failure survives successful doct
   assert.match(skipped.stdout, /one or more tests silently skipped/);
   const failed = run('ci-test.sh', [], { ...env, CI_TEST_GROUP: 'app', FAKE_TEST_STATUS: '7', FAKE_DOC_STATUS: '0' });
   assert.equal(failed.status, 7);
-  assert.match(readFileSync(env.CAPTURE, 'utf8'), /test -p skilj --features local,mcp --doc --no-fail-fast -- --nocapture/);
+  assert.match(readFileSync(env.CAPTURE, 'utf8'), /test --locked -p skilj --features local,mcp --doc --no-fail-fast -- --nocapture/);
   const passed = run('ci-test.sh', [], { ...env, CI_TEST_GROUP: 'app' });
   assert.equal(passed.status, 0, passed.stderr);
+});
+
+// The skip guard above only sees a skip that says so. A test whose setup
+// turns an error into `None` without a `skipping:` line passes against a
+// database that never migrated, and a migration failing is the code under
+// test failing, not a missing service: it fails the test, never skips it
+// (docs/architecture.md §166).
+test('test setup never skips silently, and never skips a failed migration', () => {
+  const sources = [];
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'target' || entry.name.startsWith('.')) continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith('.rs')) sources.push(path);
+    }
+  };
+  for (const entry of readdirSync(ROOT, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith('skilj')) walk(join(ROOT, entry.name));
+  }
+  const forbidden = [
+    [/migrate\([^)]*\)\s*\.await\s*\.(ok|is_ok)\(\)/, 'a migration result turned into a skip'],
+    [/skipping: migrating/, 'a failed migration reported as a skip'],
+    [/connect\([^)]*\)\s*\.await\s*\.ok\(\)\?/, 'a failed connection skipped without a skipping: line'],
+  ];
+  const offences = [];
+  for (const path of sources) {
+    const text = readFileSync(path, 'utf8');
+    for (const [pattern, what] of forbidden) {
+      if (pattern.test(text)) offences.push(`${path.slice(ROOT.length + 1)}: ${what}`);
+    }
+  }
+  assert.ok(sources.length > 100, `only ${sources.length} Rust files found`);
+  assert.deepEqual(offences, []);
 });
 
 test('unknown test groups fail before probing services', t => {
@@ -186,7 +220,7 @@ test('compatibility proves the actual server major on setup and test runs', t =>
       assert.match(result.stdout, new RegExp(`verified Postgres ${major}`));
     }
   }
-  assert.match(readFileSync(env.CAPTURE, 'utf8'), /test -p skilj -p skilj-core --test startup_bounded_contexts.*--test tag_indexed_events.*--nocapture/);
+  assert.match(readFileSync(env.CAPTURE, 'utf8'), /test --locked -p skilj -p skilj-core --test startup_bounded_contexts.*--test tag_indexed_events.*--nocapture/);
 });
 
 test('wrong, unreadable or malformed server versions fail before database writes or tests', t => {

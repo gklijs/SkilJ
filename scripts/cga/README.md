@@ -11,11 +11,12 @@ The first command installs the exact CGA revision in `check.mjs`, using its
 pinned nightly (including `rustc-dev`, `rust-src`, and `llvm-tools`), into
 `target/cga-tool` (or `CGA_TOOL_ROOT` when set). The LLVM component supplies the library needed to link
 CGA's compiler driver; it must also be installed on cache hits. The command
-applies `compat.patch`, then analyzes `skilj-core` on x86_64 Linux with `cga.toml`. Because the library
-workspace does not track `Cargo.lock`, `workspace.lock` is a dedicated
-analysis dependency snapshot. A missing root lock is initialized from it;
-an existing different lock is refused unless you explicitly re-record.
-Successful `--record` runs update both the snapshot and finding baseline.
+applies `compat.patch`, then analyzes `skilj-core` on x86_64 Linux with `cga.toml`, against the workspace's
+tracked `Cargo.lock` (the same versions CI builds and tests). The baseline
+records the lock's hash, so a dependency change fails the check until it is
+reviewed and re-recorded with `--record`. (Until the lock was tracked, a
+separate snapshot, `workspace.lock`, stood in for it; the entries below that
+mention "the dependency snapshot" mean that file.)
 It needs Git, Node.js 22 or newer, Rustup, network access for toolchain setup, and the usual
 native build dependencies (including OpenSSL headers). It does not need
 Postgres or Docker. The blocking `check-cga` CI job runs both commands.

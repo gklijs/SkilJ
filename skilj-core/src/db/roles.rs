@@ -91,7 +91,7 @@ pub async fn insert_superadmin_if_none_active(
     .bind(&role.identity_subject_key)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(true)
 }
 

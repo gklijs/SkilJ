@@ -7,7 +7,7 @@
     "package": "skilj-core",
     "patch_sha256": "a2a9a69a0a0866757f9ced557e1219c508eedf8e4087a10ef5755fc7acd34645",
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
-    "lock_sha256": "c5da1a0c44d8e0118d8cf5a9016e04aa2080670b75e8becedae19aa309085158"
+    "lock_sha256": "bf407dab8a05fddb096a72b0cd5cd6113af4888e474e2e68137a8db1031dfeec"
   },
   "analysis_gaps": {
     "generic-impl: bytes::buf::buf_mut::BufMut::advance_mut": 4,
@@ -58,9 +58,9 @@
     "generic-impl: sqlx_core::net::socket::Socket::try_read": 2,
     "generic-impl: sqlx_core::net::socket::Socket::try_write": 2,
     "generic-impl: std::any::Any::type_id": 1,
-    "generic-impl: std::convert::AsRef::as_ref": 178,
+    "generic-impl: std::convert::AsRef::as_ref": 100,
     "generic-impl: std::error::Error::source": 44,
-    "generic-impl: std::fmt::Debug::fmt": 2169,
+    "generic-impl: std::fmt::Debug::fmt": 2163,
     "generic-impl: std::fmt::Display::fmt": 199,
     "generic-impl: std::fmt::Write::write_char": 12,
     "generic-impl: std::fmt::Write::write_str": 12,
@@ -202,109 +202,121 @@
       "count": 1
     },
     {
-      "file": "<registry>/serde_json-1.0.154/src/de.rs",
+      "file": "<registry>/serde_json-1.0.157/src/de.rs",
       "message": "call to function `serde_json::de::from_trait` which can panic",
       "source": "from_trait(read::StrRead::new(s))",
       "count": 1
     },
     {
-      "file": "<registry>/serde_json-1.0.154/src/macros.rs",
+      "file": "<registry>/serde_json-1.0.157/src/macros.rs",
       "message": "call to drop of `serde_json::Map<std::string::String, serde_json::Value>` which can panic",
       "source": "})",
       "count": 24
     },
     {
-      "file": "<registry>/serde_json-1.0.154/src/macros.rs",
+      "file": "<registry>/serde_json-1.0.157/src/macros.rs",
       "message": "call to function `serde_json::to_value` which can panic",
       "source": "$crate::to_value(&$other).unwrap()",
       "count": 7
     },
     {
-      "file": "<registry>/serde_json-1.0.154/src/macros.rs",
+      "file": "<registry>/serde_json-1.0.157/src/macros.rs",
       "message": "call to method `<T as std::convert::Into<U>>::into` which can panic",
       "source": "let _ = $object.insert(($($key)+).into(), $value);",
       "count": 2
     },
     {
-      "file": "<registry>/serde_json-1.0.154/src/map.rs",
+      "file": "<registry>/serde_json-1.0.157/src/map.rs",
       "message": "call to method `<std::collections::BTreeMap<K, V, A> as std::clone::Clone>::clone` which can panic",
       "source": "map: self.map.clone(),",
       "count": 1
     },
     {
-      "file": "<registry>/serde_json-1.0.154/src/map.rs",
+      "file": "<registry>/serde_json-1.0.157/src/map.rs",
       "message": "call to method `<std::collections::btree_map::Iter<'a, K, V> as std::iter::Iterator>::next` which can panic",
       "source": "self.iter.next()",
       "count": 1
     },
     {
-      "file": "<registry>/serde_json-1.0.154/src/map.rs",
+      "file": "<registry>/serde_json-1.0.157/src/map.rs",
       "message": "call to method `std::collections::BTreeMap::<K, V, A>::get` which can panic",
       "source": "self.map.get(key)",
       "count": 1
     },
     {
-      "file": "<registry>/serde_json-1.0.154/src/map.rs",
+      "file": "<registry>/serde_json-1.0.157/src/map.rs",
       "message": "call to method `std::collections::BTreeMap::<K, V, A>::insert` which can panic",
       "source": "self.map.insert(k, v)",
       "count": 1
     },
     {
-      "file": "<registry>/serde_json-1.0.154/src/ser.rs",
+      "file": "<registry>/serde_json-1.0.157/src/ser.rs",
       "message": "call to function `serde_json::to_vec` which can panic",
       "source": "let vec = tri!(to_vec(value));",
       "count": 1
     },
     {
-      "file": "<registry>/sqlx-core-0.9.0/src/query_as.rs",
+      "file": "<registry>/sqlx-core-0.9.1/src/query_as.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "self.inner = self.inner.bind(value);",
       "count": 1
     },
     {
-      "file": "<registry>/tokio-1.54.1/src/macros/select.rs",
+      "file": "<registry>/tokio-1.54.2/src/macros/select.rs",
       "message": "call to drop of `(&mut std::pin::Pin<&mut std::future::Pending<()>>, tokio::time::Sleep)` which can panic",
       "source": "};",
       "count": 1
     },
     {
-      "file": "<registry>/tokio-1.54.1/src/runtime/context.rs",
+      "file": "<registry>/tokio-1.54.2/src/runtime/context.rs",
       "message": "call to function `tokio::runtime::context::with_scheduler` which can panic",
       "source": "with_scheduler(|maybe_scheduler| { if let Some(scheduler) = maybe_scheduler { scheduler.defer(waker); } else { // Called from outside of the runtime, immediately wake the // task. waker.wake_by_ref(); } });",
       "count": 1
     },
     {
-      "file": "<registry>/tracing-0.1.44/src/lib.rs",
+      "file": "<registry>/tracing-0.1.45/src/lib.rs",
       "message": "call to function `tracing::dispatcher::get_default` which can panic",
-      "source": "interest.is_always() || crate::dispatcher::get_default(|default| default.enabled(meta))",
+      "source": "|| crate::dispatcher::get_default(|default| default.enabled(meta)))",
       "count": 1
     },
     {
-      "file": "<registry>/tracing-0.1.44/src/macros.rs",
+      "file": "<registry>/tracing-0.1.45/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 157
+      "count": 158
     },
     {
-      "file": "<registry>/tracing-0.1.44/src/macros.rs",
-      "message": "call to method `tracing::log::Log::enabled` which can panic",
-      "source": "if logger.enabled(&log_meta) {",
-      "count": 3
+      "file": "<registry>/tracing-0.1.45/src/macros.rs",
+      "message": "call to closure `db::concurrent_indexes::warn_foreign_once::{closure#1}` which can panic",
+      "source": "(|value_set: $crate::field::ValueSet| { let meta = __CALLSITE.metadata(); // event with contextual parent $crate::Event::dispatch( meta, &value_set ); $crate::__tracing_log!( $lvl, __CALLSITE, &value_set ); })($crate::valueset_all!(__CALLSITE.metadata().fields(), $($fields)*));",
+      "count": 1
     },
     {
-      "file": "<registry>/tracing-0.1.44/src/span.rs",
+      "file": "<registry>/tracing-0.1.45/src/macros.rs",
+      "message": "call to closure `payload_limits::PayloadLimits::check::{closure#1}` which can panic",
+      "source": "(|value_set: $crate::field::ValueSet| { let meta = __CALLSITE.metadata(); // event with contextual parent $crate::Event::dispatch( meta, &value_set ); $crate::__tracing_log!( $lvl, __CALLSITE, &value_set ); })($crate::valueset_all!(__CALLSITE.metadata().fields(), $($fields)*));",
+      "count": 1
+    },
+    {
+      "file": "<registry>/tracing-0.1.45/src/macros.rs",
+      "message": "call to closure `slow_command::SlowCommandWarnings::note_decide::{closure#1}` which can panic",
+      "source": "(|value_set: $crate::field::ValueSet| { let meta = __CALLSITE.metadata(); // event with contextual parent $crate::Event::dispatch( meta, &value_set ); $crate::__tracing_log!( $lvl, __CALLSITE, &value_set ); })($crate::valueset_all!(__CALLSITE.metadata().fields(), $($fields)*));",
+      "count": 1
+    },
+    {
+      "file": "<registry>/tracing-0.1.45/src/span.rs",
       "message": "call to function `tracing::dispatcher::get_default` which can panic",
       "source": "dispatcher::get_default(|dispatch| Self::new_with(meta, values, dispatch))",
       "count": 1
     },
     {
-      "file": "<registry>/tracing-0.1.44/src/span.rs",
+      "file": "<registry>/tracing-0.1.45/src/span.rs",
       "message": "call to method `tracing::Span::do_enter` which can panic",
       "source": "self.do_enter();",
       "count": 1
     },
     {
-      "file": "<registry>/tracing-core-0.1.36/src/callsite.rs",
+      "file": "<registry>/tracing-core-0.1.37/src/callsite.rs",
       "message": "call to method `tracing::callsite::DefaultCallsite::register` which can panic",
       "source": "_ => self.register(),",
       "count": 1
@@ -2255,12 +2267,6 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 7
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 10
@@ -3361,12 +3367,6 @@
       "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
       "source": "let mut tx = pool.begin().await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/approvals.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
       "count": 1
     },
     {
@@ -4735,12 +4735,6 @@
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &sqlx::Pool<sqlx::Postgres>, sqlx::Postgres>()}` which can panic",
       "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
       "count": 1
     },
     {
@@ -6588,7 +6582,7 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `shared::CommandDecision` which can panic",
-      "source": ") -> crate::error::Result<SubmitCommandOutcome> { let bounded_context_name = command_type.bounded_context.name.clone(); // issue #32: a pre-lock warm-up for the common, no-DCB-conflict // path - mirrors `create_and_insert_external_event`/ // `create_and_insert_direct_event`'s own \"resolve encryption keys // before opening the transaction\" shape, extended here to event-type // lookups too. See `warm_up_event_types_and_encryption_keys`'s own // doc comment for why this is always safe, never just an // optimisation this function's own correctness depends on. let (event_types_by_name, resolved, generation) = warm_up_event_types_and_encryption_keys( pool, &bounded_context_name, command_type, payload, &initial_decision, key_service, ) .await?; let mut tx = pool.begin().await?; // Keys warmed up above belong to the bounded context's lifetime they // were read in: refused before the lock if it was deleted, or created // again, since (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (locked_highest, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // Fetched once for the whole submission, not once per event ( // issue #32) - and only now, after the lock above is already held, // which is what keeps this read race-free against // `promote_projection_rebuild` (see // `insert_event_and_update_sync_projections_in_tx`'s own doc comment). let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; let outcome = submit_one_command_in_tx( &mut tx, dispatcher, projection_dispatcher, command_type, payload, client_id, correlation_id, causation_id, bounded_context_events, consistency_tags, matching_events, initial_decision, key_service, now, snapshot, snapshot_states, idempotency_key, locked_highest, &sync_projections, &[], event_types_by_name, resolved, generation.as_ref(), covered_through, context, &payload_limits, ) .await?; tx.commit() .await .map_err(crate::error::Error::from_commit)?; broadcast_appended_events(pool, broadcaster, event_cache, &outcome).await; Ok(outcome) }",
+      "source": ") -> crate::error::Result<SubmitCommandOutcome> { let bounded_context_name = command_type.bounded_context.name.clone(); // issue #32: a pre-lock warm-up for the common, no-DCB-conflict // path - mirrors `create_and_insert_external_event`/ // `create_and_insert_direct_event`'s own \"resolve encryption keys // before opening the transaction\" shape, extended here to event-type // lookups too. See `warm_up_event_types_and_encryption_keys`'s own // doc comment for why this is always safe, never just an // optimisation this function's own correctness depends on. let (event_types_by_name, resolved, generation) = warm_up_event_types_and_encryption_keys( pool, &bounded_context_name, command_type, payload, &initial_decision, key_service, ) .await?; let mut tx = pool.begin().await?; // Keys warmed up above belong to the bounded context's lifetime they // were read in: refused before the lock if it was deleted, or created // again, since (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (locked_highest, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // Fetched once for the whole submission, not once per event ( // issue #32) - and only now, after the lock above is already held, // which is what keeps this read race-free against // `promote_projection_rebuild` (see // `insert_event_and_update_sync_projections_in_tx`'s own doc comment). let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; let outcome = submit_one_command_in_tx( &mut tx, dispatcher, projection_dispatcher, command_type, payload, client_id, correlation_id, causation_id, bounded_context_events, consistency_tags, matching_events, initial_decision, key_service, now, snapshot, snapshot_states, idempotency_key, locked_highest, &sync_projections, &[], event_types_by_name, resolved, generation.as_ref(), covered_through, context, &payload_limits, ) .await?; crate::db::commit(tx).await?; broadcast_appended_events(pool, broadcaster, event_cache, &outcome).await; Ok(outcome) }",
       "count": 1
     },
     {
@@ -6984,7 +6978,7 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::vec::Vec<db::commands::BatchedCommand>` which can panic",
-      "source": ") -> crate::error::Result<(Vec<BatchedCommandResult>, BatchPhaseTiming)> { // Per-phase wall-clock accumulators (issue #32, // round four investigation) - the batch-size histogram above already // ruled out \"batches aren't forming large enough to amortise\" as the // explanation for the flat ~27/s ceiling; this is the next // measurement, not more reasoning from round-trip counting alone: // which of decide/sequence-draw/persist actually eats the wall-clock // time inside the held lock. One log line per batch, greppable, same // zero-infra reasoning as the batch-size line above. let mut decide_total = std::time::Duration::ZERO; let mut sequence_total = std::time::Duration::ZERO; let mut persist_total = std::time::Duration::ZERO; let mut results = Vec::with_capacity(batch.len()); let mut extra_committed_events: Vec<Event> = Vec::new(); let mut sequence_pool = SequencePool::new(); let batch_len = batch.len(); for (idx, item) in batch.into_iter().enumerate() { // As in the set path: refused alone, taking no sequence number. if stale_generation(&item, generation) { results.push(Err(crate::error::Error::row_not_found())); continue; } // Not inside a `SAVEPOINT`: `decide_command_in_tx` only reads (on // `tx`, since it runs under the batch's lock - docs/architecture.md // §117), and a failing read means the connection itself is in // trouble, which no savepoint would contain. A decider's own // error is a Rust `Err`, not a statement, and stays per-command. let decide_started = std::time::Instant::now(); let context = crate::plugin::DecisionContext::at(item.now); let decide_result = decide_command_in_tx( tx, dispatcher, &item.command_type, &item.payload, &item.client_id, &item.bounded_context_events, &item.consistency_tags, &item.matching_events, item.initial_decision, item.snapshot.as_ref().map(|s| SnapshotContext { state_json: &s.state_json, as_of_sequence: s.as_of_sequence, }), &item.snapshot_states, item.idempotency_key.as_deref(), locked_highest, &extra_committed_events, item.event_types_by_name, item.covered_through, None, None, slow, &context, ) .await; decide_total += decide_started.elapsed(); let decided = match decide_result { Ok(DecideOutcome::Terminal(outcome)) => { results.push(Ok(outcome)); continue; } Ok(DecideOutcome::Accepted(decided)) => decided, Err(e) => { ensure_leader_tx_usable(tx, &e).await?; results.push(Err(e)); continue; } }; // Reserved against `tx` itself, not the `nested` `SAVEPOINT` // opened below - see `SequencePool`'s own doc comment for why // that's what lets a later command's failure recycle these // instead of burning a permanent gap. `refill_hint` is \"how many // commands (including this one) are still left to process\" - an // upper bound on how many single-event commands could still // share whatever this refill provisions. let refill_hint = (batch_len - idx) as i64; let sequence_started = std::time::Instant::now(); let sequence_result = sequence_pool .take( tx, bounded_context_name, decided.event_specs.len() as i64, refill_hint, ) .await; sequence_total += sequence_started.elapsed(); let sequences = match sequence_result { Ok(sequences) => sequences, Err(e) => { // A failure bumping `{schema}.sequence` on `tx` itself - // not a per-command problem any `SAVEPOINT` isolates, // since this call deliberately runs outside one. Same // treatment as a final `tx.commit()` failure below: // nothing in this batch is trustworthy from here, so // every command - this one and everything still // queued - gets the caller's own uniform `BatchFailed` // treatment instead of a partial `results`. return Err(e); } }; let persist_started = std::time::Instant::now(); let mut nested = tx.begin().await?; let outcome = finish_accepted_command_in_tx( &mut nested, projection_dispatcher, &item.command_type, &item.payload, &item.client_id, item.correlation_id.as_deref(), item.causation_id.as_deref(), key_service, item.now, item.idempotency_key.as_deref(), sync_projections, sequences, decided, item.resolved, Some(generation), payload_limits, ) .await; match outcome { Ok(outcome) => { // A failure of this savepoint statement itself (as with // `tx.begin()`/`nested.rollback()` below) means the shared // connection is unusable, not that this one command is bad, // so it deliberately aborts the whole batch: the // transaction can no longer be committed, and the earlier // commands' writes live only in it. Per-command failures // (`finish_accepted_command_in_tx` returning `Err`) are // the ones isolated by the savepoint - see the `Err` arm. // // Releases this command's own savepoint - its writes stay // in `tx`, visible to every subsequent command in this // same batch, but still no more durable than the rest of // `tx` until the one `tx.commit()` below succeeds. nested.commit().await?; persist_total += persist_started.elapsed(); sequence_pool.confirm_last_draw(); if let SubmitCommandOutcome::Accepted { ref events, .. } = outcome { extra_committed_events.extend(events.iter().cloned()); } results.push(Ok(outcome)); } Err(e) => { // `ROLLBACK TO SAVEPOINT`, awaited explicitly rather than // left to `nested`'s own `Drop` - both end up issuing the // same statement, but every subsequent command in this // loop shares `tx`'s one underlying connection, so the // rollback must be known-complete before the next // `tx.begin()` reuses it, not merely queued by a // fire-and-forget `Drop`. nested.rollback().await?; persist_total += persist_started.elapsed(); sequence_pool.return_last_draw(); results.push(Err(e)); } } } sequence_pool.shrink_back(tx, bounded_context_name).await?; Ok(( results, BatchPhaseTiming { as_set: false, decide: decide_total, sequence: sequence_total, persist: persist_total, }, )) }",
+      "source": ") -> crate::error::Result<(Vec<BatchedCommandResult>, BatchPhaseTiming)> { // Per-phase wall-clock accumulators (issue #32, // round four investigation) - the batch-size histogram above already // ruled out \"batches aren't forming large enough to amortise\" as the // explanation for the flat ~27/s ceiling; this is the next // measurement, not more reasoning from round-trip counting alone: // which of decide/sequence-draw/persist actually eats the wall-clock // time inside the held lock. One log line per batch, greppable, same // zero-infra reasoning as the batch-size line above. let mut decide_total = std::time::Duration::ZERO; let mut sequence_total = std::time::Duration::ZERO; let mut persist_total = std::time::Duration::ZERO; let mut results = Vec::with_capacity(batch.len()); let mut extra_committed_events: Vec<Event> = Vec::new(); let mut sequence_pool = SequencePool::new(); let batch_len = batch.len(); for (idx, item) in batch.into_iter().enumerate() { // As in the set path: refused alone, taking no sequence number. if stale_generation(&item, generation) { results.push(Err(crate::error::Error::row_not_found())); continue; } // Not inside a `SAVEPOINT`: `decide_command_in_tx` only reads (on // `tx`, since it runs under the batch's lock - docs/architecture.md // §117), and a failing read means the connection itself is in // trouble, which no savepoint would contain. A decider's own // error is a Rust `Err`, not a statement, and stays per-command. let decide_started = std::time::Instant::now(); let context = crate::plugin::DecisionContext::at(item.now); let decide_result = decide_command_in_tx( tx, dispatcher, &item.command_type, &item.payload, &item.client_id, &item.bounded_context_events, &item.consistency_tags, &item.matching_events, item.initial_decision, item.snapshot.as_ref().map(|s| SnapshotContext { state_json: &s.state_json, as_of_sequence: s.as_of_sequence, }), &item.snapshot_states, item.idempotency_key.as_deref(), locked_highest, &extra_committed_events, item.event_types_by_name, item.covered_through, None, None, slow, &context, ) .await; decide_total += decide_started.elapsed(); let decided = match decide_result { Ok(DecideOutcome::Terminal(outcome)) => { results.push(Ok(outcome)); continue; } Ok(DecideOutcome::Accepted(decided)) => decided, Err(e) => { ensure_leader_tx_usable(tx, &e).await?; results.push(Err(e)); continue; } }; // Reserved against `tx` itself, not the `nested` `SAVEPOINT` // opened below - see `SequencePool`'s own doc comment for why // that's what lets a later command's failure recycle these // instead of burning a permanent gap. `refill_hint` is \"how many // commands (including this one) are still left to process\" - an // upper bound on how many single-event commands could still // share whatever this refill provisions. let refill_hint = (batch_len - idx) as i64; let sequence_started = std::time::Instant::now(); let sequence_result = sequence_pool .take( tx, bounded_context_name, decided.event_specs.len() as i64, refill_hint, ) .await; sequence_total += sequence_started.elapsed(); let sequences = match sequence_result { Ok(sequences) => sequences, Err(e) => { // A failure bumping `{schema}.sequence` on `tx` itself - // not a per-command problem any `SAVEPOINT` isolates, // since this call deliberately runs outside one. Same // treatment as a final `tx.commit()` failure below: // nothing in this batch is trustworthy from here, so // every command - this one and everything still // queued - gets the caller's own uniform `BatchFailed` // treatment instead of a partial `results`. return Err(e); } }; let persist_started = std::time::Instant::now(); let mut nested = tx.begin().await?; let outcome = finish_accepted_command_in_tx( &mut nested, projection_dispatcher, &item.command_type, &item.payload, &item.client_id, item.correlation_id.as_deref(), item.causation_id.as_deref(), key_service, item.now, item.idempotency_key.as_deref(), sync_projections, sequences, decided, item.resolved, Some(generation), payload_limits, ) .await; match outcome { Ok(outcome) => { // A failure of this savepoint statement itself (as with // `tx.begin()`/`nested.rollback()` below) means the shared // connection is unusable, not that this one command is bad, // so it deliberately aborts the whole batch: the // transaction can no longer be committed, and the earlier // commands' writes live only in it. Per-command failures // (`finish_accepted_command_in_tx` returning `Err`) are // the ones isolated by the savepoint - see the `Err` arm. // // Releases this command's own savepoint - its writes stay // in `tx`, visible to every subsequent command in this // same batch, but still no more durable than the rest of // `tx` until the one `tx.commit()` below succeeds. #[expect( clippy::disallowed_methods, reason = \"releases a savepoint, which fails on an aborted transaction by itself\" )] nested.commit().await?; persist_total += persist_started.elapsed(); sequence_pool.confirm_last_draw(); if let SubmitCommandOutcome::Accepted { ref events, .. } = outcome { extra_committed_events.extend(events.iter().cloned()); } results.push(Ok(outcome)); } Err(e) => { // `ROLLBACK TO SAVEPOINT`, awaited explicitly rather than // left to `nested`'s own `Drop` - both end up issuing the // same statement, but every subsequent command in this // loop shares `tx`'s one underlying connection, so the // rollback must be known-complete before the next // `tx.begin()` reuses it, not merely queued by a // fire-and-forget `Drop`. nested.rollback().await?; persist_total += persist_started.elapsed(); sequence_pool.return_last_draw(); results.push(Err(e)); } } } sequence_pool.shrink_back(tx, bounded_context_name).await?; Ok(( results, BatchPhaseTiming { as_set: false, decide: decide_total, sequence: sequence_total, persist: persist_total, }, )) }",
       "count": 1
     },
     {
@@ -7124,12 +7118,6 @@
       "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &mut sqlx::PgConnection, sqlx::Postgres>()}` which can panic",
       "source": "match sqlx::raw_sql(\"SELECT 1\").execute(&mut *tx).await {",
       "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": ".await",
-      "count": 2
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -9965,12 +9953,6 @@
     },
     {
       "file": "skilj-core/src/db/contexts.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/contexts.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
@@ -11993,12 +11975,6 @@
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
@@ -12535,12 +12511,6 @@
       "file": "skilj-core/src/db/event_types.rs",
       "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
       "source": "let mut tx = pool.begin().await?;",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/event_types.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
       "count": 2
     },
     {
@@ -13422,7 +13392,7 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::vec::Vec<db::events::ExternalEventBatchItem>` which can panic",
-      "source": "let created = async { let mut tx = pool.begin().await?; // Every item's keys were resolved in one lifetime of the bounded // context; a context deleted since fails the batch, before the lock // (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (_, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // docs/architecture.md §209: tags are derived below, under the lock // a rotation holds - of the generation stored now. refresh_blind_generations(&mut tx, &bounded_context_name, blind).await?; // After the lock - see `create_and_insert_external_event`. let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; let mut outcomes = Vec::new(); let mut failed = false; for (item, result) in items.into_iter().zip(&results) { if result.is_some() { continue; } if failed && stop_at_first_failure { outcomes.push(Err(crate::error::Error::NotProcessed)); continue; } // Each item its own time, as if sent alone. let now = Timestamp::now(); let dedupe = item.dedupe.clone(); let mut savepoint = tx.begin().await?; let outcome = insert_external_event_in_tx( &mut savepoint, &schema, projection_dispatcher, adapter, item, dedupe.as_ref().map(ExternalEventBatchDedupe::as_dedupe), now, &resolved, &sync_projections, blind, &payload_limits, ) .await; match &outcome { Ok(CreateExternalEventOutcome::Created(_)) => savepoint.commit().await?, // A redelivery wrote nothing; a failure is undone alone. // Awaited, not left to `Drop`: the next item reuses the // connection. _ => savepoint.rollback().await?, } failed |= outcome.is_err(); outcomes.push(outcome); } tx.commit().await?; Ok::<_, crate::error::Error>(outcomes) }",
+      "source": "let created = async { let mut tx = pool.begin().await?; // Every item's keys were resolved in one lifetime of the bounded // context; a context deleted since fails the batch, before the lock // (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (_, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // docs/architecture.md §209: tags are derived below, under the lock // a rotation holds - of the generation stored now. refresh_blind_generations(&mut tx, &bounded_context_name, blind).await?; // After the lock - see `create_and_insert_external_event`. let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; let mut outcomes = Vec::new(); let mut failed = false; for (item, result) in items.into_iter().zip(&results) { if result.is_some() { continue; } if failed && stop_at_first_failure { outcomes.push(Err(crate::error::Error::NotProcessed)); continue; } // Each item its own time, as if sent alone. let now = Timestamp::now(); let dedupe = item.dedupe.clone(); let mut savepoint = tx.begin().await?; let outcome = insert_external_event_in_tx( &mut savepoint, &schema, projection_dispatcher, adapter, item, dedupe.as_ref().map(ExternalEventBatchDedupe::as_dedupe), now, &resolved, &sync_projections, blind, &payload_limits, ) .await; match &outcome { #[expect( clippy::disallowed_methods, reason = \"releases a savepoint, which fails on an aborted transaction by itself\" )] Ok(CreateExternalEventOutcome::Created(_)) => savepoint.commit().await?, // A redelivery wrote nothing; a failure is undone alone. // Awaited, not left to `Drop`: the next item reuses the // connection. _ => savepoint.rollback().await?, } failed |= outcome.is_err(); outcomes.push(outcome); } crate::db::commit(tx).await?; Ok::<_, crate::error::Error>(outcomes) }",
       "count": 1
     },
     {
@@ -13550,12 +13520,6 @@
       "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
       "source": "Ok(CreateExternalEventOutcome::Created(_)) => savepoint.commit().await?,",
       "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 4
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -15689,12 +15653,6 @@
     },
     {
       "file": "skilj-core/src/db/master_key.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 10
-    },
-    {
-      "file": "skilj-core/src/db/master_key.rs",
       "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::rollback()}` which can panic",
       "source": "tx.rollback().await?;",
       "count": 4
@@ -17047,7 +17005,19 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `sqlx::Error` which can panic",
       "source": "}",
-      "count": 4
+      "count": 5
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `sqlx::RawSql` which can panic",
+      "source": "if let Err(probe) = sqlx::raw_sql(\"SELECT 1\").execute(&mut *tx).await {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
+      "source": "}",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -17102,6 +17072,18 @@
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/mod.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &mut sqlx::PgConnection, sqlx::Postgres>()}` which can panic",
+      "source": "if let Err(probe) = sqlx::raw_sql(\"SELECT 1\").execute(&mut *tx).await {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
+      "source": "tx.commit().await.map_err(crate::error::Error::from_commit)",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -17161,6 +17143,12 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
       "source": "let payload = serde_json::json!({ \"role_id\": mapping.role_id, \"bounded_context\": mapping.bounded_context, \"origin_instance_id\": origin_instance_id, }) .to_string();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "if let Err(probe) = sqlx::raw_sql(\"SELECT 1\").execute(&mut *tx).await {",
       "count": 1
     },
     {
@@ -19265,12 +19253,6 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 7
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await",
       "count": 1
@@ -21119,12 +21101,6 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 3
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 16
@@ -22199,12 +22175,6 @@
     },
     {
       "file": "skilj-core/src/db/roles.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 3
@@ -22922,18 +22892,6 @@
       "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &sqlx::Pool<sqlx::Postgres>, sqlx::Postgres>()}` which can panic",
       "source": ".await?;",
       "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/routes.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "lock_tx.commit().await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/routes.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 3
     },
     {
       "file": "skilj-core/src/db/routes.rs",
@@ -24800,12 +24758,6 @@
       "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &sqlx::Pool<sqlx::Postgres>, sqlx::Postgres>()}` which can panic",
       "source": ".await?;",
       "count": 7
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
-      "count": 9
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -26773,12 +26725,6 @@
       "file": "skilj-core/src/db/secret_records.rs",
       "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
       "source": "let mut tx = pool.begin().await?;",
-      "count": 3
-    },
-    {
-      "file": "skilj-core/src/db/secret_records.rs",
-      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::commit()}` which can panic",
-      "source": "tx.commit().await?;",
       "count": 3
     },
     {

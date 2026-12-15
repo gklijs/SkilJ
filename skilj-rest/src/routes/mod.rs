@@ -58,8 +58,8 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use skilj_core::access_control::{
-    CommandToken, DirectCreationToken, Error as AccessControlError, EventReadStartPosition,
-    EventReadToken, ExternalEventToken, TokenStatus,
+    CommandToken, DirectCreationToken, EventReadStartPosition, EventReadToken, ExternalEventToken,
+    TokenStatus,
 };
 use skilj_core::command_batcher::CommandBatcher;
 use skilj_core::db::{self, AccessTokenKind, Pool};
@@ -257,8 +257,9 @@ pub fn router(
 // see RestError::UnrecognisedCredential's own doc comment for why that
 // pair doesn't get told apart on the wire). Everything else about
 // whether this token is actually allowed to do what the route is asking
-// (active, opted in, right bounded context) is left to the skilj-core
-// rule the handler calls next - not this layer's job.
+// (opted in, right bounded context) is left to the skilj-core rule the
+// handler calls next. Whether it is active is checked here, once for every
+// route, and again by those rules.
 //
 // `token.secret()` as loaded from `T::get` is `hash_secret`'s output (see
 // AccessToken.secret), never the plaintext - so the presented half of the
@@ -274,6 +275,8 @@ trait TokenLookup: Sized {
     async fn get(pool: &Pool, id: &str) -> skilj_core::error::Result<Option<Self>>;
 
     fn secret(&self) -> &str;
+
+    fn status(&self) -> TokenStatus;
 }
 
 impl TokenLookup for ExternalEventToken {
@@ -285,6 +288,10 @@ impl TokenLookup for ExternalEventToken {
 
     fn secret(&self) -> &str {
         &self.secret
+    }
+
+    fn status(&self) -> TokenStatus {
+        self.status
     }
 }
 
@@ -298,6 +305,10 @@ impl TokenLookup for DirectCreationToken {
     fn secret(&self) -> &str {
         &self.secret
     }
+
+    fn status(&self) -> TokenStatus {
+        self.status
+    }
 }
 
 impl TokenLookup for EventReadToken {
@@ -310,6 +321,10 @@ impl TokenLookup for EventReadToken {
     fn secret(&self) -> &str {
         &self.secret
     }
+
+    fn status(&self) -> TokenStatus {
+        self.status
+    }
 }
 
 impl TokenLookup for CommandToken {
@@ -321,6 +336,10 @@ impl TokenLookup for CommandToken {
 
     fn secret(&self) -> &str {
         &self.secret
+    }
+
+    fn status(&self) -> TokenStatus {
+        self.status
     }
 }
 
@@ -335,11 +354,13 @@ async fn resolve_token<T: TokenLookup>(
     // (docs/architecture.md §128).
     let hashed_secret = hash_secret(&credential.secret);
     if let Some(token) = T::get(&state.pool, &credential.id).await? {
-        return if secret_matches(&hashed_secret, token.secret()) {
-            Ok(token)
-        } else {
-            Err(RestError::UnrecognisedCredential)
-        };
+        if !secret_matches(&hashed_secret, token.secret()) {
+            return Err(RestError::UnrecognisedCredential);
+        }
+        // Refused here, for every route, rather than left to each handler
+        // to reach a rule that checks it (the rules check again).
+        skilj_core::access_control::require_active(token.status())?;
+        return Ok(token);
     }
     // 403 only for the whole credential of another kind: judged on the id
     // alone, anyone holding just an id learned the token exists and what
@@ -1446,7 +1467,7 @@ async fn get_events_consume(
             state.max_events_per_read,
         )?;
         db::apply_cursor_update(&mut *tx, &token, &result.cursor_update).await?;
-        tx.commit().await.map_err(skilj_core::error::Error::from)?;
+        skilj_core::db::commit(tx).await?;
         break result;
     };
 
@@ -1491,7 +1512,7 @@ async fn post_events_consume_ack(
     let (sequence, updated_at) =
         event_store::acknowledge_events(&token, cursor.as_ref(), body.sequence, Timestamp::now())?;
     db::record_acknowledgement(&mut *tx, &token, sequence, updated_at).await?;
-    tx.commit().await.map_err(skilj_core::error::Error::from)?;
+    skilj_core::db::commit(tx).await?;
 
     Ok(Json(EmptyResponse {}))
 }
@@ -1982,20 +2003,19 @@ async fn post_parked_deliveries(
     credential: BearerCredential,
     Json(body): Json<ParkedDeliveryRequest>,
 ) -> Result<impl IntoResponse, RestError> {
-    // Unlike every other route here, nothing downstream re-checks the
-    // token's own status - `insert_parked_delivery` is a plain write, not
-    // a skilj-core rule - so a revoked credential is refused here rather
-    // than left able to keep writing rows. `request` is checked against
+    // Nothing downstream re-checks the token's own status -
+    // `insert_parked_delivery` is a plain write, not a skilj-core rule - so
+    // this route relies on `resolve_token` refusing a revoked credential.
+    // `request` is checked against
     // the exact body shape its kind's original route takes (the same
     // DTOs, not a copy), since `retryParkedDelivery` later decodes it as
     // exactly that.
-    let (bounded_context_name, access_token_id, status, kind, shape_check) = match body.kind {
+    let (bounded_context_name, access_token_id, kind, shape_check) = match body.kind {
         ParkedDeliveryKindRequest::ExternalEvent => {
             let token = resolve_token::<ExternalEventToken>(&state, &credential).await?;
             (
                 token.event_type.bounded_context.name,
                 token.id,
-                token.status,
                 db::ParkedDeliveryKind::ExternalEvent,
                 serde_json::from_value::<ExternalEventRequest>(body.request.clone()).map(|_| ()),
             )
@@ -2005,15 +2025,11 @@ async fn post_parked_deliveries(
             (
                 token.command_type.bounded_context.name,
                 token.id,
-                token.status,
                 db::ParkedDeliveryKind::CommandTrigger,
                 serde_json::from_value::<CommandTriggerRequest>(body.request.clone()).map(|_| ()),
             )
         }
     };
-    if status != TokenStatus::Active {
-        return Err(skilj_core::error::Error::from(AccessControlError::TokenNotActive).into());
-    }
     shape_check.map_err(|e| {
         skilj_core::error::Error::from(event_store::Error::InvalidParkedDeliveryRequest(
             e.to_string(),

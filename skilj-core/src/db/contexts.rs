@@ -49,7 +49,7 @@ pub async fn insert_bounded_context(pool: &Pool, bc: &BoundedContext) -> crate::
     .bind(bc.template.as_ref().map(|t| t.name.clone()))
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     notify_registration_changed(pool).await;
     Ok(())
 }

@@ -187,10 +187,9 @@ async fn provision() -> Option<TestDb> {
             return None;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating the test database failed: {e}");
-        return None;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some(TestDb { pool })
 }
 
@@ -369,7 +368,7 @@ async fn insert_event_via_the_locked_path(
     )
     .await
     .unwrap();
-    tx.commit().await.unwrap();
+    skilj_core::db::commit(tx).await.unwrap();
     seq
 }
 
@@ -826,7 +825,7 @@ fn promotion_defers_instead_of_waiting_for_a_catch_up_chunk() {
         .await
         .expect("a write waited behind the promotion");
 
-        chunk.commit().await.unwrap();
+        skilj_core::db::commit(chunk).await.unwrap();
         db::catch_up_bounded_context(&pool, &bc.name, &TestDispatcher)
             .await
             .unwrap();
@@ -1617,7 +1616,7 @@ fn registering_a_sync_projection_needs_no_second_connection_under_the_lock() {
             })
             .collect();
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        blocker.commit().await.unwrap();
+        skilj_core::db::commit(blocker).await.unwrap();
 
         tokio::time::timeout(std::time::Duration::from_secs(4), registration)
             .await
@@ -1707,7 +1706,7 @@ fn a_rebuild_restarted_under_a_stale_catch_up_is_replayed_from_nothing() {
         .execute(&mut *restart)
         .await
         .unwrap();
-        restart.commit().await.unwrap();
+        skilj_core::db::commit(restart).await.unwrap();
         stale.await.unwrap().unwrap();
 
         for _ in 0..5 {
@@ -1802,7 +1801,7 @@ fn an_async_fold_never_deadlocks_against_a_promotion() {
         .execute(&mut *promotion)
         .await
         .expect("the promotion's delete deadlocked");
-        promotion.commit().await.unwrap();
+        skilj_core::db::commit(promotion).await.unwrap();
         fold.await.unwrap().expect("the fold deadlocked");
 
         let projection = db::get_projection(&pool, &bc.name, "AccountBalance")

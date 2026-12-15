@@ -78,13 +78,11 @@ the same reason `skilj-tui`/`skilj-inspector` need no entry).
    keep running otherwise. A release that leaves the schema alone keeps
    both levels, so CI checks that the previous release still runs.
 6. The CGA baseline (AGENTS.md, "Panic analysis"). The check analyzes
-   against `scripts/cga/workspace.lock`, which names the workspace crates'
+   against the tracked `Cargo.lock`, which names the workspace crates'
    versions, and the version also enters the symbol hashes, which moves
    some findings to another instance of the same call. With the bumped
-   versions, after setting your own `Cargo.lock` aside: `cp
-   scripts/cga/workspace.lock Cargo.lock && cargo update
-   --workspace` (only the workspace members' versions may change), then
-   `node scripts/cga/check.mjs --record`. The totals of findings and
+   versions: `cargo update --workspace` (only the workspace members'
+   versions may change), then `node scripts/cga/check.mjs --record`. The totals of findings and
    analysis gaps should stay as they were; 0.4.0 moved findings between
    ten files and kept its 6449.
 

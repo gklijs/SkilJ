@@ -54,10 +54,9 @@ async fn test_db(name: &str) -> Option<(String, Pool)> {
             return None;
         }
     };
-    if let Err(e) = db::migrate(&pool).await {
-        eprintln!("skipping: migrating the test database failed: {e}");
-        return None;
-    }
+    db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some((url, pool))
 }
 
@@ -1867,7 +1866,7 @@ fn a_deletion_waits_for_a_provisioning_holding_the_key_and_then_finds_its_data_k
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(!deletion.is_finished(), "waits for the provisioning");
         // ...and once it commits, sees its data key and keeps the key.
-        provisioning.commit().await.unwrap();
+        skilj_core::db::commit(provisioning).await.unwrap();
         assert!(!deletion.await.unwrap().unwrap());
         assert!(tenant.versions().await.is_ok(), "the key is still there");
     });

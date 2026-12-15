@@ -98,7 +98,7 @@ pub(super) const PROJECTION_COLUMNS: &str =
 pub async fn upsert_projection(pool: &Pool, projection: &Projection) -> crate::error::Result<()> {
     let mut tx = pool.begin().await?;
     upsert_projection_in_tx(&mut tx, projection).await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     notify_registration_changed(pool).await;
     Ok(())
 }
@@ -1010,7 +1010,7 @@ pub async fn upsert_projection_rebuild(
         &rebuild.consumed_event_types,
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 
@@ -1095,7 +1095,7 @@ pub async fn transition_projection_rebuild_to_building(
         .await?;
     }
 
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 

@@ -515,7 +515,7 @@ async fn insert_uploaded_blob(
     let mut tx = pool.begin().await?;
     lock_expected_generation(&mut tx, bounded_context, generation).await?;
     insert.execute(&mut *tx).await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 

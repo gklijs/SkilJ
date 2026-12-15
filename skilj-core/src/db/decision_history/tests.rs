@@ -335,7 +335,7 @@ fn locked_validation_keeps_subject_row_locked_until_transaction_end() {
         matches!(error, crate::error::Error::Database(ref e) if e.as_database_error().is_some_and(|e| e.code().as_deref() == Some("55P03")))
     );
     eraser.rollback().await.unwrap();
-    tx.commit().await.unwrap();
+    crate::db::commit(tx).await.unwrap();
     destroy_encryption_key(&f.pool, &f.bc.name, "user", "alice", Timestamp::now())
         .await
         .unwrap();

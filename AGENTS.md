@@ -15,7 +15,7 @@ cargo build --workspace --all-targets
 cargo test --workspace
 ```
 
-The CI pipeline (`scripts/ci-test.sh`, which runs `cargo test --workspace -- --nocapture`) additionally checks that no test silently skips. It runs against a `postgres` service container via `DATABASE_URL`, falling back to a Postgres inside the CI step's own container when that service doesn't answer (docs/architecture.md §166). `bash scripts/ci-test.sh` reproduces that setup and run by hand.
+The CI pipeline (`scripts/ci-test.sh`, which runs `cargo test --workspace -- --nocapture`) additionally checks that no test silently skips. A test may skip when a service is missing, and must say so with a `skipping:` line; a migration failing is the code under test failing, so it fails the test (`scripts/ci.test.mjs` checks the test sources for both, docs/architecture.md §271). It runs against a `postgres` service container via `DATABASE_URL`, falling back to a Postgres inside the CI step's own container when that service doesn't answer (docs/architecture.md §166). `bash scripts/ci-test.sh` reproduces that setup and run by hand.
 
 CONTRIBUTING.md's "What the tests do and don't verify" lists which guarantees hold by construction, which the tests verify, and which nothing verifies (docs/architecture.md §183). In particular, no SQL is checked at compile time, so the Postgres suites are its only check.
 
@@ -40,6 +40,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
+`clippy.toml` disallows `sqlx::Transaction::commit`: commit with `skilj_core::db::commit`, which refuses a transaction Postgres already aborted instead of letting `COMMIT` roll it back silently. Releasing a savepoint may call it directly, with an `#[expect]` saying so (docs/architecture.md §271).
+
 Every crate opts into the root `Cargo.toml`'s `[workspace.lints]` with `[lints] workspace = true`; a new crate must too. Two clippy lints there guard rules below: `exhaustive_enums` (a library crate's public enum is `#[non_exhaustive]`; the tools `skilj-tui` and `skilj-inspector`, whose library halves exist only for their tests, and `skilj-demo`, an unpublished example application, opt out) and `allow_attributes_without_reason` (every `#[allow(...)]` says why with `reason = "..."`).
 
 ## Dependencies
@@ -49,6 +51,8 @@ cargo deny check
 ```
 
 `deny.toml` allows only licenses compatible with distributing skilj under MIT OR Apache-2.0; an advisory that does not apply goes in its `ignore` list with the reason.
+
+`Cargo.lock` is tracked, and CI builds, lints and tests with `--locked`, so a dependency change is a change to it, made in the same diff. The CGA baseline records the lock's hash: after `cargo update`, re-record it ("Panic analysis" below, docs/architecture.md §271).
 
 ## Docs
 

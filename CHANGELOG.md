@@ -180,6 +180,23 @@ README.md, "Status and stability").
 
 ### Changed
 
+- Every transaction commits through `skilj_core::db::commit`, which first
+  checks that Postgres hasn't aborted the transaction: `COMMIT` on an
+  aborted transaction rolls it back without an error, so code that caught
+  a failed statement and carried on would report writes that never
+  happened. The 2026-11-30 fix covered the command batch only; this covers
+  every commit, at the cost of one round trip each. `clippy.toml` disallows
+  `Transaction::commit` everywhere else (docs/architecture.md §271).
+- `Cargo.lock` is tracked, and CI builds, lints and tests with `--locked`.
+  The workspace ships binaries, and CI, the CGA panic analysis and the
+  advisory check now see the same dependency versions;
+  `scripts/cga/workspace.lock`, the analysis's separate snapshot, is gone
+  (docs/architecture.md §271).
+- REST resolves a token and refuses it when it isn't active in one place,
+  `resolve_token`, for every route, and the MCP agent endpoint uses the same
+  `skilj_core::access_control::require_active`; the `event_store` rules still
+  check it too. No answer changes (docs/architecture.md §271).
+
 - On PostgreSQL 19 a bounded context's tag-index trigger resolves every
   tag id in one `INSERT ... ON CONFLICT DO SELECT` instead of two
   statements; 15 to 18 keep the function they had. Provisioning installs
@@ -417,6 +434,13 @@ README.md, "Status and stability").
   turns the records into the scoreboard in `docs/agent-guidance.md` (docs/architecture.md §257).
 
 ### Fixed
+
+- 28 tests in seven `skilj-core` test files passed without running when the
+  test database's migration failed: they turned the error into a skip
+  without the `skipping:` line CI looks for. A migration failing now fails
+  the test in every test file, since it is the code under test failing, and
+  `scripts/ci.test.mjs` refuses test setup that skips a failed migration or
+  a failed connection silently (docs/architecture.md §271).
 
 - Appending many events in one statement - a large command batch, or a
   bulk `INSERT ... SELECT` into `events` - no longer slows down

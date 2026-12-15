@@ -249,7 +249,7 @@ pub async fn grant_role_access_mapping_with_trail(
         AccessChange::granted(mapping, actor_role_id),
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 
@@ -276,7 +276,7 @@ pub async fn revoke_role_access_mapping_with_trail(
         AccessChange::revoked(role_id, bounded_context, actor_role_id, false),
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(true)
 }
 
@@ -316,7 +316,7 @@ pub async fn change_mapping_capability_with_trail(
         ),
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(true)
 }
 
@@ -341,7 +341,7 @@ pub async fn set_mapping_delegable_with_trail(
         AccessChange::delegable_set(role_id, bounded_context, actor_role_id, delegable),
     )
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(true)
 }
 
@@ -412,7 +412,7 @@ pub async fn ensure_admin_events_origin_kind(pool: &Pool) -> crate::error::Resul
     )))
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }
 
@@ -487,7 +487,7 @@ pub async fn baseline_access_events(pool: &Pool) -> crate::error::Result<usize> 
             continue;
         }
         record_access_event(&mut tx, &admin, AccessChange::baselined(&mapping)).await?;
-        tx.commit().await?;
+        crate::db::commit(tx).await?;
         written += 1;
     }
     Ok(written)
@@ -809,6 +809,6 @@ pub async fn revoke_role_and_mappings(
         )
         .await?;
     }
-    tx.commit().await?;
+    crate::db::commit(tx).await?;
     Ok(())
 }

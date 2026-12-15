@@ -38,8 +38,16 @@ async fn test_pool() -> Option<Pool> {
     TEST_DB
         .get_or_init(|| async {
             let url = skilj_test_support::database_url("skilj_deadline_expiry_test").await?;
-            let pool = db::connect(&url).await.ok()?;
-            db::migrate(&pool).await.ok()?;
+            let pool = match db::connect(&url).await {
+                Ok(pool) => pool,
+                Err(e) => {
+                    eprintln!("skipping: connecting to the test database failed: {e}");
+                    return None;
+                }
+            };
+            db::migrate(&pool)
+                .await
+                .expect("a migration failing is the code under test failing, never a skip");
             Some(TestDb { pool })
         })
         .await

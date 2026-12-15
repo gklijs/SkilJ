@@ -342,10 +342,9 @@ async fn provision() -> Option<TestDb> {
             return None;
         }
     };
-    if let Err(e) = skilj_core::db::migrate(&pool).await {
-        eprintln!("skipping: migrating the test database failed: {e}");
-        return None;
-    }
+    skilj_core::db::migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
     Some(TestDb { database_url: url })
 }
 
