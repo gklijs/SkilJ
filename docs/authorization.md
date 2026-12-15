@@ -121,7 +121,10 @@ sequenceDiagram
 ## 3. A WebSocket's lifetime
 
 Subscriptions authenticate once, in `connection_init`, and are then held to that credential
-(§135, §136).
+(§135, §136, §272). Every GraphQL operation (`query`, `mutation`, `subscription`) executed over
+the connection re-verifies that `Role` live against Postgres rather than trusting the
+`connection_init` snapshot, and revoking the `Role` closes open authenticated connections
+immediately with `4401` (`role revoked`).
 
 ```mermaid
 stateDiagram-v2
@@ -130,18 +133,20 @@ stateDiagram-v2
     Connected --> Authenticated: connection_init with valid JWT
     Connected --> Closed_4408: no connection_init in time (default 10 s)
     Connected --> Closed_auth: connection_init with bad JWT
-    Authenticated --> Authenticated: events flow, ping every 30 s answered by pong
+    Authenticated --> Authenticated: operations re-verify Role, ping every 30 s answered by pong
+    Authenticated --> Closed_4401: Role revoked
     Authenticated --> Closed_4403: JWT expires
     Authenticated --> Dropped: no frame for two ping intervals
     Closed_4408 --> [*]
     Closed_auth --> [*]
+    Closed_4401 --> [*]
     Closed_4403 --> [*]
     Dropped --> [*]
 
     classDef good fill:#1e6b3a,stroke:#6fcf97,color:#fff
     classDef bad fill:#8b2635,stroke:#f2868f,color:#fff
     class Authenticated good
-    class Closed_4408,Closed_auth,Closed_4403,Dropped bad
+    class Closed_4408,Closed_auth,Closed_4401,Closed_4403,Dropped bad
 ```
 
 A client such as `skilj-tui` can refresh an expired token with `--token-command` and reconnect,

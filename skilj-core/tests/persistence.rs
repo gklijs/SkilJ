@@ -1109,10 +1109,8 @@ fn revoke_role_and_mappings_revokes_the_role_and_every_active_mapping_together()
         let role = seed_role(&pool, false).await;
         let bc_a = seed_bounded_context(&pool).await;
         let bc_b = seed_bounded_context(&pool).await;
-        let mapping_a =
-            seed_active_role_access_mapping(&pool, &role, &bc_a, AccessLevel::Admin).await;
-        let mapping_b =
-            seed_active_role_access_mapping(&pool, &role, &bc_b, AccessLevel::Write).await;
+        seed_active_role_access_mapping(&pool, &role, &bc_a, AccessLevel::Admin).await;
+        seed_active_role_access_mapping(&pool, &role, &bc_b, AccessLevel::Write).await;
 
         let revoked_at = test_now();
         let revoked_role = Role {
@@ -1120,18 +1118,14 @@ fn revoke_role_and_mappings_revokes_the_role_and_every_active_mapping_together()
             revoked_at: Some(revoked_at),
             ..role.clone()
         };
-        let revoked_mappings: Vec<_> = [mapping_a, mapping_b]
-            .into_iter()
-            .map(|m| RoleAccessMapping {
-                status: RoleStatus::Revoked,
-                revoked_at: Some(revoked_at),
-                ..m
-            })
-            .collect();
 
-        db::revoke_role_and_mappings(&pool, &revoked_role, &revoked_mappings, &role.id)
+        let mut revoked_contexts = db::revoke_role_and_mappings(&pool, &revoked_role, &role.id)
             .await
             .unwrap();
+        revoked_contexts.sort();
+        let mut expected_contexts = vec![bc_a.name.clone(), bc_b.name.clone()];
+        expected_contexts.sort();
+        assert_eq!(revoked_contexts, expected_contexts);
 
         let loaded_role = db::get_role(&pool, &role.id).await.unwrap();
         assert_eq!(loaded_role, Some(revoked_role));
@@ -3665,6 +3659,68 @@ fn external_source_protection_scrubs_history_and_guards_legacy_writers() {
         let plain_event=sample_event(&bc,&plain,2,"adapter");
         db::insert_event(&pool,&plain_event,None).await.unwrap();
         assert_eq!(db::get_event_by_sequence(&pool,&bc.name,2).await.unwrap().unwrap(),plain_event);
+    });
+}
+
+#[test]
+fn active_mapping_reads_reject_a_revoked_role() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let role = seed_role(&pool, false).await;
+        let revoked_role = Role {
+            status: RoleStatus::Revoked,
+            revoked_at: Some(test_now()),
+            ..role.clone()
+        };
+        db::update_role(&pool, &revoked_role).await.unwrap();
+
+        let bc = seed_bounded_context(&pool).await;
+        let orphaned_active_mapping = RoleAccessMapping {
+            role: revoked_role.clone(),
+            bounded_context: bc.clone(),
+            level: AccessLevel::Admin,
+            can_read_sensitive: true,
+            scope: None,
+            capabilities: Default::default(),
+            delegable: Default::default(),
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        db::insert_role_access_mapping(&pool, &orphaned_active_mapping)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db::get_active_role_access_mapping(&pool, &revoked_role.id, &bc.name)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(db::list_accessible_grants(&pool, &revoked_role.id)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(
+            db::list_accessible_bounded_context_names(&pool, &revoked_role.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            db::list_active_role_access_mappings_for_role(&pool, &revoked_role.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            db::list_active_role_access_mappings_for_bounded_context(&pool, &bc)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     });
 }
 

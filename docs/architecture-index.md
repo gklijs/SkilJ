@@ -283,3 +283,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§269](architecture.md#read-replicas-wait-for-lsn) Read replicas with WAIT FOR LSN on PostgreSQL 19 (issue #210)
 - [§270](architecture.md#tag-trigger-expands-once) The tag trigger expands a statement's tags once (issue #258)
 - [§271](architecture.md#271-four-audit-fixes-silent-test-skips-the-lockfile-checked-commits-token-status-audit-2026-12-15) Four audit fixes: silent test skips, the lockfile, checked commits, token status (audit 2026-12-15)
+- [§272](architecture.md#websocket-role-revocation) Live WebSocket Role re-verification, role-level revocation push, and grant/revoke serialization (issue #269)

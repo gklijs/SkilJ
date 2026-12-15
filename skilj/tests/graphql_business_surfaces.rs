@@ -4243,32 +4243,15 @@ fn self_approval_is_refused_by_default() {
             .await
             .unwrap()
             .expect("a GraphQL proposal's client_id is its Role's id");
-        let mappings =
-            skilj_core::db::list_active_role_access_mappings_for_role(&pool, &proposer_role.id)
-                .await
-                .unwrap();
         let at = test_now();
         let revoked_role = Role {
             status: RoleStatus::Revoked,
             revoked_at: Some(at),
             ..proposer_role.clone()
         };
-        let revoked_mappings: Vec<_> = mappings
-            .into_iter()
-            .map(|m| RoleAccessMapping {
-                status: RoleStatus::Revoked,
-                revoked_at: Some(at),
-                ..m
-            })
-            .collect();
-        skilj_core::db::revoke_role_and_mappings(
-            &pool,
-            &revoked_role,
-            &revoked_mappings,
-            &revoked_role.id,
-        )
-        .await
-        .unwrap();
+        skilj_core::db::revoke_role_and_mappings(&pool, &revoked_role, &revoked_role.id)
+            .await
+            .unwrap();
         let laundered =
             second_admin_with_subject(&pool, &bc_name, proposer_role.external_subject.clone())
                 .await;

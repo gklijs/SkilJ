@@ -667,6 +667,144 @@ fn cross_instance_push_reaches_a_second_instance_sharing_one_database() {
     });
 }
 
+/// docs/architecture.md §272: revoking a Role on instance A broadcasts via
+/// `skilj_role_revocations` so instance B immediately closes an open
+/// authenticated WebSocket for that Role with close code `4401` and reason
+/// `"role revoked"`.
+#[test]
+fn revoking_a_role_on_one_instance_closes_its_open_websocket_on_another() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let actor_subject = unique_name("actor_sa");
+        let actor_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: actor_subject.clone(),
+            name: "Actor Superadmin".to_string(),
+            superadmin: true,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &actor_role)
+            .await
+            .unwrap();
+
+        let target_subject = unique_name("target_sa");
+        let target_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: target_subject.clone(),
+            name: "Target Superadmin".to_string(),
+            superadmin: true,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &target_role)
+            .await
+            .unwrap();
+
+        let build_instance = || async {
+            let (skilj, _) = Skilj::builder(database_url.clone())
+                .identity_provider(IdpConfig::new(
+                    jwks_url.parse().unwrap(),
+                    TEST_ISSUER,
+                    TEST_AUDIENCE,
+                    SigningAlgorithm::Rs256,
+                ))
+                .build()
+                .await
+                .unwrap();
+            skilj
+        };
+        let skilj_a = build_instance().await;
+        let (built_b_at,): (jiff_sqlx::Timestamp,) = sqlx::query_as("SELECT clock_timestamp()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let skilj_b = build_instance().await;
+        // Wait until instance B's background `cross_instance` task has opened
+        // its `LISTEN` connection so `skilj_role_revocations` cannot fire
+        // before it subscribes.
+        let mut listening = false;
+        for _ in 0..100 {
+            let (count,): (i64,) = sqlx::query_as(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND query ILIKE 'LISTEN%' \
+                 AND backend_start >= $1",
+            )
+            .bind(built_b_at)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if count >= 1 {
+                listening = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            listening,
+            "instance B's cross_instance listener never started"
+        );
+        let (router_a, _) = serve(&skilj_a).await;
+        let (_, ws_url_b) = serve(&skilj_b).await;
+
+        let mut ws = ws_connect(&ws_url_b).await;
+        ws_send_json(
+            &mut ws,
+            json!({
+                "type": "connection_init",
+                "payload": { "Authorization": format!("Bearer {}", sign_jwt(&target_subject)) },
+            }),
+        )
+        .await;
+        assert_eq!(ws_recv_json(&mut ws).await["type"], "connection_ack");
+        assert_eq!(
+            ws_try_recv_json(&mut ws, Duration::from_millis(200)).await,
+            None
+        );
+
+        let response = graphql_request(
+            &router_a,
+            Some(&sign_jwt(&actor_subject)),
+            "mutation($roleId: ID!) { revokeRole(roleId: $roleId) { status } }",
+            json!({ "roleId": target_role.id }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        assert_eq!(response["data"]["revokeRole"]["status"], "REVOKED");
+
+        let frame = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    other => return other,
+                }
+            }
+        })
+        .await
+        .expect("instance B must close the revoked role's WebSocket immediately");
+
+        match frame {
+            Some(Ok(Message::Close(Some(close)))) => {
+                assert_eq!(u16::from(close.code), 4401, "{close:?}");
+                assert_eq!(close.reason.as_str(), "role revoked");
+            }
+            other => panic!("expected a 4401 close frame, got {other:?}"),
+        }
+    });
+}
+
 /// Ultra-review bug_001: Postgres delivers a `NOTIFY` to every
 /// listening backend, including ones opened by the same process that
 /// sent it, so the write path's own direct `EventBroadcaster::publish`

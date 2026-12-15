@@ -99,6 +99,20 @@ impl SchemaRegistry {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        let schema = static_builder(&Naming::default(), false, false, RootFieldReach::All)
+            .finish()
+            .expect("static schema builds without database");
+        Self {
+            current: std::sync::RwLock::new(Arc::new(schema)),
+            generation: AtomicU64::new(0),
+            scoped: Default::default(),
+            published: Default::default(),
+            publishing: Default::default(),
+        }
+    }
+
     /// The live schema, with every bounded context's projection types -
     /// what a superadmin is served. Requests go through
     /// [`for_caller`](SchemaRegistry::for_caller).

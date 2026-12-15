@@ -4,11 +4,12 @@
 //! pass for the full design and its narrower spec `Excludes` entry for
 //! what stays deliberately out of scope.
 //!
-//! Three Postgres `NOTIFY` channels: this crate's own `db` module sends
+//! Four Postgres `NOTIFY` channels: this crate's own `db` module sends
 //! on them (`db::notify_event_appended`/`db::notify_registration_changed`/
-//! `db::notify_revocation`, called at the same choke points
-//! `EventBroadcaster::publish`/`RevocationBroadcaster::publish`/every
-//! type-registration write already go through), and this module's
+//! `db::notify_revocation`/`db::notify_role_revocation`, called at the same
+//! choke points `EventBroadcaster::publish`/`RevocationBroadcaster::publish`/
+//! `RevocationBroadcaster::publish_role`/every type-registration write already
+//! go through), and this module's
 //! [`Listener`] receives on them. Every instance both sends and
 //! receives, symmetrically - coordinated purely through the shared
 //! Postgres database `PgListener` already connects to, never through
@@ -34,13 +35,15 @@
 //! instance's schema stale until the next one arrived, and local event
 //! subscribers silently skipped the missed events.
 
-use crate::access_control::RevokedMapping;
+use crate::access_control::{RevokedMapping, RevokedRole};
 use crate::db::Pool;
 
 /// `db::notify_event_appended`'s channel.
 pub const EVENTS_CHANNEL: &str = "skilj_events";
 /// `db::notify_revocation`'s channel.
 pub const REVOCATIONS_CHANNEL: &str = "skilj_revocations";
+/// `db::notify_role_revocation`'s channel.
+pub const ROLE_REVOCATIONS_CHANNEL: &str = "skilj_role_revocations";
 /// `db::notify_registration_changed`'s channel.
 pub const REGISTRATION_CHANGED_CHANNEL: &str = "skilj_registration_changed";
 
@@ -88,6 +91,11 @@ pub enum Message {
         revoked: RevokedMapping,
         origin_instance_id: String,
     },
+    /// `skilj_role_revocations` - small enough to carry in full.
+    RoleRevoked {
+        revoked: RevokedRole,
+        origin_instance_id: String,
+    },
     /// `skilj_registration_changed` - a bare signal, no payload: which
     /// exact type or bounded context changed doesn't matter, every
     /// listener reacts identically (rebuild the whole schema).
@@ -127,8 +135,16 @@ struct RevokedPayload {
     origin_instance_id: String,
 }
 
+#[derive(serde::Deserialize)]
+struct RoleRevokedPayload {
+    role_id: String,
+    /// See `EventAppendedPayload::origin_instance_id`'s own doc comment.
+    #[serde(default)]
+    origin_instance_id: String,
+}
+
 /// Thin wrapper around `sqlx::postgres::PgListener`, subscribed to all
-/// three channels from [`connect`](Listener::connect) onward - callers
+/// four channels from [`connect`](Listener::connect) onward - callers
 /// only ever see already-decoded [`Message`]s, never raw channel names
 /// or JSON payloads.
 pub struct Listener {
@@ -139,7 +155,7 @@ pub struct Listener {
 
 impl Listener {
     /// Opens one dedicated listening connection (from `pool`) and
-    /// subscribes to all three channels. One `Listener` per `Skilj`
+    /// subscribes to all four channels. One `Listener` per `Skilj`
     /// instance is the intended shape - see `skilj::SkiljBuilder::build`'s
     /// own call site.
     pub async fn connect(pool: &Pool) -> crate::error::Result<Self> {
@@ -155,6 +171,7 @@ impl Listener {
             .listen_all([
                 EVENTS_CHANNEL,
                 REVOCATIONS_CHANNEL,
+                ROLE_REVOCATIONS_CHANNEL,
                 REGISTRATION_CHANGED_CHANNEL,
             ])
             .await?;
@@ -231,6 +248,20 @@ impl Listener {
                         Err(err) => tracing::warn!(
                             error = %err,
                             "malformed skilj_revocations NOTIFY payload, skipping"
+                        ),
+                    }
+                }
+                ROLE_REVOCATIONS_CHANNEL => {
+                    match serde_json::from_str::<RoleRevokedPayload>(notification.payload()) {
+                        Ok(p) => {
+                            return Ok(Message::RoleRevoked {
+                                revoked: RevokedRole { role_id: p.role_id },
+                                origin_instance_id: p.origin_instance_id,
+                            })
+                        }
+                        Err(err) => tracing::warn!(
+                            error = %err,
+                            "malformed skilj_role_revocations NOTIFY payload, skipping"
                         ),
                     }
                 }

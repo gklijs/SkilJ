@@ -403,6 +403,7 @@ async fn contain_panic(
 pub use inventory;
 mod agent;
 mod config_refusals;
+mod cross_instance_listener;
 mod routers;
 use config_refusals::*;
 mod dispatcher;
@@ -5256,165 +5257,16 @@ impl SkiljBuilder {
         let cross_instance_schema_registry = Arc::clone(&skilj.schema_registry);
         let cross_instance_template_cache = skilj.template_cache.clone();
         let cross_instance_state = skilj.graphql_state();
-        background.spawn("cross_instance", move |mut stop| async move {
-            let mut listener = loop {
-                match skilj_core::cross_instance::Listener::connect(&cross_instance_pool).await {
-                    Ok(listener) => break listener,
-                    Err(err) => {
-                        tracing::warn!(
-                            error = %err,
-                            "cross-instance listener failed to connect, retrying"
-                        );
-                        BACKGROUND_TASK_ERRORS.add(
-                            1,
-                            &[
-                                KeyValue::new("task", "cross_instance"),
-                                KeyValue::new("reason", "connect_failed"),
-                            ],
-                        );
-                        if stop.sleep(std::time::Duration::from_secs(5)).await {
-                            return;
-                        }
-                    }
-                }
-            };
-            loop {
-                // Waiting for a notification is this loop's idle point.
-                let received = tokio::select! {
-                    () = stop.stopped() => return,
-                    received = listener
-                        .recv()
-                        .instrument(tracing::info_span!("cross_instance_recv")) => received,
-                };
-                let message = match received {
-                    Ok(message) => message,
-                    Err(err) => {
-                        tracing::warn!(error = %err, "cross-instance listener error, retrying");
-                        BACKGROUND_TASK_ERRORS.add(
-                            1,
-                            &[
-                                KeyValue::new("task", "cross_instance"),
-                                KeyValue::new("reason", "recv_failed"),
-                            ],
-                        );
-                        if stop.sleep(std::time::Duration::from_secs(1)).await {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                match message {
-                    skilj_core::cross_instance::Message::EventAppended {
-                        bounded_context,
-                        sequence,
-                        origin_instance_id,
-                    } => {
-                        // Self-NOTIFY dedup (ultra-review
-                        // bug_001): Postgres delivers a NOTIFY to every
-                        // listening backend, including ones opened by the
-                        // same process that sent it, so this instance's
-                        // own writes echo back here too. The write path
-                        // already called `cross_instance_event_broadcaster
-                        // .publish(&event)` directly at commit time
-                        // (`db::submit_command` and friends) - refetching
-                        // and republishing that identical event into that
-                        // identical broadcaster again would deliver it
-                        // twice to every local `EventSubscription`
-                        // subscriber. See `EventBroadcaster::instance_id`'s
-                        // own doc comment for the full explanation.
-                        if origin_instance_id == cross_instance_event_broadcaster.instance_id() {
-                            continue;
-                        }
-                        // The plain, uncached read - deliberately, not
-                        // `get_event_by_sequence_cached`. A one-shot read
-                        // triggered by a notification has no repeated-read
-                        // benefit to gain from the cache, so there's
-                        // nothing this trades away; going through the
-                        // cache here would also risk double-appending an
-                        // event `EventCache::try_event_by_sequence`'s own
-                        // `freshen()` backfill already has no dedup
-                        // against.
-                        match skilj_core::db::get_event_by_sequence(
-                            &cross_instance_pool,
-                            &bounded_context,
-                            sequence,
-                        )
-                        .await
-                        {
-                            Ok(Some(event)) => cross_instance_event_broadcaster.publish(&event),
-                            // Already gone by the time this instance
-                            // looked - a deleted bounded context, most
-                            // plausibly. Nothing to deliver, not an
-                            // error.
-                            Ok(None) => {}
-                            Err(err) => tracing::warn!(
-                                error = %err,
-                                bounded_context = %bounded_context,
-                                sequence,
-                                "cross-instance event refetch failed"
-                            ),
-                        }
-                    }
-                    skilj_core::cross_instance::Message::Revoked {
-                        revoked,
-                        origin_instance_id,
-                    } => {
-                        // Same self-NOTIFY dedup as EventAppended above,
-                        // against RevocationBroadcaster::instance_id
-                        // instead - the write path already published
-                        // this revocation into
-                        // cross_instance_revocation_broadcaster directly.
-                        if origin_instance_id != cross_instance_revocation_broadcaster.instance_id()
-                        {
-                            cross_instance_revocation_broadcaster.publish(revoked);
-                        }
-                    }
-                    message => {
-                        if !matches!(
-                            message,
-                            skilj_core::cross_instance::Message::RegistrationChanged
-                                | skilj_core::cross_instance::Message::Resync
-                        ) {
-                            tracing::warn!(
-                                "cross-instance notification this build does not support - \
-                                 treating it as a resync; update all skilj crates to the same version"
-                            );
-                        }
-                        if let Err(err) = cross_instance_schema_registry
-                            .rebuild(cross_instance_state.clone())
-                            .await
-                        {
-                            tracing::warn!(error = %err, "cross-instance schema rebuild failed");
-                        }
-                        // issue #13 - see the note above this
-                        // task's own spawn for why this shares the same
-                        // notification `schema_registry.rebuild` does.
-                        if let Err(err) = cross_instance_template_cache
-                            .refresh(&cross_instance_pool)
-                            .await
-                        {
-                            tracing::warn!(
-                                error = %err,
-                                "cross-instance template cache refresh failed"
-                            );
-                        }
-                        // docs/architecture.md §83: notifications were lost
-                        // while the listener was reconnecting. Signalled
-                        // after the rebuild above, so a subscriber that
-                        // reconnects in response finds the fresh schema.
-                        if !matches!(
-                            message,
-                            skilj_core::cross_instance::Message::RegistrationChanged
-                        ) {
-                            // A failover always drops the listener's
-                            // connection, so this is where one is noticed
-                            // (docs/architecture.md §176).
-                            observe_epoch(&cross_instance_pool).await;
-                            cross_instance_event_broadcaster.signal_gap();
-                        }
-                    }
-                }
-            }
+        background.spawn("cross_instance", move |stop| {
+            cross_instance_listener::run(
+                stop,
+                cross_instance_pool,
+                cross_instance_event_broadcaster,
+                cross_instance_revocation_broadcaster,
+                cross_instance_schema_registry,
+                cross_instance_template_cache,
+                cross_instance_state,
+            )
         });
 
         Ok((skilj, report))

@@ -128,29 +128,37 @@ pub fn revoke_role_field(n: &Naming) -> Field {
                     .await
                     .map_err(to_graphql_error)?
                     .ok_or_else(|| not_found("Role", &role_id))?;
-                let active_mappings = skilj_core::db::list_active_role_access_mappings_for_role(
-                    &state.pool,
-                    &role_id,
-                )
-                .await
-                .map_err(to_graphql_error)?;
 
-                let (revoked_role, revoked_mappings) = skilj_core::access_control::revoke_role(
+                let (revoked_role, _) = skilj_core::access_control::revoke_role(
                     &caller,
                     &role,
-                    &active_mappings,
+                    &[],
                     jiff::Timestamp::now(),
                 )
                 .map_err(to_graphql_error)?;
 
-                skilj_core::db::revoke_role_and_mappings(
+                let revoked_bounded_contexts = skilj_core::db::revoke_role_and_mappings(
                     &state.pool,
                     &revoked_role,
-                    &revoked_mappings,
                     &caller.id,
                 )
                 .await
                 .map_err(to_graphql_error)?;
+
+                // Close open authenticated WebSocket connections for the revoked
+                // role immediately, locally and across instances (§272).
+                let revoked_role_event = skilj_core::access_control::RevokedRole {
+                    role_id: revoked_role.id.clone(),
+                };
+                state
+                    .revocation_broadcaster
+                    .publish_role(revoked_role_event.clone());
+                skilj_core::db::notify_role_revocation(
+                    &state.pool,
+                    &revoked_role_event,
+                    state.revocation_broadcaster.instance_id(),
+                )
+                .await;
 
                 // RevocationClosesTheConnection's push half (drift audit
                 // finding #4) - one notification per mapping this cascade
@@ -159,10 +167,10 @@ pub fn revoke_role_field(n: &Naming) -> Field {
                 // it is the same push's cross-instance half (`@guarantee
                 // DeliverySpansInstances`) - see `skilj_core::cross_instance`'s
                 // own module doc comment.
-                for mapping in &revoked_mappings {
+                for bounded_context in revoked_bounded_contexts {
                     let revoked = skilj_core::access_control::RevokedMapping {
-                        role_id: mapping.role.id.clone(),
-                        bounded_context: mapping.bounded_context.name.clone(),
+                        role_id: revoked_role.id.clone(),
+                        bounded_context,
                     };
                     state.revocation_broadcaster.publish(revoked.clone());
                     skilj_core::db::notify_revocation(

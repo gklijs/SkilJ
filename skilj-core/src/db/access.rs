@@ -48,6 +48,10 @@ impl RoleAccessMappingRow {
         let Some(role) = get_role(pool, &self.role_id).await? else {
             return Ok(None);
         };
+        let status = role_status_from_str(&self.status);
+        if status == RoleStatus::Active && role.status != RoleStatus::Active {
+            return Ok(None);
+        }
         let Some(bounded_context) = get_bounded_context(pool, &self.bounded_context).await? else {
             return Ok(None);
         };
@@ -59,7 +63,7 @@ impl RoleAccessMappingRow {
             scope: self.scope,
             capabilities: self.capabilities.into_iter().collect(),
             delegable: self.delegable.into_iter().collect(),
-            status: role_status_from_str(&self.status),
+            status,
             created_at: self.created_at,
             revoked_at: self.revoked_at,
         }))
@@ -69,6 +73,10 @@ impl RoleAccessMappingRow {
 pub(super) const ROLE_ACCESS_MAPPING_COLUMNS: &str =
     "role_id, bounded_context, level, can_read_sensitive, scope, capabilities, delegable, \
      status, created_at, revoked_at";
+
+const QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS: &str =
+    "m.role_id, m.bounded_context, m.level, m.can_read_sensitive, m.scope, m.capabilities, \
+     m.delegable, m.status, m.created_at, m.revoked_at";
 
 #[tracing::instrument(skip_all)]
 pub async fn insert_role_access_mapping<'e>(
@@ -108,8 +116,10 @@ pub async fn get_active_role_access_mapping(
     bounded_context: &str,
 ) -> crate::error::Result<Option<RoleAccessMapping>> {
     let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \
-         WHERE role_id = $1 AND bounded_context = $2 AND status = 'active'"
+        "SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \
+         JOIN roles r ON r.id = m.role_id \
+         WHERE m.role_id = $1 AND m.bounded_context = $2 AND m.status = 'active' \
+         AND r.status = 'active'"
     )))
     .bind(role_id)
     .bind(bounded_context)
@@ -242,6 +252,17 @@ pub async fn grant_role_access_mapping_with_trail(
 ) -> crate::error::Result<()> {
     let admin = require_admin_bounded_context(pool).await?;
     let mut tx = pool.begin().await?;
+    // Lock the `roles` row first (same order as `revoke_role_and_mappings`:
+    // `roles -> role_access_mappings -> admin sequence`) so a grant cannot
+    // commit against a concurrently revoked role.
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM roles WHERE id = $1 FOR UPDATE")
+            .bind(&mapping.role.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if status.as_deref() != Some("active") {
+        return Err(crate::access_control::Error::RoleNotActive.into());
+    }
     insert_role_access_mapping(&mut *tx, mapping).await?;
     record_access_event(
         &mut tx,
@@ -585,8 +606,10 @@ pub async fn list_active_role_access_mappings_for_bounded_context(
     bounded_context: &BoundedContext,
 ) -> crate::error::Result<Vec<RoleAccessMapping>> {
     let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \
-         WHERE bounded_context = $1 AND status = 'active' ORDER BY id"
+        "SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \
+         JOIN roles r ON r.id = m.role_id \
+         WHERE m.bounded_context = $1 AND m.status = 'active' AND r.status = 'active' \
+         ORDER BY m.id"
     )))
     .bind(&bounded_context.name)
     .fetch_all(pool)
@@ -663,8 +686,9 @@ pub async fn list_accessible_bounded_context_names(
     role_id: &str,
 ) -> crate::error::Result<std::collections::BTreeSet<String>> {
     let names: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT bounded_context FROM role_access_mappings \
-         WHERE role_id = $1 AND status = 'active'",
+        "SELECT DISTINCT m.bounded_context FROM role_access_mappings m \
+         JOIN roles r ON r.id = m.role_id \
+         WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'",
     )
     .bind(role_id)
     .fetch_all(pool)
@@ -694,8 +718,9 @@ pub async fn list_accessible_grants(
     role_id: &str,
 ) -> crate::error::Result<Vec<AccessibleGrant>> {
     let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as(
-        "SELECT bounded_context, capabilities, level FROM role_access_mappings \
-         WHERE role_id = $1 AND status = 'active'",
+        "SELECT m.bounded_context, m.capabilities, m.level FROM role_access_mappings m \
+         JOIN roles r ON r.id = m.role_id \
+         WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'",
     )
     .bind(role_id)
     .fetch_all(pool)
@@ -710,17 +735,16 @@ pub async fn list_accessible_grants(
         .collect())
 }
 
-/// Every currently-*active* `RoleAccessMapping` for one `Role` - the
-/// `active_mappings` parameter `revoke_role` expects (see its own doc
-/// comment: "as already looked up by the caller").
+/// Every currently-*active* `RoleAccessMapping` for one active `Role`.
 #[tracing::instrument(skip_all)]
 pub async fn list_active_role_access_mappings_for_role(
     pool: &Pool,
     role_id: &str,
 ) -> crate::error::Result<Vec<RoleAccessMapping>> {
     let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings \
-         WHERE role_id = $1 AND status = 'active'"
+        "SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \
+         JOIN roles r ON r.id = m.role_id \
+         WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'"
     )))
     .bind(role_id)
     .fetch_all(pool)
@@ -758,57 +782,59 @@ pub async fn revoke_active_role_access_mapping<'e>(
 
 /// `rule RevokeRole`'s own atomic whole - the role's own status update
 /// and every one of its now-`revoked` `RoleAccessMapping`s, in one
-/// transaction (drift audit P4 batch: this used to run as N+1 separate
-/// autocommit statements - `update_role` then one `revoke_active_role_access_mapping`
-/// per mapping - so a crash or a database error partway through could
-/// leave a role revoked with some of its own mappings still active, or
-/// the reverse. Mirrors the "one transaction, single commit" shape
-/// `submit_command` already establishes for the identical reason -
-/// `RevokedRoleImpliesMappingsRevoked` now holds for real, not just when
-/// nothing goes wrong partway through.
+/// transaction (drift audit P4 batch + docs/architecture.md §272): locks the
+/// `roles` row first, refuses if it is no longer active, then locks and
+/// revokes every currently active mapping in the same transaction so a
+/// concurrent `grantRoleAccessMapping` can never leave an active mapping on
+/// a revoked role. Returns the bounded contexts whose active mappings were
+/// revoked.
 #[tracing::instrument(skip_all)]
 pub async fn revoke_role_and_mappings(
     pool: &Pool,
     role: &Role,
-    mappings: &[RoleAccessMapping],
     actor_role_id: &str,
-) -> crate::error::Result<()> {
+) -> crate::error::Result<Vec<String>> {
     let admin = require_admin_bounded_context(pool).await?;
+    let revoked_at = role.revoked_at.unwrap_or_else(Timestamp::now);
     let mut tx = pool.begin().await?;
-    update_role(&mut *tx, role).await?;
+    let updated = sqlx::query(
+        "UPDATE roles SET status = 'revoked', revoked_at = $1 \
+         WHERE id = $2 AND status = 'active'",
+    )
+    .bind(revoked_at.to_sqlx())
+    .bind(&role.id)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(crate::access_control::Error::RoleNotActive.into());
+    }
     // Every one of the role's mapping rows first, before the admin
     // context's `sequence` is locked by the first event below: every other
     // writer takes a mapping row and then the sequence, and taking the
     // second mapping row while holding the sequence deadlocks with one of
     // them - a baseline holding that row and waiting for the sequence.
-    sqlx::query(
-        "SELECT 1 FROM role_access_mappings WHERE role_id = $1 AND status = 'active' \
-         ORDER BY bounded_context FOR UPDATE",
+    let bounded_contexts: Vec<String> = sqlx::query_scalar(
+        "SELECT bounded_context FROM role_access_mappings \
+         WHERE role_id = $1 AND status = 'active' ORDER BY bounded_context FOR UPDATE",
     )
     .bind(&role.id)
-    .execute(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    for mapping in mappings {
-        let revoked_at = mapping
-            .revoked_at
-            .expect("revoke_role always stamps revoked_at on every mapping it returns");
-        if !revoke_active_role_access_mapping(
-            &mut *tx,
-            &role.id,
-            &mapping.bounded_context.name,
-            revoked_at,
-        )
-        .await?
+    let mut revoked_contexts = Vec::with_capacity(bounded_contexts.len());
+    for bounded_context in bounded_contexts {
+        if !revoke_active_role_access_mapping(&mut *tx, &role.id, &bounded_context, revoked_at)
+            .await?
         {
             continue;
         }
         record_access_event(
             &mut tx,
             &admin,
-            AccessChange::revoked(&role.id, &mapping.bounded_context.name, actor_role_id, true),
+            AccessChange::revoked(&role.id, &bounded_context, actor_role_id, true),
         )
         .await?;
+        revoked_contexts.push(bounded_context);
     }
     crate::db::commit(tx).await?;
-    Ok(())
+    Ok(revoked_contexts)
 }
