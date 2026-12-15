@@ -413,6 +413,20 @@ pub async fn commit(mut tx: Transaction<'_, Postgres>) -> crate::error::Result<(
     tx.commit().await.map_err(crate::error::Error::from_commit)
 }
 
+/// Releases `savepoint`, a transaction begun inside another one: its writes
+/// stay in the enclosing transaction, which [`commit`] commits. No probe:
+/// `RELEASE SAVEPOINT` already fails in an aborted transaction.
+pub(crate) async fn release_savepoint(
+    savepoint: Transaction<'_, Postgres>,
+) -> crate::error::Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "releases a savepoint, which fails on an aborted transaction by itself"
+    )]
+    savepoint.commit().await?;
+    Ok(())
+}
+
 /// Runs every embedded migration under `skilj-core/migrations/` - see
 /// this module's own doc comment and docs/architecture.md §2.2 for why
 /// `skilj-core` owns its schema this way. Only ever touches the global

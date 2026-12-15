@@ -2954,11 +2954,7 @@ pub async fn create_and_insert_external_events(
             )
             .await;
             match &outcome {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "releases a savepoint, which fails on an aborted transaction by itself"
-                )]
-                Ok(CreateExternalEventOutcome::Created(_)) => savepoint.commit().await?,
+                Ok(CreateExternalEventOutcome::Created(_)) => release_savepoint(savepoint).await?,
                 // A redelivery wrote nothing; a failure is undone alone.
                 // Awaited, not left to `Drop`: the next item reuses the
                 // connection.

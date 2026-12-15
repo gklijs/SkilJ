@@ -186,7 +186,8 @@ README.md, "Status and stability").
   a failed statement and carried on would report writes that never
   happened. The 2026-11-30 fix covered the command batch only; this covers
   every commit, at the cost of one round trip each. `clippy.toml` disallows
-  `Transaction::commit` everywhere else (docs/architecture.md §271).
+  `Transaction::commit` everywhere else; a savepoint is released with
+  `db::release_savepoint` (docs/architecture.md §271).
 - `Cargo.lock` is tracked, and CI builds, lints and tests with `--locked`.
   The workspace ships binaries, and CI, the CGA panic analysis and the
   advisory check now see the same dependency versions;

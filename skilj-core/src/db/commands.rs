@@ -3006,11 +3006,7 @@ pub(super) async fn commit_command_batch_per_command(
                 // in `tx`, visible to every subsequent command in this
                 // same batch, but still no more durable than the rest of
                 // `tx` until the one `tx.commit()` below succeeds.
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "releases a savepoint, which fails on an aborted transaction by itself"
-                )]
-                nested.commit().await?;
+                crate::db::release_savepoint(nested).await?;
                 persist_total += persist_started.elapsed();
                 sequence_pool.confirm_last_draw();
                 if let SubmitCommandOutcome::Accepted { ref events, .. } = outcome {
