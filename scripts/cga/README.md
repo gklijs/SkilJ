@@ -325,3 +325,19 @@ a registration in between reached an `expect`. The retry that fixes it adds 4
 occurrences, 7,010 in total: its comparison, rollback, boxed future and their
 drops. Closure and async block positions are no longer part of an identity,
 which merges 29 identities and changes no count.
+
+Issue #270's parked-delivery hardening reviews and re-records the baseline: 50
+finding identities new, 44 gone, 7,052 to 7,057 potential panic occurrences.
+Before re-recording, the double JSON round-trips in `db/routes.rs` (including
+the `serde_json::to_string(payload).expect(...)` call) and the duplicate
+subject-extraction parse were removed by extracting subjects directly from
+`&serde_json::Value` (`protected_subjects`, `push_sensitive_field_subjects`,
+`push_blob_field_subjects`) and returning `Option<&'static str>` from
+`claim_refusal`. The remaining new paths are the `FOR SHARE` query in
+`lock_and_check_subjects_forgotten_since`, the shared `fetch_blob_records`
+query and `filter_and_hold_blobs_for_pin` loop in `db/blobs.rs`, the
+`serde_json::Value::get` lookups and rollback drop in `db/routes.rs`, the
+5-field `Debug` derive on `ParkedPayloadRules`, and standard collection/drop
+paths. These remain potential panics, not a claim that they cannot occur; no
+production `unwrap`, `expect`, unchecked indexing or unsafe code is added.
+Tool, configuration, lockfile and the 3,354 analysis gaps are unchanged.

@@ -533,17 +533,15 @@ pub async fn insert_parked_delivery_holding_blobs(
         }
     };
     let (subjects, claims) = match payload_value {
-        Some(value) => {
-            let payload_json = value.to_string();
-            let subjects = try_protected_subjects(sensitive_fields, blob_fields, &payload_json)?;
-            let claims = claims_from_value(blob_fields, value);
-            (subjects, claims)
-        }
+        Some(value) => (
+            protected_subjects(sensitive_fields, blob_fields, value),
+            claims_from_value(blob_fields, value),
+        ),
         None => (Vec::new(), Vec::new()),
     };
 
     let mut tx = pool.begin().await?;
-    if lock_and_check_subjects_forgotten_since(&mut tx, bounded_context, &subjects, first_failed_at)
+    if lock_and_check_subjects_forgotten_since(&mut tx, bounded_context, subjects, first_failed_at)
         .await?
     {
         tx.rollback().await?;
@@ -939,10 +937,7 @@ pub(super) async fn parked_delivery_references_subject(
                     has_protected_fields && json_mentions(&delivery.request_json, subject_value)
                 );
             }
-            let payload_str = serde_json::to_string(payload)
-                .expect("serde_json::Value serialization is infallible");
-            let subjects =
-                try_protected_subjects(&rules.sensitive_fields, &rules.blob_fields, &payload_str)?;
+            let subjects = protected_subjects(&rules.sensitive_fields, &rules.blob_fields, payload);
             if subjects
                 .iter()
                 .any(|(key, value)| key == subject_key && value == subject_value)

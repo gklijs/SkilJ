@@ -4,20 +4,34 @@ use super::*;
 
 // --- EncryptionKey ---
 
-/// Every distinct `(subject_key, subject_value)` pair `payload` names through
-/// either `sensitive_fields` or subject-encrypted `blob_fields`.
+/// Every distinct `(subject_key, subject_value)` pair the parsed `payload`
+/// names through either `sensitive_fields` or subject-encrypted `blob_fields`.
+pub(super) fn protected_subjects(
+    sensitive_fields: &[SensitiveField],
+    blob_fields: &[crate::blob::BlobField],
+    payload: &serde_json::Value,
+) -> Vec<(String, String)> {
+    let mut subjects = Vec::new();
+    crate::event_store::push_sensitive_field_subjects(sensitive_fields, payload, &mut subjects);
+    crate::blob::push_blob_field_subjects(blob_fields, payload, &mut subjects);
+    subjects
+}
+
+/// [`protected_subjects`] for a payload still in its text, parsed once for
+/// both kinds of field. Malformed JSON returns
+/// [`crate::event_store::Error::PayloadDecodeFailed`] when either kind is
+/// declared; with neither, the text isn't parsed.
 pub(super) fn try_protected_subjects(
     sensitive_fields: &[SensitiveField],
     blob_fields: &[crate::blob::BlobField],
     payload: &str,
 ) -> crate::error::Result<Vec<(String, String)>> {
-    let mut subjects = crate::event_store::try_sensitive_field_subjects(sensitive_fields, payload)?;
-    for pair in crate::blob::try_blob_field_subjects(blob_fields, payload)? {
-        if !subjects.contains(&pair) {
-            subjects.push(pair);
-        }
+    if sensitive_fields.is_empty() && !crate::blob::has_subject_encrypted_blob(blob_fields) {
+        return Ok(Vec::new());
     }
-    Ok(subjects)
+    let parsed: serde_json::Value = serde_json::from_str(payload)
+        .map_err(|error| crate::event_store::Error::PayloadDecodeFailed(error.to_string()))?;
+    Ok(protected_subjects(sensitive_fields, blob_fields, &parsed))
 }
 
 async fn payload_subject_forgotten_since(
@@ -55,21 +69,21 @@ async fn payload_subject_forgotten_since(
 /// and checks whether any was destroyed at or after `since`. Taking `FOR SHARE`
 /// serializes park transactions against concurrent `forgetSubject` key
 /// destruction so a parked delivery cannot slip past both the pre-destroy and
-/// post-destroy sweeps.
+/// post-destroy sweeps. `subjects` are distinct, as [`protected_subjects`]
+/// returns them; they are locked in sorted order, so two transactions naming
+/// the same subjects can't deadlock.
 pub(super) async fn lock_and_check_subjects_forgotten_since(
     tx: &mut Transaction<'_, Postgres>,
     bounded_context: &str,
-    subjects: &[(String, String)],
+    mut subjects: Vec<(String, String)>,
     since: Timestamp,
 ) -> crate::error::Result<bool> {
     if subjects.is_empty() {
         return Ok(false);
     }
     let schema = schema_ident(bounded_context);
-    let mut sorted = subjects.to_vec();
-    sorted.sort();
-    sorted.dedup();
-    for (subject_key, subject_value) in sorted {
+    subjects.sort_unstable();
+    for (subject_key, subject_value) in subjects {
         let rows: Vec<(String, NullableTimestamp)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT status, destroyed_at FROM {schema}.encryption_keys \
              WHERE subject_key = $1 AND subject_value = $2 FOR SHARE"
@@ -1025,4 +1039,44 @@ pub(super) async fn destroy_encryption_key_on(
     .execute(executor)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{protected_subjects, try_protected_subjects};
+    use crate::blob::BlobField;
+    use crate::shared::SensitiveField;
+
+    #[test]
+    fn protected_subjects_merges_sensitive_and_blob_subjects_once() {
+        let sensitive = vec![SensitiveField::new("email", "customer", "customer_id")];
+        let blobs = vec![
+            BlobField::new("plain"),
+            BlobField::with_subject("doc1", "customer", "customer_id"),
+            BlobField::with_subject("doc2", "tenant", "tenant_id"),
+        ];
+        let payload = serde_json::json!({ "customer_id": "c1", "tenant_id": 99 });
+        let expected = vec![
+            ("customer".to_string(), "c1".to_string()),
+            ("tenant".to_string(), "99".to_string()),
+        ];
+        assert_eq!(protected_subjects(&sensitive, &blobs, &payload), expected);
+        assert_eq!(
+            try_protected_subjects(&sensitive, &blobs, &payload.to_string()).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn try_protected_subjects_parses_only_when_a_protected_field_is_declared() {
+        assert!(
+            try_protected_subjects(&[], &[BlobField::new("plain")], "not json")
+                .unwrap()
+                .is_empty()
+        );
+        let blobs = vec![BlobField::with_subject("doc", "customer", "customer_id")];
+        assert!(try_protected_subjects(&[], &blobs, "not json").is_err());
+        let sensitive = vec![SensitiveField::new("email", "customer", "customer_id")];
+        assert!(try_protected_subjects(&sensitive, &[], "not json").is_err());
+    }
 }

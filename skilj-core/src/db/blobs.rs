@@ -729,35 +729,30 @@ async fn fetch_blob_records(
         .collect())
 }
 
-fn verify_claim_against_record(
+/// Why `claim` doesn't match its blob in `stored`, or `None` when it does.
+/// The parking path drops a refused claim; an append refuses the payload.
+fn claim_refusal(
     claim: &BlobClaim,
     stored: &std::collections::HashMap<String, BlobRecord>,
-) -> crate::error::Result<()> {
-    let refuse = |reason: &str| {
-        Err(crate::event_store::Error::BlobReferenceInvalid {
-            field: claim.field.clone(),
-            reason: reason.to_string(),
-        }
-        .into())
-    };
+) -> Option<&'static str> {
     let Some(record) = stored.get(&claim.reference.id) else {
-        return refuse("this bounded context has no such blob");
+        return Some("this bounded context has no such blob");
     };
     if !matches!(
         record.state,
         Some(BlobState::Pending) | Some(BlobState::Referenced)
     ) {
-        return refuse("the blob was deleted");
+        return Some("the blob was deleted");
     }
     if record.reference != claim.reference {
-        return refuse("its size, sha256 or media type differs from the stored blob's");
+        return Some("its size, sha256 or media type differs from the stored blob's");
     }
     // Whose key protects the bytes has to be whose payload names them:
     // forgetting this payload's subject must erase what it points at.
     if record.subject != claim.subject {
-        return refuse("the blob's subject differs from the one this field declares");
+        return Some("the blob's subject differs from the one this field declares");
     }
-    Ok(())
+    None
 }
 
 /// Refuses an append whose `claims` name a blob `bounded_context` doesn't
@@ -778,7 +773,13 @@ pub(super) async fn check_blob_claims(
     let ids: Vec<&str> = claims.iter().map(|c| c.reference.id.as_str()).collect();
     let stored = fetch_blob_records(conn, bounded_context, &ids, BlobLockMode::ForShare).await?;
     for claim in claims {
-        verify_claim_against_record(claim, &stored)?;
+        if let Some(reason) = claim_refusal(claim, &stored) {
+            return Err(crate::event_store::Error::BlobReferenceInvalid {
+                field: claim.field.clone(),
+                reason: reason.to_string(),
+            }
+            .into());
+        }
     }
     Ok(())
 }
@@ -903,9 +904,7 @@ pub(super) async fn filter_and_hold_blobs_for_pin(
     let stored = fetch_blob_records(tx, bounded_context, &ids, BlobLockMode::ForUpdate).await?;
     let mut verified = Vec::new();
     for claim in claims {
-        if verify_claim_against_record(claim, &stored).is_ok()
-            && !verified.contains(&claim.reference.id)
-        {
+        if claim_refusal(claim, &stored).is_none() && !verified.contains(&claim.reference.id) {
             verified.push(claim.reference.id.clone());
         }
     }
