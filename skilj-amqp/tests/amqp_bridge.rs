@@ -177,6 +177,7 @@ struct MockSkiljState {
     fail_external_requests: Arc<Mutex<usize>>,
     fail_acks: Arc<Mutex<usize>>,
     parked_deliveries: Arc<Mutex<Vec<Value>>>,
+    unparkable_reports: Arc<Mutex<Vec<Value>>>,
     /// `POST /v1/parked-deliveries` itself returns a 500 while this is
     /// `> 0` (docs/architecture.md §98).
     fail_parked_reports: Arc<Mutex<usize>>,
@@ -247,6 +248,12 @@ async fn post_events_external(
             Json(json!({ "code": "payload_too_large", "message": "too large" })),
         );
     }
+    if body["payload"]["orderId"] == json!("o-unparkable") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "code": "grant_scope_mismatch", "message": "scope mismatch" })),
+        );
+    }
     {
         let mut remaining = state.fail_external_requests.lock().unwrap();
         if *remaining > 0 {
@@ -271,6 +278,13 @@ async fn post_parked_deliveries(
     State(state): State<MockSkiljState>,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
+    if body["request"]["payload"]["orderId"] == json!("o-unparkable") {
+        state.unparkable_reports.lock().unwrap().push(body);
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "code": "grant_scope_mismatch", "message": "scope mismatch" })),
+        );
+    }
     {
         let mut remaining = state.fail_parked_reports.lock().unwrap();
         if *remaining > 0 {
@@ -1735,5 +1749,91 @@ fn a_backlog_is_recorded_in_batches_in_order() {
             keys.as_slice()
         );
         assert!(*mock_state.batch_calls.lock().unwrap() > 0);
+    });
+}
+
+#[test]
+fn an_unparkable_inbound_message_is_accepted_without_redelivery_loop() {
+    runtime().block_on(async {
+        let Some(url) = test_broker().await else {
+            return;
+        };
+        let address = unique_address("orders-unparkable");
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+        let (_send_conn, mut send_session) = connect(url, "unparkable-sender-conn").await;
+        let mut sender = Sender::attach(
+            &mut send_session,
+            "unparkable-sender-link",
+            address.as_str(),
+        )
+        .await
+        .unwrap();
+        let (_recv_conn, mut recv_session) = connect(url, "unparkable-receiver-conn").await;
+        let mut receiver = Receiver::attach(
+            &mut recv_session,
+            "unparkable-receiver-link",
+            address.as_str(),
+        )
+        .await
+        .unwrap();
+        for order in ["o-unparkable", "o-after"] {
+            let message = Message::builder()
+                .data(json!({ "orderId": order }).to_string().into_bytes())
+                .build();
+            sender
+                .send(message)
+                .await
+                .unwrap()
+                .accepted_or_else(|o| format!("{o:?}"))
+                .unwrap();
+        }
+        let mut mappings = std::collections::HashMap::new();
+        mappings.insert(
+            address.clone(),
+            InboundMapping {
+                blobs: None,
+                credential: "external-token".to_string(),
+                action: InboundAction::Record {
+                    event_type: "OrderPlaced".to_string(),
+                },
+            },
+        );
+        let http = skilj_amqp::http_client();
+        let retry_policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_millis(10),
+            1.0,
+            Duration::from_millis(10),
+            2,
+        );
+        tokio::spawn(async move {
+            run_inbound(
+                &mut receiver,
+                &http,
+                &skilj_base_url,
+                &address,
+                &mappings,
+                &retry_policy,
+            )
+            .await;
+        });
+        let mut through = false;
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if !mock_state.external_requests.lock().unwrap().is_empty() {
+                through = true;
+                break;
+            }
+        }
+        assert!(
+            through,
+            "the message after an unparkable refusal must go through"
+        );
+        assert_eq!(
+            mock_state.external_requests.lock().unwrap()[0]["payload"]["orderId"],
+            json!("o-after")
+        );
+        assert_eq!(mock_state.unparkable_reports.lock().unwrap().len(), 1);
+        assert!(mock_state.parked_deliveries.lock().unwrap().is_empty());
     });
 }

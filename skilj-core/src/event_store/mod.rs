@@ -2473,9 +2473,22 @@ pub fn try_sensitive_field_subjects(
         .map_err(|error: serde_json::Error| Error::PayloadDecodeFailed(error.to_string()))?;
 
     let mut subjects = Vec::new();
+    push_sensitive_field_subjects(sensitive_fields, &parsed, &mut subjects);
+    Ok(subjects)
+}
+
+/// Adds to `subjects` each `(subject_key, subject_value)` pair the already
+/// parsed `payload` names through `sensitive_fields` that it doesn't hold
+/// yet - [`try_sensitive_field_subjects`] for a caller that has the
+/// [`serde_json::Value`], so it isn't serialized and parsed again.
+pub(crate) fn push_sensitive_field_subjects(
+    sensitive_fields: &[SensitiveField],
+    payload: &serde_json::Value,
+    subjects: &mut Vec<(String, String)>,
+) {
     for sf in sensitive_fields {
         if let Some(subject_value) =
-            payload_field_value(&parsed, &sf.subject_field).and_then(json_scalar_to_string)
+            payload_field_value(payload, &sf.subject_field).and_then(json_scalar_to_string)
         {
             let pair = (sf.subject_key.clone(), subject_value);
             if !subjects.contains(&pair) {
@@ -2483,7 +2496,6 @@ pub fn try_sensitive_field_subjects(
             }
         }
     }
-    Ok(subjects)
 }
 
 /// The subject value `payload` names in `subject_field`, as
@@ -3111,12 +3123,7 @@ pub fn register_event_type(
     existing: Option<&EventType>,
     now: jiff::Timestamp,
 ) -> crate::error::Result<EventTypeRegistration> {
-    if access_mapping.status != RoleStatus::Active {
-        return Err(crate::access_control::Error::GrantNotActive.into());
-    }
-    if access_mapping.level != AccessLevel::Admin {
-        return Err(crate::access_control::Error::InsufficientAccessLevel.into());
-    }
+    require_admin_grant(access_mapping)?;
     // Schema and rebuild changes affect every owner in the context.
     if access_mapping.scope.is_some() {
         return Err(crate::access_control::Error::UnscopedAdminRequired.into());
@@ -3124,9 +3131,7 @@ pub fn register_event_type(
     if !access_mapping.bounded_context.same_as(bounded_context) {
         return Err(crate::access_control::Error::GrantBoundedContextMismatch.into());
     }
-    if bounded_context.status != BoundedContextStatus::Active {
-        return Err(Error::BoundedContextArchived.into());
-    }
+    require_active_bounded_context(bounded_context)?;
     if !valid_schema(&schema) {
         return Err(Error::InvalidSchema.into());
     }
@@ -3320,12 +3325,7 @@ pub fn register_command_type(
     rest_trigger_allowed: bool,
     existing: Option<&CommandType>,
 ) -> crate::error::Result<CommandTypeRegistration> {
-    if access_mapping.status != RoleStatus::Active {
-        return Err(crate::access_control::Error::GrantNotActive.into());
-    }
-    if access_mapping.level != AccessLevel::Admin {
-        return Err(crate::access_control::Error::InsufficientAccessLevel.into());
-    }
+    require_admin_grant(access_mapping)?;
     // Schema and rebuild changes affect every owner in the context.
     if access_mapping.scope.is_some() {
         return Err(crate::access_control::Error::UnscopedAdminRequired.into());
@@ -3333,9 +3333,7 @@ pub fn register_command_type(
     if !access_mapping.bounded_context.same_as(bounded_context) {
         return Err(crate::access_control::Error::GrantBoundedContextMismatch.into());
     }
-    if bounded_context.status != BoundedContextStatus::Active {
-        return Err(Error::BoundedContextArchived.into());
-    }
+    require_active_bounded_context(bounded_context)?;
     if !valid_schema(&schema) {
         return Err(Error::InvalidSchema.into());
     }
@@ -3452,12 +3450,7 @@ pub fn forget_subject(
     key: &EncryptionKey,
     now: jiff::Timestamp,
 ) -> crate::error::Result<EncryptionKey> {
-    if access_mapping.status != RoleStatus::Active {
-        return Err(crate::access_control::Error::GrantNotActive.into());
-    }
-    if access_mapping.level != AccessLevel::Admin {
-        return Err(crate::access_control::Error::InsufficientAccessLevel.into());
-    }
+    require_admin_grant(access_mapping)?;
     if !access_mapping.bounded_context.same_as(&key.bounded_context) {
         return Err(crate::access_control::Error::GrantBoundedContextMismatch.into());
     }
@@ -3582,12 +3575,7 @@ pub fn query_events_select(
     bounded_context_events: &[Event],
     max_events: usize,
 ) -> crate::error::Result<Vec<Event>> {
-    if access_mapping.status != RoleStatus::Active {
-        return Err(crate::access_control::Error::GrantNotActive.into());
-    }
-    if access_mapping.level != AccessLevel::Admin {
-        return Err(crate::access_control::Error::InsufficientAccessLevel.into());
-    }
+    require_admin_grant(access_mapping)?;
     if !event_types
         .iter()
         .all(|et| et.bounded_context.same_as(&access_mapping.bounded_context))
@@ -3657,12 +3645,7 @@ pub fn count_events(
     correlation_id: Option<&str>,
     bounded_context_events: &[Event],
 ) -> crate::error::Result<i64> {
-    if access_mapping.status != RoleStatus::Active {
-        return Err(crate::access_control::Error::GrantNotActive.into());
-    }
-    if access_mapping.level != AccessLevel::Admin {
-        return Err(crate::access_control::Error::InsufficientAccessLevel.into());
-    }
+    require_admin_grant(access_mapping)?;
     if !event_types
         .iter()
         .all(|et| et.bounded_context.same_as(&access_mapping.bounded_context))
@@ -3710,12 +3693,7 @@ pub fn inspect_event(
     resolve_data_key: impl Fn(&str, &str) -> Option<DataKey>,
     private_field_grants: &[PrivateFieldGrant],
 ) -> crate::error::Result<EventInspected> {
-    if access_mapping.status != RoleStatus::Active {
-        return Err(crate::access_control::Error::GrantNotActive.into());
-    }
-    if access_mapping.level != AccessLevel::Admin {
-        return Err(crate::access_control::Error::InsufficientAccessLevel.into());
-    }
+    require_admin_grant(access_mapping)?;
     if !access_mapping
         .bounded_context
         .same_as(&event.bounded_context)
@@ -3823,12 +3801,7 @@ pub fn fetch_commands_select(
     bounded_context_commands: &[Command],
     max_commands: usize,
 ) -> crate::error::Result<Vec<Command>> {
-    if access_mapping.status != RoleStatus::Active {
-        return Err(crate::access_control::Error::GrantNotActive.into());
-    }
-    if access_mapping.level != AccessLevel::Admin {
-        return Err(crate::access_control::Error::InsufficientAccessLevel.into());
-    }
+    require_admin_grant(access_mapping)?;
     if !command_types
         .iter()
         .all(|ct| ct.bounded_context.same_as(&access_mapping.bounded_context))
@@ -3888,9 +3861,7 @@ pub fn create_all_events_subscription(
     if access_mapping.status != RoleStatus::Active {
         return Err(crate::access_control::Error::GrantNotActive.into());
     }
-    if access_mapping.bounded_context.status != BoundedContextStatus::Active {
-        return Err(Error::BoundedContextArchived.into());
-    }
+    require_active_bounded_context(&access_mapping.bounded_context)?;
     if !event_types
         .iter()
         .all(|et| et.bounded_context.same_as(&access_mapping.bounded_context))
@@ -3935,9 +3906,7 @@ pub fn create_event_type_subscription(
     {
         return Err(crate::access_control::Error::GrantBoundedContextMismatch.into());
     }
-    if event_type.bounded_context.status != BoundedContextStatus::Active {
-        return Err(Error::BoundedContextArchived.into());
-    }
+    require_active_bounded_context(&event_type.bounded_context)?;
     if !valid_filters(event_type, &filters) {
         return Err(Error::InvalidFilter.into());
     }
@@ -4591,6 +4560,73 @@ pub fn acknowledge_events(
     Ok((sequence, now))
 }
 
+/// Refuses an inactive or non-admin role grant.
+fn require_admin_grant(access_mapping: &RoleAccessMapping) -> crate::error::Result<()> {
+    if access_mapping.status != RoleStatus::Active {
+        return Err(crate::access_control::Error::GrantNotActive.into());
+    }
+    if access_mapping.level != AccessLevel::Admin {
+        return Err(crate::access_control::Error::InsufficientAccessLevel.into());
+    }
+    Ok(())
+}
+
+/// Refuses an archived bounded context with [`Error::BoundedContextArchived`].
+fn require_active_bounded_context(bounded_context: &BoundedContext) -> crate::error::Result<()> {
+    if bounded_context.status != BoundedContextStatus::Active {
+        return Err(Error::BoundedContextArchived.into());
+    }
+    Ok(())
+}
+
+/// Checks whether `tags` satisfy `owner_tag_key` for `scope`.
+fn require_owner_scope(
+    tags: &[Tag],
+    owner_tag_key: Option<&str>,
+    scope: Option<&str>,
+) -> crate::error::Result<()> {
+    if !tag_owner_scope_satisfied(tags, owner_tag_key, scope) {
+        return Err(crate::access_control::Error::GrantScopeMismatch.into());
+    }
+    Ok(())
+}
+
+/// Checks whether `payload`'s plain derived tags satisfy `owner_tag_key`
+/// for `scope` (failing closed with
+/// [`crate::access_control::Error::GrantScopeMismatch`] when both are set).
+pub fn check_plain_owner_scope(
+    tag_mappings: &[TagMapping],
+    owner_tag_key: Option<&str>,
+    scope: Option<&str>,
+    payload: &str,
+) -> crate::error::Result<()> {
+    if scope.is_none() || owner_tag_key.is_none() {
+        return Ok(());
+    }
+    let owner_tags = derive_plain_tags(tag_mappings, payload);
+    require_owner_scope(&owner_tags, owner_tag_key, scope)
+}
+
+/// Checks that `adapter` is active, its event type allows external creation,
+/// and its bounded context is active.
+pub fn check_external_event_token_access(adapter: &ExternalEventToken) -> crate::error::Result<()> {
+    crate::access_control::require_active(adapter.status)?;
+    if !adapter.event_type.external_creation_allowed {
+        return Err(Error::ExternalCreationNotAllowed.into());
+    }
+    require_active_bounded_context(&adapter.event_type.bounded_context)
+}
+
+/// Checks that `token` is active, its command type allows REST triggers, and
+/// its bounded context is active.
+pub fn check_command_token_access(token: &CommandToken) -> crate::error::Result<()> {
+    crate::access_control::require_active(token.status)?;
+    if !token.command_type.rest_trigger_allowed {
+        return Err(Error::RestTriggerNotAllowed.into());
+    }
+    require_active_bounded_context(&token.command_type.bounded_context)
+}
+
 /// Every `requires` of `rule CreateExternalEvent`, returning the event's
 /// tags (derived for the scope check). None needs the database, so
 /// `db::create_and_insert_external_event` checks them before it
@@ -4606,10 +4642,7 @@ pub fn check_create_external_event(
     causation_id: Option<&str>,
     blind: &BlindIndex,
 ) -> crate::error::Result<Vec<Tag>> {
-    crate::access_control::require_active(adapter.status)?;
-    if !adapter.event_type.external_creation_allowed {
-        return Err(Error::ExternalCreationNotAllowed.into());
-    }
+    check_external_event_token_access(adapter)?;
     check_event_creation(
         &adapter.event_type,
         adapter.scope.as_deref(),
@@ -4653,9 +4686,7 @@ fn check_event_creation(
     causation_id: Option<&str>,
     blind: &BlindIndex,
 ) -> crate::error::Result<Vec<Tag>> {
-    if event_type.bounded_context.status != BoundedContextStatus::Active {
-        return Err(Error::BoundedContextArchived.into());
-    }
+    require_active_bounded_context(&event_type.bounded_context)?;
     if !valid_payload(&event_type.schema, payload) {
         return Err(Error::PayloadDoesNotMatchSchema.into());
     }
@@ -4681,22 +4712,18 @@ fn check_event_creation(
         blind,
         &event_type.bounded_context.name,
     )?;
-    if !tag_owner_scope_satisfied(&tags, event_type.owner_tag_key.as_deref(), scope) {
-        return Err(crate::access_control::Error::GrantScopeMismatch.into());
-    }
+    require_owner_scope(&tags, event_type.owner_tag_key.as_deref(), scope)?;
     Ok(tags)
 }
 
 /// Raw source messages have no independently declared field policy.
 /// Never retain a duplicate that can bypass payload protection/erasure.
-pub(crate) fn protect_source_content(event_type: &EventType, content: String) -> String {
-    if !event_type.sensitive_fields.is_empty()
-        || !event_type.private_fields.is_empty()
-        || event_type
-            .blob_fields
-            .iter()
-            .any(|field| field.subject_key.is_some())
-    {
+pub fn protect_source_content(event_type: &EventType, content: String) -> String {
+    if crate::shared::protects_source_content(
+        &event_type.sensitive_fields,
+        &event_type.private_fields,
+        &event_type.blob_fields,
+    ) {
         "[redacted]".to_string()
     } else {
         content
@@ -5076,14 +5103,8 @@ pub fn authorise_command_trigger(
     correlation_id: Option<String>,
     causation_id: Option<String>,
 ) -> crate::error::Result<CommandAuthorised> {
-    crate::access_control::require_active(token.status)?;
+    check_command_token_access(token)?;
     let command_type = &token.command_type;
-    if !command_type.rest_trigger_allowed {
-        return Err(Error::RestTriggerNotAllowed.into());
-    }
-    if command_type.bounded_context.status != BoundedContextStatus::Active {
-        return Err(Error::BoundedContextArchived.into());
-    }
     if !valid_payload(&command_type.schema, &payload) {
         return Err(Error::PayloadDoesNotMatchSchema.into());
     }
@@ -5095,14 +5116,12 @@ pub fn authorise_command_trigger(
     // EventFetch's tokens are (see create_event_read_token's own doc
     // comment). Single-record, so this rejects outright rather than
     // filtering - there is exactly one command being authorised here.
-    let owner_tags = derive_plain_tags(&command_type.tag_mappings, &payload);
-    if !tag_owner_scope_satisfied(
-        &owner_tags,
+    check_plain_owner_scope(
+        &command_type.tag_mappings,
         command_type.owner_tag_key.as_deref(),
         token.scope.as_deref(),
-    ) {
-        return Err(crate::access_control::Error::GrantScopeMismatch.into());
-    }
+        &payload,
+    )?;
 
     Ok(CommandAuthorised {
         command_type: command_type.clone(),
@@ -5146,9 +5165,7 @@ pub fn authorise_command_submission(
     {
         return Err(crate::access_control::Error::GrantBoundedContextMismatch.into());
     }
-    if command_type.bounded_context.status != BoundedContextStatus::Active {
-        return Err(Error::BoundedContextArchived.into());
-    }
+    require_active_bounded_context(&command_type.bounded_context)?;
     if !valid_payload(&command_type.schema, &payload) {
         return Err(Error::PayloadDoesNotMatchSchema.into());
     }
@@ -5164,14 +5181,12 @@ pub fn authorise_command_submission(
     // command being authorised here, so there is nothing to filter, only
     // one thing to refuse. Vacuously true, same as always, for a grant
     // naming no scope or a command type declaring no owner dimension.
-    let owner_tags = derive_plain_tags(&command_type.tag_mappings, &payload);
-    if !tag_owner_scope_satisfied(
-        &owner_tags,
+    check_plain_owner_scope(
+        &command_type.tag_mappings,
         command_type.owner_tag_key.as_deref(),
         access_mapping.scope.as_deref(),
-    ) {
-        return Err(crate::access_control::Error::GrantScopeMismatch.into());
-    }
+        &payload,
+    )?;
 
     Ok(CommandAuthorised {
         command_type: command_type.clone(),
@@ -5192,12 +5207,7 @@ pub fn authorise_command_dry_run(
     command_type: &CommandType,
     payload: String,
 ) -> crate::error::Result<CommandAuthorised> {
-    if access_mapping.status != RoleStatus::Active {
-        return Err(crate::access_control::Error::GrantNotActive.into());
-    }
-    if access_mapping.level != AccessLevel::Admin {
-        return Err(crate::access_control::Error::InsufficientAccessLevel.into());
-    }
+    require_admin_grant(access_mapping)?;
     authorise_command_submission(access_mapping, command_type, payload, None, None)
 }
 
@@ -5619,10 +5629,7 @@ pub(crate) fn process_command_at_boundary(
     // authorisation rules, but routes, deadlines and parked redrives
     // submit without one - so the rule every command goes through
     // enforces it for all of them.
-    if command_type.bounded_context.status != BoundedContextStatus::Active {
-        return Err(Error::BoundedContextArchived.into());
-    }
-
+    require_active_bounded_context(&command_type.bounded_context)?;
     let event_specs = match decision {
         CommandDecision::Accepted { events } => events,
         CommandDecision::Rejected { reason, kind } => {

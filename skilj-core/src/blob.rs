@@ -263,9 +263,14 @@ pub fn find_blob_refs(payload: &str) -> Result<Vec<FoundBlobRef>, serde_json::Er
         return Ok(Vec::new());
     }
     let value: serde_json::Value = serde_json::from_str(payload)?;
+    Ok(found_blob_refs(&value))
+}
+
+/// Every `$blob` value in the parsed `value`.
+fn found_blob_refs(value: &serde_json::Value) -> Vec<FoundBlobRef> {
     let mut found = Vec::new();
-    walk(&value, &mut Vec::new(), &mut found);
-    Ok(found)
+    walk(value, &mut Vec::new(), &mut found);
+    found
 }
 
 fn walk<'a>(value: &'a serde_json::Value, path: &mut Vec<&'a str>, found: &mut Vec<FoundBlobRef>) {
@@ -305,6 +310,50 @@ pub struct DeclaredBlobRef {
     pub subject: Option<(String, String)>,
 }
 
+fn parse_declared_blob_ref(
+    fields: &[BlobField],
+    found: FoundBlobRef,
+    payload: &serde_json::Value,
+) -> crate::error::Result<DeclaredBlobRef> {
+    let refuse = |field: String, reason: String| -> crate::error::Error {
+        crate::event_store::Error::BlobReferenceInvalid { field, reason }.into()
+    };
+    let Some(blob_field) = fields.iter().find(|f| f.field == found.field) else {
+        return Err(refuse(
+            found.field,
+            "this field is not declared as a blob field".to_string(),
+        ));
+    };
+    let reference = match found.reference {
+        Ok(reference) => reference,
+        Err(reason) => {
+            return Err(refuse(
+                found.field,
+                format!("not a blob reference: {reason}"),
+            ))
+        }
+    };
+    let subject = match (&blob_field.subject_key, &blob_field.subject_field) {
+        (Some(subject_key), Some(subject_field)) => {
+            let value = crate::event_store::payload_field_value(payload, subject_field)
+                .and_then(crate::event_store::json_scalar_to_string);
+            let Some(value) = value else {
+                return Err(refuse(
+                    found.field,
+                    format!("the payload names no subject in {subject_field:?}"),
+                ));
+            };
+            Some((subject_key.clone(), value))
+        }
+        _ => None,
+    };
+    Ok(DeclaredBlobRef {
+        field: found.field,
+        reference,
+        subject,
+    })
+}
+
 /// The references in `payload`, each checked against the type's declared
 /// `fields`: a `$blob` in an undeclared field, one that doesn't parse as a
 /// [`BlobRef`], or one in a field whose subject the payload doesn't name
@@ -314,48 +363,60 @@ pub fn declared_blob_refs(
     fields: &[BlobField],
     payload: &str,
 ) -> crate::error::Result<Vec<DeclaredBlobRef>> {
-    let refuse = |field: String, reason: String| -> crate::error::Error {
-        crate::event_store::Error::BlobReferenceInvalid { field, reason }.into()
-    };
-    let found = find_blob_refs(payload)
-        .map_err(|e| crate::event_store::Error::PayloadDecodeFailed(e.to_string()))?;
-    let mut declared = Vec::with_capacity(found.len());
-    for found in found {
-        let Some(blob_field) = fields.iter().find(|f| f.field == found.field) else {
-            return Err(refuse(
-                found.field,
-                "this field is not declared as a blob field".to_string(),
-            ));
-        };
-        let reference = match found.reference {
-            Ok(reference) => reference,
-            Err(reason) => {
-                return Err(refuse(
-                    found.field,
-                    format!("not a blob reference: {reason}"),
-                ))
-            }
-        };
-        let subject = match (&blob_field.subject_key, &blob_field.subject_field) {
-            (Some(subject_key), Some(subject_field)) => {
-                let value = crate::event_store::payload_subject_value(payload, subject_field)?;
-                let Some(value) = value else {
-                    return Err(refuse(
-                        found.field,
-                        format!("the payload names no subject in {subject_field:?}"),
-                    ));
-                };
-                Some((subject_key.clone(), value))
-            }
-            _ => None,
-        };
-        declared.push(DeclaredBlobRef {
-            field: found.field,
-            reference,
-            subject,
-        });
+    if !may_hold_blob_key(payload) {
+        return Ok(Vec::new());
     }
-    Ok(declared)
+    let value: serde_json::Value = serde_json::from_str(payload)
+        .map_err(|e| crate::event_store::Error::PayloadDecodeFailed(e.to_string()))?;
+    found_blob_refs(&value)
+        .into_iter()
+        .map(|item| parse_declared_blob_ref(fields, item, &value))
+        .collect()
+}
+
+/// Valid declared blob references in `payload`, skipping undeclared fields,
+/// malformed `$blob` values, or subject-encrypted fields whose subject is
+/// absent (used when parking poison messages so valid declared blobs still stay
+/// pinned while bogus references are ignored).
+pub(crate) fn valid_declared_blob_refs(
+    fields: &[BlobField],
+    payload: &serde_json::Value,
+) -> Vec<DeclaredBlobRef> {
+    if fields.is_empty() {
+        return Vec::new();
+    }
+    found_blob_refs(payload)
+        .into_iter()
+        .filter_map(|item| parse_declared_blob_ref(fields, item, payload).ok())
+        .collect()
+}
+
+/// Whether any declared blob field is encrypted under a subject's key.
+pub(crate) fn has_subject_encrypted_blob(fields: &[BlobField]) -> bool {
+    fields.iter().any(|field| field.subject_key.is_some())
+}
+
+/// Adds to `subjects` each `(subject_key, subject_value)` pair the parsed
+/// `payload` names for subject-encrypted `blob_fields` that it doesn't hold
+/// yet. Mirrors [`crate::event_store::push_sensitive_field_subjects`].
+pub(crate) fn push_blob_field_subjects(
+    blob_fields: &[BlobField],
+    payload: &serde_json::Value,
+    subjects: &mut Vec<(String, String)>,
+) {
+    for bf in blob_fields {
+        let (Some(subject_key), Some(subject_field)) = (&bf.subject_key, &bf.subject_field) else {
+            continue;
+        };
+        if let Some(subject_value) = crate::event_store::payload_field_value(payload, subject_field)
+            .and_then(crate::event_store::json_scalar_to_string)
+        {
+            let pair = (subject_key.clone(), subject_value);
+            if !subjects.contains(&pair) {
+                subjects.push(pair);
+            }
+        }
+    }
 }
 
 /// Whether two dotted paths overlap: the same field, or one nested in the
@@ -658,5 +719,67 @@ mod tests {
         );
         let mut counter = HashingCounter::new(2);
         assert!(counter.update(b"abc").is_err());
+    }
+
+    #[test]
+    fn valid_declared_blob_refs_skips_undeclared_malformed_and_missing_subject() {
+        let fields = vec![
+            BlobField::new("plain"),
+            BlobField::with_subject("owned", "customer", "customer_id"),
+        ];
+        let payload = serde_json::json!({
+            "plain": reference("p1"),
+            "owned": reference("o1"),
+            "undeclared": reference("u1"),
+            "malformed": {"$blob": "m1"},
+            "nested": {"extra": reference("u2")},
+        });
+        let found = valid_declared_blob_refs(&fields, &payload);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].field, "plain");
+        assert_eq!(found[0].reference.id, "p1");
+        assert_eq!(found[0].subject, None);
+
+        let with_subject = serde_json::json!({
+            "customer_id": "c42",
+            "owned": reference("o1"),
+            "undeclared": reference("u1"),
+        });
+        let found = valid_declared_blob_refs(&fields, &with_subject);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].field, "owned");
+        assert_eq!(found[0].reference.id, "o1");
+        assert_eq!(
+            found[0].subject,
+            Some(("customer".to_string(), "c42".to_string()))
+        );
+    }
+
+    #[test]
+    fn push_blob_field_subjects_extracts_only_subject_encrypted_fields() {
+        let fields = vec![
+            BlobField::new("plain"),
+            BlobField::with_subject("doc1", "customer", "customer_id"),
+            BlobField::with_subject("doc2", "customer", "customer_id"),
+            BlobField::with_subject("doc3", "tenant", "tenant_id"),
+        ];
+        let payload = serde_json::json!({
+            "customer_id": "c1",
+            "tenant_id": 99,
+        });
+        // A pair already present (a sensitive field naming the same subject)
+        // isn't added twice.
+        let mut subjects = vec![("customer".to_string(), "c1".to_string())];
+        push_blob_field_subjects(&fields, &payload, &mut subjects);
+        assert_eq!(
+            subjects,
+            vec![
+                ("customer".to_string(), "c1".to_string()),
+                ("tenant".to_string(), "99".to_string()),
+            ]
+        );
+        let mut none = Vec::new();
+        push_blob_field_subjects(&[BlobField::new("plain")], &payload, &mut none);
+        assert!(none.is_empty());
     }
 }

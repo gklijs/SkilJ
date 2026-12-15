@@ -113,7 +113,11 @@
 //!   reported to skilj's own `POST /v1/parked-deliveries`
 //!   (`report_parked_delivery`) and acked anyway - without that, a
 //!   poison message would keep being redelivered by JetStream forever,
-//!   on every ack-wait timeout.
+//!   on every ack-wait timeout. Permanent park refusals
+//!   (`is_permanent_park_refusal`) are logged, counted via
+//!   `skilj_bridge::record_unparkable_message`, and acked past so they do not
+//!   loop forever, while credential/auth (`401`, `token_not_active`,
+//!   `wrong_token_variant`), `5xx`, and transport errors remain unacked.
 //! - **Outbound**: an event that keeps failing to publish is retried with
 //!   backoff across [`produce_once`] calls (state threaded through
 //!   [`OutboundRetryState`]), same as inbound - but the default policy is
@@ -245,6 +249,16 @@ impl skilj_bridge::BridgeError for BridgeError {
 
     fn is_permanent(&self) -> bool {
         matches!(self, BridgeError::MalformedPayload(_))
+    }
+
+    fn is_permanent_park_refusal(&self) -> bool {
+        match self {
+            BridgeError::SkiljStatus { status, body } => {
+                skilj_bridge::permanent_park_refusal(*status, body)
+            }
+            BridgeError::OtherSkilj(err) => err.is_permanent_park_refusal(),
+            _ => false,
+        }
     }
 }
 
@@ -635,7 +649,11 @@ async fn report_parked_delivery(
 /// reported to skilj via `report_parked_delivery` and acked anyway -
 /// without that, a poison message would keep being redelivered by
 /// JetStream forever, on every ack-wait timeout. If the *report* itself
-/// fails, the message is deliberately left unacked (a real gap - better
+/// fails with a permanent park refusal (`is_permanent_park_refusal`), the
+/// unparkable message is logged via `skilj_bridge::record_unparkable_message`
+/// and acked past so it does not redeliver forever; otherwise
+/// (credential/auth, `5xx`, transport errors) the message is deliberately
+/// left unacked (a real gap - better
 /// a loud, visible redelivery loop than a silently unreported poison
 /// message).
 ///
@@ -983,6 +1001,17 @@ async fn handle_one<S: std::future::Future<Output = ()>>(
                 )
                 .await
                 {
+                    if report_err.is_permanent_park_refusal() {
+                        skilj_bridge::record_unparkable_message(
+                            "nats",
+                            &identifier,
+                            &report_err.to_string(),
+                        );
+                        if let Err(ack_err) = message.ack().await {
+                            tracing::error!("acking a JetStream message failed: {ack_err}");
+                        }
+                        return One::Handled;
+                    }
                     tracing::error!(
                         stream = meta.stream,
                         stream_sequence = meta.stream_sequence,
@@ -1084,5 +1113,24 @@ async fn wait_keeping_claim(
             return;
         }
         tokio::time::sleep(heartbeat.min(deadline - now)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_error_classifies_permanent_park_refusals() {
+        let err = BridgeError::SkiljStatus {
+            status: reqwest::StatusCode::FORBIDDEN,
+            body: r#"{"code":"rest_trigger_not_allowed"}"#.to_string(),
+        };
+        assert!(err.is_permanent_park_refusal());
+        let retryable = BridgeError::SkiljStatus {
+            status: reqwest::StatusCode::FORBIDDEN,
+            body: r#"{"code":"wrong_token_variant"}"#.to_string(),
+        };
+        assert!(!retryable.is_permanent_park_refusal());
     }
 }

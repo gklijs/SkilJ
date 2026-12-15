@@ -202,6 +202,20 @@ async fn redrive_parked_delivery(
             let redrive: ExternalEventRedrive = decode_request(&delivery.request_json)?;
             let payload = serde_json::to_string(&redrive.payload)
                 .expect("serde_json::Value serialization is infallible");
+            if db::event_type_subject_forgotten_since(
+                &state.pool,
+                &token.event_type,
+                &payload,
+                delivery.first_failed_at,
+            )
+            .await?
+            {
+                tracing::info!(
+                    parked_delivery_id = %delivery.id,
+                    "a subject this parked delivery names was forgotten - discarding it instead of redriving"
+                );
+                return Ok(());
+            }
             // The original key when the bridge sent one (docs/architecture.md
             // §175): a per-message record, so later messages can't have
             // overtaken it, and an original attempt that committed after all
@@ -264,6 +278,20 @@ async fn redrive_parked_delivery(
             let redrive: CommandTriggerRedrive = decode_request(&delivery.request_json)?;
             let payload = serde_json::to_string(&redrive.payload)
                 .expect("serde_json::Value serialization is infallible");
+            if db::subject_forgotten_since(
+                &state.pool,
+                &token.command_type,
+                &payload,
+                delivery.first_failed_at,
+            )
+            .await?
+            {
+                tracing::info!(
+                    parked_delivery_id = %delivery.id,
+                    "a subject this parked delivery names was forgotten - discarding it instead of redriving"
+                );
+                return Ok(());
+            }
             let mut authorised = skilj_core::event_store::authorise_command_trigger(
                 &token,
                 payload,

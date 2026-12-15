@@ -679,6 +679,87 @@ pub(super) fn command_blob_claims(
     Ok(out)
 }
 
+/// The valid declared blob claims in `payload`, skipping undeclared fields,
+/// malformed references, and subject-encrypted fields whose subject is missing.
+pub(super) fn claims_from_value(
+    fields: &[BlobField],
+    payload: &serde_json::Value,
+) -> Vec<BlobClaim> {
+    crate::blob::valid_declared_blob_refs(fields, payload)
+        .into_iter()
+        .map(|declared| BlobClaim {
+            event_sequence: None,
+            field: declared.field,
+            reference: declared.reference,
+            subject: declared.subject,
+        })
+        .collect()
+}
+
+/// Lock mode used when fetching blob rows for verification.
+enum BlobLockMode {
+    ForShare,
+    ForUpdate,
+}
+
+async fn fetch_blob_records(
+    conn: &mut sqlx::PgConnection,
+    bounded_context: &str,
+    ids: &[&str],
+    lock_mode: BlobLockMode,
+) -> crate::error::Result<std::collections::HashMap<String, BlobRecord>> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let schema = schema_ident(bounded_context);
+    let lock_clause = match lock_mode {
+        BlobLockMode::ForShare => "FOR SHARE",
+        BlobLockMode::ForUpdate => "ORDER BY id FOR UPDATE",
+    };
+    let rows: Vec<BlobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {BLOB_COLUMNS} FROM {schema}.blobs WHERE id = ANY($1) {lock_clause}"
+    )))
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(blob_record)
+        .map(|record| (record.reference.id.clone(), record))
+        .collect())
+}
+
+fn verify_claim_against_record(
+    claim: &BlobClaim,
+    stored: &std::collections::HashMap<String, BlobRecord>,
+) -> crate::error::Result<()> {
+    let refuse = |reason: &str| {
+        Err(crate::event_store::Error::BlobReferenceInvalid {
+            field: claim.field.clone(),
+            reason: reason.to_string(),
+        }
+        .into())
+    };
+    let Some(record) = stored.get(&claim.reference.id) else {
+        return refuse("this bounded context has no such blob");
+    };
+    if !matches!(
+        record.state,
+        Some(BlobState::Pending) | Some(BlobState::Referenced)
+    ) {
+        return refuse("the blob was deleted");
+    }
+    if record.reference != claim.reference {
+        return refuse("its size, sha256 or media type differs from the stored blob's");
+    }
+    // Whose key protects the bytes has to be whose payload names them:
+    // forgetting this payload's subject must erase what it points at.
+    if record.subject != claim.subject {
+        return refuse("the blob's subject differs from the one this field declares");
+    }
+    Ok(())
+}
+
 /// Refuses an append whose `claims` name a blob `bounded_context` doesn't
 /// have, has deleted, or holds with another size, hash, media type or
 /// subject. On
@@ -694,44 +775,10 @@ pub(super) async fn check_blob_claims(
     if claims.is_empty() {
         return Ok(());
     }
-    let schema = schema_ident(bounded_context);
     let ids: Vec<&str> = claims.iter().map(|c| c.reference.id.as_str()).collect();
-    let rows: Vec<BlobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {BLOB_COLUMNS} FROM {schema}.blobs WHERE id = ANY($1) FOR SHARE"
-    )))
-    .bind(&ids)
-    .fetch_all(&mut *conn)
-    .await?;
-    let stored: std::collections::HashMap<String, BlobRecord> = rows
-        .into_iter()
-        .map(blob_record)
-        .map(|record| (record.reference.id.clone(), record))
-        .collect();
+    let stored = fetch_blob_records(conn, bounded_context, &ids, BlobLockMode::ForShare).await?;
     for claim in claims {
-        let refuse = |reason: &str| {
-            Err(crate::event_store::Error::BlobReferenceInvalid {
-                field: claim.field.clone(),
-                reason: reason.to_string(),
-            }
-            .into())
-        };
-        let Some(record) = stored.get(&claim.reference.id) else {
-            return refuse("this bounded context has no such blob");
-        };
-        if !matches!(
-            record.state,
-            Some(BlobState::Pending) | Some(BlobState::Referenced)
-        ) {
-            return refuse("the blob was deleted");
-        }
-        if record.reference != claim.reference {
-            return refuse("its size, sha256 or media type differs from the stored blob's");
-        }
-        // Whose key protects the bytes has to be whose payload names them:
-        // forgetting this payload's subject must erase what it points at.
-        if record.subject != claim.subject {
-            return refuse("the blob's subject differs from the one this field declares");
-        }
+        verify_claim_against_record(claim, &stored)?;
     }
     Ok(())
 }
@@ -840,15 +887,30 @@ impl BlobPinHolder {
     }
 }
 
-/// The ids of the blobs `document` references. Nothing to pin, and no query
-/// for one, when it references none.
-pub(super) fn referenced_blob_ids(document: &str) -> crate::error::Result<Vec<String>> {
-    let found = crate::blob::find_blob_refs(document)
-        .map_err(|e| crate::event_store::Error::PayloadDecodeFailed(e.to_string()))?;
-    Ok(found
-        .into_iter()
-        .filter_map(|found| found.reference.ok().map(|r| r.id))
-        .collect())
+/// Locks candidate blobs `FOR UPDATE` without touching `grace_from`, retains
+/// only deduplicated blob ids that verify against the stored metadata and
+/// declared subject, and restarts `grace_from` only on those verified ids.
+pub(super) async fn filter_and_hold_blobs_for_pin(
+    tx: &mut Transaction<'_, Postgres>,
+    bounded_context: &str,
+    claims: &[BlobClaim],
+    now: Timestamp,
+) -> crate::error::Result<Vec<String>> {
+    if claims.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<&str> = claims.iter().map(|c| c.reference.id.as_str()).collect();
+    let stored = fetch_blob_records(tx, bounded_context, &ids, BlobLockMode::ForUpdate).await?;
+    let mut verified = Vec::new();
+    for claim in claims {
+        if verify_claim_against_record(claim, &stored).is_ok()
+            && !verified.contains(&claim.reference.id)
+        {
+            verified.push(claim.reference.id.clone());
+        }
+    }
+    hold_blobs_for_pin(tx, bounded_context, &verified, now).await?;
+    Ok(verified)
 }
 
 /// The first half of pinning, before the holder's row is written: locks the

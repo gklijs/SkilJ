@@ -172,6 +172,7 @@ struct MockSkiljState {
     fail_acks: Arc<Mutex<usize>>,
     /// Every `POST /v1/parked-deliveries` body this mock ever received.
     parked_deliveries: Arc<Mutex<Vec<Value>>>,
+    unparkable_reports: Arc<Mutex<Vec<Value>>>,
     /// The `Idempotency-Key` header of each `external_requests` entry.
     external_request_keys: Arc<Mutex<Vec<Option<String>>>>,
     /// The real server's two ways to recognise a redelivered external
@@ -252,6 +253,12 @@ async fn post_events_external(
             Json(json!({ "code": "payload_too_large", "message": "too large" })),
         );
     }
+    if body["payload"]["orderId"] == json!("o-unparkable") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "code": "external_creation_not_allowed", "message": "disabled" })),
+        );
+    }
     {
         let mut remaining = state.fail_external_requests.lock().unwrap();
         if *remaining > 0 {
@@ -306,6 +313,13 @@ async fn post_parked_deliveries(
     State(state): State<MockSkiljState>,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
+    if body["request"]["payload"]["orderId"] == json!("o-unparkable") {
+        state.unparkable_reports.lock().unwrap().push(body);
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "code": "external_creation_not_allowed", "message": "disabled" })),
+        );
+    }
     state.parked_deliveries.lock().unwrap().push(body);
     (StatusCode::CREATED, Json(json!({ "id": "parked-1" })))
 }
@@ -1544,5 +1558,65 @@ fn a_backlog_is_recorded_in_batches_in_stream_order() {
             keys.as_slice()
         );
         assert!(*mock_state.batch_calls.lock().unwrap() > 0);
+    });
+}
+
+#[test]
+fn an_unparkable_inbound_message_is_acked_without_redelivery_loop() {
+    runtime().block_on(async {
+        let Some(url) = test_nats().await else {
+            return;
+        };
+        let stream_name = unique_name("ORDERSUNPARKABLE");
+        let jetstream = jetstream_with_stream(url, &stream_name).await;
+        let consumer = pull_consumer(&jetstream, &stream_name).await;
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+        for order in ["o-unparkable", "o-after"] {
+            jetstream
+                .publish(
+                    format!("{stream_name}.in"),
+                    json!({ "orderId": order }).to_string().into(),
+                )
+                .await
+                .unwrap()
+                .await
+                .unwrap();
+        }
+        let mapping = InboundMapping {
+            blobs: None,
+            credential: "external-token".to_string(),
+            action: InboundAction::Record {
+                event_type: "OrderPlaced".to_string(),
+            },
+        };
+        let http = skilj_nats::http_client();
+        let retry_policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_millis(10),
+            1.0,
+            Duration::from_millis(10),
+            2,
+        );
+        tokio::spawn(async move {
+            run_inbound(&consumer, &http, &skilj_base_url, &mapping, &retry_policy).await;
+        });
+        let mut through = false;
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if !mock_state.external_requests.lock().unwrap().is_empty() {
+                through = true;
+                break;
+            }
+        }
+        assert!(
+            through,
+            "the message after an unparkable refusal must go through"
+        );
+        assert_eq!(
+            mock_state.external_requests.lock().unwrap()[0]["payload"]["orderId"],
+            json!("o-after")
+        );
+        assert_eq!(mock_state.unparkable_reports.lock().unwrap().len(), 1);
+        assert!(mock_state.parked_deliveries.lock().unwrap().is_empty());
     });
 }

@@ -4,25 +4,36 @@ use super::*;
 
 // --- EncryptionKey ---
 
-/// Whether a subject `payload`'s sensitive fields name (by
-/// `command_type`'s declarations) had a key destroyed at or after `since`.
-/// A plaintext copy of that payload made before then - a pending proposal,
-/// a deadline's stored target payload, a parked delivery - holds data the
-/// erasure meant to remove: submitting it would provision a fresh key and
-/// write the forgotten values back (docs/architecture.md §221, audit
-/// 2026-11-30). A subject has at most one active key, so any destruction
-/// since `since` means the key the copy belonged to is gone, even if a
-/// later submission has provisioned a new one.
-pub async fn subject_forgotten_since(
+/// Every distinct `(subject_key, subject_value)` pair `payload` names through
+/// either `sensitive_fields` or subject-encrypted `blob_fields`.
+pub(super) fn try_protected_subjects(
+    sensitive_fields: &[SensitiveField],
+    blob_fields: &[crate::blob::BlobField],
+    payload: &str,
+) -> crate::error::Result<Vec<(String, String)>> {
+    let mut subjects = crate::event_store::try_sensitive_field_subjects(sensitive_fields, payload)?;
+    for pair in crate::blob::try_blob_field_subjects(blob_fields, payload)? {
+        if !subjects.contains(&pair) {
+            subjects.push(pair);
+        }
+    }
+    Ok(subjects)
+}
+
+async fn payload_subject_forgotten_since(
     pool: &Pool,
-    command_type: &CommandType,
+    bounded_context: &str,
+    sensitive_fields: &[SensitiveField],
+    blob_fields: &[crate::blob::BlobField],
     payload: &str,
     since: Timestamp,
 ) -> crate::error::Result<bool> {
-    let schema = schema_ident(&command_type.bounded_context.name);
-    for (subject_key, subject_value) in
-        crate::event_store::try_sensitive_field_subjects(&command_type.sensitive_fields, payload)?
-    {
+    let subjects = try_protected_subjects(sensitive_fields, blob_fields, payload)?;
+    if subjects.is_empty() {
+        return Ok(false);
+    }
+    let schema = schema_ident(bounded_context);
+    for (subject_key, subject_value) in subjects {
         let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \
              WHERE subject_key = $1 AND subject_value = $2 \
@@ -38,6 +49,88 @@ pub async fn subject_forgotten_since(
         }
     }
     Ok(false)
+}
+
+/// Locks each named subject's `encryption_keys` rows `FOR SHARE` inside `tx`
+/// and checks whether any was destroyed at or after `since`. Taking `FOR SHARE`
+/// serializes park transactions against concurrent `forgetSubject` key
+/// destruction so a parked delivery cannot slip past both the pre-destroy and
+/// post-destroy sweeps.
+pub(super) async fn lock_and_check_subjects_forgotten_since(
+    tx: &mut Transaction<'_, Postgres>,
+    bounded_context: &str,
+    subjects: &[(String, String)],
+    since: Timestamp,
+) -> crate::error::Result<bool> {
+    if subjects.is_empty() {
+        return Ok(false);
+    }
+    let schema = schema_ident(bounded_context);
+    let mut sorted = subjects.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    for (subject_key, subject_value) in sorted {
+        let rows: Vec<(String, NullableTimestamp)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT status, destroyed_at FROM {schema}.encryption_keys \
+             WHERE subject_key = $1 AND subject_value = $2 FOR SHARE"
+        )))
+        .bind(&subject_key)
+        .bind(&subject_value)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (status, destroyed_at) in rows {
+            let destroyed_at: Option<Timestamp> = destroyed_at.into();
+            if status == "destroyed" && destroyed_at.is_some_and(|at| at >= since) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a subject `payload`'s sensitive or subject-encrypted blob fields
+/// name (by `command_type`'s declarations) had a key destroyed at or after
+/// `since`. A plaintext copy of that payload made before then - a pending
+/// proposal, a deadline's stored target payload, a parked delivery - holds
+/// data the erasure meant to remove: submitting it would provision a fresh
+/// key and write the forgotten values back (docs/architecture.md §221, audit
+/// 2026-11-30). A subject has at most one active key, so any destruction
+/// since `since` means the key the copy belonged to is gone, even if a
+/// later submission has provisioned a new one.
+pub async fn subject_forgotten_since(
+    pool: &Pool,
+    command_type: &CommandType,
+    payload: &str,
+    since: Timestamp,
+) -> crate::error::Result<bool> {
+    payload_subject_forgotten_since(
+        pool,
+        &command_type.bounded_context.name,
+        &command_type.sensitive_fields,
+        &command_type.blob_fields,
+        payload,
+        since,
+    )
+    .await
+}
+
+/// [`subject_forgotten_since`] for an [`EventType`]'s sensitive and
+/// subject-encrypted blob fields.
+pub async fn event_type_subject_forgotten_since(
+    pool: &Pool,
+    event_type: &EventType,
+    payload: &str,
+    since: Timestamp,
+) -> crate::error::Result<bool> {
+    payload_subject_forgotten_since(
+        pool,
+        &event_type.bounded_context.name,
+        &event_type.sensitive_fields,
+        &event_type.blob_fields,
+        payload,
+        since,
+    )
+    .await
 }
 
 pub(super) fn encryption_key_status_from_str(s: &str) -> EncryptionKeyStatus {
