@@ -40,7 +40,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-`clippy.toml` disallows `sqlx::Transaction::commit`: commit with `skilj_core::db::commit`, which refuses a transaction Postgres already aborted instead of letting `COMMIT` roll it back silently. Releasing a savepoint may call it directly, with an `#[expect]` saying so (docs/architecture.md §271).
+`clippy.toml` disallows `sqlx::Transaction::commit`: commit with `skilj_core::db::commit`, which refuses a transaction Postgres already aborted instead of letting `COMMIT` roll it back silently. Release a savepoint with `skilj_core::db::release_savepoint` (docs/architecture.md §271).
 
 Every crate opts into the root `Cargo.toml`'s `[workspace.lints]` with `[lints] workspace = true`; a new crate must too. Two clippy lints there guard rules below: `exhaustive_enums` (a library crate's public enum is `#[non_exhaustive]`; the tools `skilj-tui` and `skilj-inspector`, whose library halves exist only for their tests, and `skilj-demo`, an unpublished example application, opt out) and `allow_attributes_without_reason` (every `#[allow(...)]` says why with `reason = "..."`).
 
