@@ -2216,6 +2216,32 @@ impl skilj::CommandType for DisallowedCommand {
     }
 }
 
+struct BlobSubjectCommand;
+impl skilj::CommandType for BlobSubjectCommand {
+    type Payload = BlobSubjectInboundPayload;
+    type Event = DepositEvent;
+    const NAME: &'static str = "BlobSubjectCommand";
+    fn rest_trigger_allowed() -> bool {
+        true
+    }
+    fn blob_fields() -> Vec<skilj_core::blob::BlobField> {
+        vec![skilj_core::blob::BlobField::with_subject(
+            "doc", "user", "user_id",
+        )]
+    }
+    fn decide(
+        _payload: &Self::Payload,
+        _matching_events: &[Self::Event],
+    ) -> skilj_core::shared::CommandDecision {
+        skilj_core::shared::CommandDecision::Accepted {
+            events: vec![skilj_core::shared::EventSpec {
+                event_type: "Deposited".to_string(),
+                payload: json!({ "amount": 1 }),
+            }],
+        }
+    }
+}
+
 /// SEC-04 + PLAN-1 + OP-8 + OP-9: `render_parked_delivery` defensively redacts
 /// `ExternalEvent` `sourceContent` whenever rules are absent or protect source
 /// content (even without `payload` and even for sensitive-granted admins),
@@ -2451,6 +2477,7 @@ async fn setup_hardened_context() -> (Skilj, Pool, String, RoleAccessMapping, St
         .event_type::<DisallowedInbound>()
         .command_type::<HardenedCommand>()
         .command_type::<DisallowedCommand>()
+        .command_type::<BlobSubjectCommand>()
         .reconciliation_role(admin_subject.clone())
         .build()
         .await
@@ -3095,6 +3122,591 @@ fn concurrent_park_and_forget_subject_never_leaves_surviving_parked_row() {
                 .unwrap()
                 .is_empty(),
             "post-destroy sweep and FOR SHARE check must leave zero parked rows after forgetSubject"
+        );
+    });
+}
+
+async fn upload_subject_blob(
+    pool: &Pool,
+    bc_name: &str,
+    user_id: &str,
+    key_service: &skilj_core::encryption::KeyService,
+    bytes: &[u8],
+) -> skilj_core::blob::BlobRef {
+    use futures_util::StreamExt;
+    let store = db::PostgresBlobStore::new(pool.clone());
+    db::upload_blob(
+        pool,
+        &store,
+        bc_name,
+        "text/plain",
+        futures_util::stream::iter(vec![Ok(bytes.to_vec())]).boxed(),
+        skilj_core::blob::DEFAULT_MAX_BLOB_BYTES,
+        Some(db::BlobSubject {
+            subject_key: "user",
+            subject_value: user_id,
+            key_service,
+        }),
+        test_now(),
+    )
+    .await
+    .unwrap()
+}
+
+/// CODE-6: when `protected_subjects` yields no subject on a protected type at
+/// park time, `POST /v1/parked-deliveries` falls back to `collect_json_mentions`
+/// on `request_json` scoped to the type's declared protected `subject_key`s,
+/// dropping matches (`204 No Content`) with no parked row or pinned blobs while
+/// preserving positive/non-collision controls (`201 Created`).
+#[test]
+fn park_time_fallback_drops_malformed_protected_deliveries_without_false_positives() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, mapping, _admin, _jwt) = setup_hardened_context().await;
+        let rest = skilj.rest_router();
+        let schema = format!("\"bc_{bc_name}\"");
+
+        let ev_tok = mint_event_token(&pool, &mapping, &bc_name, "SensitiveInbound", None).await;
+        let blob_ev_tok =
+            mint_event_token(&pool, &mapping, &bc_name, "BlobSubjectInbound", None).await;
+        let cmd_tok = mint_cmd_token(&pool, &mapping, &bc_name, "HardenedCommand", None).await;
+        let blob_cmd_tok =
+            mint_cmd_token(&pool, &mapping, &bc_name, "BlobSubjectCommand", None).await;
+        let plain_tok = mint_event_token(&pool, &mapping, &bc_name, "PlainInbound", None).await;
+        let private_tok = mint_event_token(&pool, &mapping, &bc_name, "PrivateInbound", None).await;
+
+        let t0 = test_now() - jiff::SignedDuration::from_secs(60);
+        let t1 = test_now() - jiff::SignedDuration::from_secs(30);
+        let t2 = test_now();
+
+        let key_service = skilj_core::encryption::KeyService::new(
+            skilj_core::encryption::InMemoryKeyProvider::from_bytes([7; 32]),
+        );
+        for (subj_key, subj_val) in [
+            ("user", "u-gone"),
+            ("user", "42"),
+            ("user", "u-reprov"),
+            ("tenant", "t-gone"),
+        ] {
+            db::get_or_create_encryption_key(&pool, &bc_name, subj_key, subj_val, &key_service)
+                .await
+                .unwrap();
+            db::destroy_encryption_key(&pool, &bc_name, subj_key, subj_val, t1)
+                .await
+                .unwrap();
+        }
+        // Re-provision an active key for u-reprov afterwards: pre-forget malformed rows
+        // must still be dropped at park time.
+        db::get_or_create_encryption_key(&pool, &bc_name, "user", "u-reprov", &key_service)
+            .await
+            .unwrap();
+        // Record a destroyed secret key under the reserved `secret` namespace.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.encryption_keys \
+             (subject_key, subject_value, status, created_at, destroyed_at) \
+             VALUES ($1, 'sec-gone', 'destroyed', $2, $3)"
+        )))
+        .bind(skilj_core::secrets::SUBJECT_KEY)
+        .bind(jiff_sqlx::ToSqlx::to_sqlx(t0))
+        .bind(jiff_sqlx::ToSqlx::to_sqlx(t1))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let active_blob =
+            upload_subject_blob(&pool, &bc_name, "u-active", &key_service, b"blob-body").await;
+
+        // 1. Malformed protected requests mentioning forgotten subjects -> 204 No Content,
+        //    no parked row, no pinned blobs.
+        for (tok, kind, id, req) in [
+            (
+                &ev_tok,
+                "external_event",
+                "mal-ev-missing",
+                json!({
+                    "payload": { "tenant": "acme", "email": "x", "extra": "u-gone" },
+                    "sourceContent": "raw",
+                }),
+            ),
+            (
+                &blob_ev_tok,
+                "external_event",
+                "mal-blob-ev-nonscalar",
+                json!({
+                    "payload": {
+                        "tenant": "acme",
+                        "user_id": ["nested", "u-gone"],
+                        "doc": active_blob,
+                    },
+                    "sourceContent": "raw",
+                }),
+            ),
+            (
+                &cmd_tok,
+                "command_trigger",
+                "mal-cmd-nonobject",
+                json!({ "payload": "u-gone" }),
+            ),
+            (
+                &blob_cmd_tok,
+                "command_trigger",
+                "mal-blob-cmd-numeric",
+                json!({
+                    "payload": {
+                        "tenant": "acme",
+                        "broken": { "id": 42 },
+                        "doc": active_blob,
+                    },
+                }),
+            ),
+            (
+                &ev_tok,
+                "external_event",
+                "mal-ev-reprov",
+                json!({
+                    "payload": { "tenant": "acme", "broken": "u-reprov" },
+                    "sourceContent": "raw",
+                }),
+            ),
+        ] {
+            let (status, body) = post_park(&rest, tok, kind, id, t0, req).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{id}: {body}");
+        }
+        assert!(db::list_parked_deliveries(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+        let (pin_count,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {schema}.blob_pins"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pin_count, 0, "rolled-back park must pin zero blobs");
+
+        // 2. Positive / non-collision controls -> 201 Created.
+        for (tok, kind, id, failed_at, req) in [
+            (
+                &ev_tok,
+                "external_event",
+                "ctrl-after-destroy",
+                t2,
+                json!({
+                    "payload": { "tenant": "acme", "broken": "u-gone" },
+                    "sourceContent": "raw",
+                }),
+            ),
+            (
+                &ev_tok,
+                "external_event",
+                "ctrl-other-active-subject",
+                t0,
+                json!({
+                    "payload": { "tenant": "acme", "user_id": "u-active", "email": "u-gone" },
+                    "sourceContent": "raw",
+                    "correlationId": "u-gone",
+                }),
+            ),
+            (
+                &plain_tok,
+                "external_event",
+                "ctrl-unprotected",
+                t0,
+                json!({
+                    "payload": { "note": "u-gone" },
+                    "sourceContent": "raw",
+                }),
+            ),
+            (
+                &private_tok,
+                "external_event",
+                "ctrl-private-only",
+                t0,
+                json!({
+                    "payload": { "broken": "u-gone" },
+                    "sourceContent": "raw",
+                }),
+            ),
+            (
+                &ev_tok,
+                "external_event",
+                "ctrl-secret-namespace",
+                t0,
+                json!({
+                    "payload": { "tenant": "acme", "broken": "sec-gone" },
+                    "sourceContent": "raw",
+                }),
+            ),
+            (
+                &ev_tok,
+                "external_event",
+                "ctrl-unrelated-key-ev",
+                t0,
+                json!({
+                    "payload": { "tenant": "acme", "broken": "t-gone" },
+                    "sourceContent": "raw",
+                }),
+            ),
+            (
+                &cmd_tok,
+                "command_trigger",
+                "ctrl-unrelated-key-cmd",
+                t0,
+                json!({
+                    "payload": { "tenant": "acme", "broken": "t-gone" },
+                }),
+            ),
+        ] {
+            let (status, body) = post_park(&rest, tok, kind, id, failed_at, req).await;
+            assert_eq!(status, StatusCode::CREATED, "{id}: {body}");
+        }
+        assert_eq!(
+            db::list_parked_deliveries(&pool, &bc_name)
+                .await
+                .unwrap()
+                .len(),
+            7
+        );
+    });
+}
+
+/// CODE-6 concurrency: `mentioned_subject_forgotten_since` locks candidate
+/// `encryption_keys` rows `FOR SHARE`, so an uncommitted `destroy_encryption_key`
+/// blocks a malformed subject-less park until commit and then resolves to
+/// `204 No Content`, while a park that commits first is removed by
+/// `forgetSubject`'s post-destroy sweep.
+#[test]
+fn concurrent_malformed_park_and_forget_subject_never_leaves_surviving_parked_row() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, mapping, _admin, jwt) = setup_hardened_context().await;
+        let rest = skilj.rest_router();
+        let graphql = skilj.graphql_router().await.unwrap();
+        let ev_tok = mint_event_token(&pool, &mapping, &bc_name, "SensitiveInbound", None).await;
+        let key_service = skilj_core::encryption::KeyService::new(
+            skilj_core::encryption::InMemoryKeyProvider::from_bytes([7; 32]),
+        );
+
+        // 1. Deterministic FOR UPDATE -> FOR SHARE blocking on a malformed payload.
+        db::get_or_create_encryption_key(&pool, &bc_name, "user", "u-mal-locked", &key_service)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let schema = format!("\"bc_{bc_name}\"");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \
+             wrapped_key = NULL, wrap_nonce = NULL \
+             WHERE subject_key = 'user' AND subject_value = 'u-mal-locked' AND status = 'active'"
+        )))
+        .bind(jiff_sqlx::ToSqlx::to_sqlx(test_now()))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        let rest_clone = rest.clone();
+        let tok_clone = ev_tok.clone();
+        let park_task = tokio::spawn(async move {
+            post_park(
+                &rest_clone,
+                &tok_clone,
+                "external_event",
+                "mal-locked-1",
+                test_now() - jiff::SignedDuration::from_secs(5),
+                json!({
+                    "payload": { "tenant": "acme", "broken": "u-mal-locked" },
+                    "sourceContent": "raw",
+                }),
+            )
+            .await
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(
+            !park_task.is_finished(),
+            "FOR SHARE in fallback park must block while destroy holds FOR UPDATE on encryption_keys"
+        );
+        db::commit(tx).await.unwrap();
+        let (status, _) = park_task.await.unwrap();
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(db::list_parked_deliveries(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // 2. Concurrent race between forgetSubject and malformed POST /v1/parked-deliveries.
+        for i in 0..8 {
+            let subject = format!("u-mal-race-{i}");
+            db::get_or_create_encryption_key(&pool, &bc_name, "user", &subject, &key_service)
+                .await
+                .unwrap();
+            let first_failed_at = test_now() - jiff::SignedDuration::from_secs(10);
+            let rest_a = rest.clone();
+            let tok_a = ev_tok.clone();
+            let subj_a = subject.clone();
+            let park_fut = async move {
+                post_park(
+                    &rest_a,
+                    &tok_a,
+                    "external_event",
+                    &format!("mal-race-{i}"),
+                    first_failed_at,
+                    json!({
+                        "payload": { "tenant": "acme", "broken": subj_a },
+                        "sourceContent": "raw",
+                    }),
+                )
+                .await
+            };
+            let forget_fut = graphql_request(
+                &graphql,
+                Some(&jwt),
+                "mutation($bc: String!, $k: String!, $v: String!) { \
+                    forgetSubject(boundedContext: $bc, subjectKey: $k, subjectValue: $v) { status } }",
+                json!({ "bc": bc_name, "k": "user", "v": subject }),
+            );
+            let ((park_status, _), forget_resp) = tokio::join!(park_fut, forget_fut);
+            assert!(forget_resp.get("errors").is_none(), "{forget_resp:?}");
+            assert!(
+                matches!(park_status, StatusCode::CREATED | StatusCode::NO_CONTENT),
+                "unexpected park status {park_status}"
+            );
+        }
+        assert!(
+            db::list_parked_deliveries(&pool, &bc_name)
+                .await
+                .unwrap()
+                .is_empty(),
+            "post-destroy sweep and fallback FOR SHARE check must leave zero parked rows after forgetSubject"
+        );
+    });
+}
+
+/// CODE-3: `retryParkedDelivery` discards `CrossContextRoute` and `Deadline`
+/// deliveries targeting `BlobSubjectCommand` (declaring only
+/// `BlobField::with_subject(...)`) when the named subject was forgotten at or
+/// after `first_failed_at` (including after fresh key re-provisioning), while
+/// unforgotten and post-erasure (`first_failed_at > destroyed_at`) rows with
+/// real uploaded blobs redrive and create events.
+#[test]
+fn forgotten_subject_discards_blob_subject_cross_context_route_and_deadline_at_redrive() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, _mapping, _admin, jwt) = setup_hardened_context().await;
+        let graphql = skilj.graphql_router().await.unwrap();
+
+        let t0 = test_now() - jiff::SignedDuration::from_secs(60);
+        let t1 = test_now() - jiff::SignedDuration::from_secs(30);
+        let t2 = test_now();
+
+        let key_service = skilj_core::encryption::KeyService::new(
+            skilj_core::encryption::InMemoryKeyProvider::from_bytes([7; 32]),
+        );
+
+        let dummy_blob = json!({
+            "$blob": "b-dummy",
+            "sha256": "aa",
+            "size": 1,
+            "media_type": "text/plain",
+        });
+
+        let mut forgotten_ids = Vec::new();
+        for (idx, (kind, source, user_id, reprovision)) in [
+            (
+                db::ParkedDeliveryKind::CrossContextRoute,
+                "cross-context-route:r-blob",
+                "u-cc-gone",
+                false,
+            ),
+            (
+                db::ParkedDeliveryKind::CrossContextRoute,
+                "cross-context-route:r-blob",
+                "u-cc-reprov",
+                true,
+            ),
+            (
+                db::ParkedDeliveryKind::Deadline,
+                "deadline:blob",
+                "u-dl-gone",
+                false,
+            ),
+            (
+                db::ParkedDeliveryKind::Deadline,
+                "deadline:blob",
+                "u-dl-reprov",
+                true,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            db::get_or_create_encryption_key(&pool, &bc_name, "user", user_id, &key_service)
+                .await
+                .unwrap();
+            let parked = db::insert_parked_delivery(
+                &pool,
+                &bc_name,
+                source,
+                kind,
+                &format!("blob-gone-{idx}"),
+                None,
+                Some(&bc_name),
+                Some("BlobSubjectCommand"),
+                &json!({
+                    "tenant": "acme",
+                    "user_id": user_id,
+                    "doc": dummy_blob,
+                }),
+                "err",
+                1,
+                t0,
+                t0,
+            )
+            .await
+            .unwrap();
+            db::destroy_encryption_key(&pool, &bc_name, "user", user_id, t1)
+                .await
+                .unwrap();
+            if reprovision {
+                db::get_or_create_encryption_key(&pool, &bc_name, "user", user_id, &key_service)
+                    .await
+                    .unwrap();
+            }
+            forgotten_ids.push(parked.id);
+        }
+
+        for id in &forgotten_ids {
+            let resp = graphql_request(
+                &graphql,
+                Some(&jwt),
+                "mutation($bc: String!, $id: String!) { retryParkedDelivery(boundedContext: $bc, id: $id) { id } }",
+                json!({ "bc": bc_name, "id": id }),
+            )
+            .await;
+            assert!(resp.get("errors").is_none(), "{resp:?}");
+        }
+        assert!(db::list_parked_deliveries(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(db::list_events_for_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(db::list_commands_for_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+        for user_id in ["u-cc-gone", "u-dl-gone"] {
+            assert_eq!(
+                db::get_active_encryption_key(&pool, &bc_name, "user", user_id)
+                    .await
+                    .unwrap(),
+                None,
+                "discarded redrive must not provision a fresh key for {user_id}"
+            );
+        }
+
+        // Post-erasure setup for u-after: key destroyed at t1, new key/blobs uploaded at t2 > t1.
+        db::get_or_create_encryption_key(&pool, &bc_name, "user", "u-after", &key_service)
+            .await
+            .unwrap();
+        db::destroy_encryption_key(&pool, &bc_name, "user", "u-after", t1)
+            .await
+            .unwrap();
+
+        let cc_ok_blob =
+            upload_subject_blob(&pool, &bc_name, "u-cc-ok", &key_service, b"cc-ok").await;
+        let dl_ok_blob =
+            upload_subject_blob(&pool, &bc_name, "u-dl-ok", &key_service, b"dl-ok").await;
+        let cc_after_blob =
+            upload_subject_blob(&pool, &bc_name, "u-after", &key_service, b"cc-after").await;
+        let dl_after_blob =
+            upload_subject_blob(&pool, &bc_name, "u-after", &key_service, b"dl-after").await;
+
+        let mut ok_ids = Vec::new();
+        for (idx, (kind, source, user_id, failed_at, blob)) in [
+            (
+                db::ParkedDeliveryKind::CrossContextRoute,
+                "cross-context-route:r-blob",
+                "u-cc-ok",
+                t0,
+                cc_ok_blob,
+            ),
+            (
+                db::ParkedDeliveryKind::Deadline,
+                "deadline:blob",
+                "u-dl-ok",
+                t0,
+                dl_ok_blob,
+            ),
+            (
+                db::ParkedDeliveryKind::CrossContextRoute,
+                "cross-context-route:r-blob",
+                "u-after",
+                t2,
+                cc_after_blob,
+            ),
+            (
+                db::ParkedDeliveryKind::Deadline,
+                "deadline:blob",
+                "u-after",
+                t2,
+                dl_after_blob,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let parked = db::insert_parked_delivery(
+                &pool,
+                &bc_name,
+                source,
+                kind,
+                &format!("blob-ok-{idx}"),
+                None,
+                Some(&bc_name),
+                Some("BlobSubjectCommand"),
+                &json!({
+                    "tenant": "acme",
+                    "user_id": user_id,
+                    "doc": blob,
+                }),
+                "err",
+                1,
+                failed_at,
+                failed_at,
+            )
+            .await
+            .unwrap();
+            ok_ids.push(parked.id);
+        }
+
+        for id in &ok_ids {
+            let resp = graphql_request(
+                &graphql,
+                Some(&jwt),
+                "mutation($bc: String!, $id: String!) { retryParkedDelivery(boundedContext: $bc, id: $id) { id } }",
+                json!({ "bc": bc_name, "id": id }),
+            )
+            .await;
+            assert!(resp.get("errors").is_none(), "{resp:?}");
+        }
+        assert!(db::list_parked_deliveries(&pool, &bc_name)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            db::list_events_for_bounded_context(&pool, &bc_name)
+                .await
+                .unwrap()
+                .len(),
+            4
         );
     });
 }

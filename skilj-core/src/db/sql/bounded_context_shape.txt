@@ -419,6 +419,7 @@ index deadline_cursors_pkey on deadline_cursors
 index deadlines_claimable on deadlines
 index deadlines_pkey on deadlines
 index deadlines_tags_gin on deadlines
+index encryption_keys_by_subject on encryption_keys
 index encryption_keys_master_key on encryption_keys
 index encryption_keys_pkey on encryption_keys
 index encryption_keys_unique_active on encryption_keys

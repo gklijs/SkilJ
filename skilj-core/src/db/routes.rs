@@ -502,11 +502,15 @@ pub async fn insert_parked_delivery<'e>(
 /// whoever uploaded its blobs (docs/architecture.md §239): atomically checks
 /// whether any named subject was forgotten at or after `first_failed_at`
 /// (locking `encryption_keys` `FOR SHARE` so concurrent `forgetSubject`
-/// serializes with the insert), verifies and holds only valid declared blobs
-/// in `request_json["payload"]`, inserts the row, and pins those verified blobs.
+/// serializes with the insert), falling back on a protected type (declaring
+/// `sensitive_fields` or subject-encrypted `blob_fields`) whose payload yields
+/// no declared subject to matching scalar leaves of `request_json` against the
+/// type's declared protected `subject_key`s (`FOR SHARE`), then verifies and
+/// holds only valid declared blobs in `request_json["payload"]`, inserts the
+/// row, and pins those verified blobs.
 ///
-/// Returns `Ok(None)` without writing or pinning when a named subject was
-/// forgotten at or after `first_failed_at`.
+/// Returns `Ok(None)` without writing or pinning when a named or fallback
+/// subject was forgotten at or after `first_failed_at`.
 #[allow(
     clippy::too_many_arguments,
     reason = "one parameter per value the statement or scan uses"
@@ -532,6 +536,7 @@ pub async fn insert_parked_delivery_holding_blobs(
             request_json.get("payload")
         }
     };
+    let subject_keys = protected_subject_keys(sensitive_fields, blob_fields);
     let (subjects, claims) = match payload_value {
         Some(value) => (
             protected_subjects(sensitive_fields, blob_fields, value),
@@ -541,9 +546,22 @@ pub async fn insert_parked_delivery_holding_blobs(
     };
 
     let mut tx = pool.begin().await?;
-    if lock_and_check_subjects_forgotten_since(&mut tx, bounded_context, subjects, first_failed_at)
+    let forgotten = if !subjects.is_empty() {
+        lock_and_check_subjects_forgotten_since(&mut tx, bounded_context, subjects, first_failed_at)
+            .await?
+    } else if !subject_keys.is_empty() {
+        mentioned_subject_forgotten_since(
+            &mut tx,
+            bounded_context,
+            &subject_keys,
+            request_json,
+            first_failed_at,
+        )
         .await?
-    {
+    } else {
+        false
+    };
+    if forgotten {
         tx.rollback().await?;
         return Ok(None);
     }
@@ -1324,6 +1342,35 @@ pub(super) fn json_mentions(json: &serde_json::Value, value: &str) -> bool {
     }
 }
 
+/// Collects every distinct leaf scalar from `json` (`String`, `Number`, and
+/// `Bool`, matching [`json_mentions`] semantics and ignoring `Null`) using an
+/// explicit stack so deeply nested JSON cannot overflow the call stack.
+pub(super) fn collect_json_mentions(json: &serde_json::Value) -> Vec<String> {
+    let mut mentions = std::collections::BTreeSet::new();
+    let mut stack = vec![json];
+    while let Some(value) = stack.pop() {
+        match value {
+            serde_json::Value::String(s) => {
+                mentions.insert(s.clone());
+            }
+            serde_json::Value::Number(n) => {
+                mentions.insert(n.to_string());
+            }
+            serde_json::Value::Bool(b) => {
+                mentions.insert(b.to_string());
+            }
+            serde_json::Value::Array(items) => {
+                stack.extend(items);
+            }
+            serde_json::Value::Object(fields) => {
+                stack.extend(fields.values());
+            }
+            serde_json::Value::Null => {}
+        }
+    }
+    mentions.into_iter().collect()
+}
+
 /// `discardParkedDelivery`'s own write, and `retryParkedDelivery`'s own
 /// success path (a delivery that finally landed is no longer "stuck",
 /// so it leaves this table the same way a resolved
@@ -1846,4 +1893,44 @@ pub(super) async fn catch_up_cross_context_route_locked(
         retry_first_failed_at = None;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{collect_json_mentions, json_mentions};
+
+    #[test]
+    fn collect_json_mentions_matches_json_mentions_and_deduplicates() {
+        let value = serde_json::json!({
+            "user": "u-1",
+            "dup": "u-1",
+            "num": 42,
+            "neg": -7,
+            "flag": true,
+            "flag_str": "true",
+            "empty": null,
+            "nested": [
+                { "inner": "leaf-a", "count": 42 },
+                ["leaf-b", false, null]
+            ]
+        });
+        let collected = collect_json_mentions(&value);
+        assert_eq!(
+            collected,
+            vec!["-7", "42", "false", "leaf-a", "leaf-b", "true", "u-1"]
+        );
+        for candidate in &collected {
+            assert!(json_mentions(&value, candidate), "{candidate}");
+        }
+        assert!(!json_mentions(&value, "null"));
+        assert!(!json_mentions(&value, "user"));
+        assert!(!json_mentions(&value, "missing"));
+
+        assert!(collect_json_mentions(&serde_json::Value::Null).is_empty());
+        assert_eq!(
+            collect_json_mentions(&serde_json::json!("bare-scalar")),
+            vec!["bare-scalar"]
+        );
+        assert_eq!(collect_json_mentions(&serde_json::json!(99)), vec!["99"]);
+    }
 }

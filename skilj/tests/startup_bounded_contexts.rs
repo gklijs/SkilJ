@@ -1891,6 +1891,26 @@ async fn claimable_definition(
     .unwrap()
 }
 
+/// The catalog's view of `encryption_keys_by_subject`: access method, key
+/// columns, uniqueness, validity and whether it has a predicate.
+async fn subject_index_definition(
+    pool: &Pool,
+    name: &str,
+) -> (String, Vec<String>, bool, bool, bool) {
+    sqlx::query_as(
+        "SELECT am.amname::text, \
+                ARRAY(SELECT a.attname::text FROM unnest(x.indkey::int2[]) WITH ORDINALITY k(attnum, ord) \
+                      JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum ORDER BY k.ord), \
+                x.indisunique, x.indisvalid, x.indpred IS NOT NULL \
+           FROM pg_index x JOIN pg_class c ON c.oid = x.indexrelid JOIN pg_am am ON am.oid = c.relam \
+          WHERE x.indexrelid = to_regclass($1)",
+    )
+    .bind(format!("\"bc_{name}\".encryption_keys_by_subject"))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 /// An open transaction with an uncommitted deadline in the bounded
 /// context: a concurrent build or drop waits for it, in a phase the test
 /// can see.
@@ -2043,6 +2063,66 @@ fn deadline_poll_uses_deadlines_claimable() {
         let plan = plan.to_string();
         assert!(plan.contains("\"Index Name\":\"deadlines_claimable\""), "{plan}");
         assert!(!plan.contains("\"Node Type\":\"Seq Scan\""), "{plan}");
+    });
+}
+
+/// CODE-5: forgotten-subject queries and `FOR SHARE` park checks read
+/// `encryption_keys` through `encryption_keys_by_subject`, never a Seq Scan
+/// (since `encryption_keys_unique_active` is partial `WHERE status = 'active'`).
+#[test]
+fn forgotten_subject_queries_use_encryption_keys_by_subject() {
+    runtime().block_on(async {
+        let Some((database_url, pool)) = test_database().await else {
+            return;
+        };
+        let _serial = SERIAL.lock().await;
+        let mut contexts = Contexts::new(&database_url);
+        let name = contexts.seed(&pool).await;
+        let schema = format!("\"bc_{name}\"");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.encryption_keys (subject_key, subject_value, status, created_at, destroyed_at) \
+             SELECT CASE WHEN g % 2 = 0 THEN 'user' ELSE 'tenant' END, 'u-' || g, 'active', now(), NULL \
+               FROM generate_series(1, 5000) g; \
+             INSERT INTO {schema}.encryption_keys (subject_key, subject_value, status, created_at, destroyed_at) \
+             SELECT CASE WHEN g % 2 = 0 THEN 'user' ELSE 'tenant' END, 'u-' || g, 'destroyed', now(), now() \
+               FROM generate_series(5001, 10000) g; \
+             ANALYZE {schema}.encryption_keys;"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let lock_query = db::lock_subject_keys_sql(&schema)
+            .replace("$1", "'user'")
+            .replace("$2", "'u-6000'");
+        let forgotten_query = db::subject_forgotten_since_sql(&schema)
+            .replace("$1", "'user'")
+            .replace("$2", "'u-6000'")
+            .replace("$3", "(now() - interval '1 hour')");
+        let mentioned_query = db::mentioned_subject_keys_sql(&schema)
+            .replace("$1", "ARRAY['user']::text[]")
+            .replace("$2", "ARRAY['u-6000', 'u-6002', 'other']::text[]");
+
+        for (label, query) in [
+            ("lock_subject_keys_sql", lock_query),
+            ("subject_forgotten_since_sql", forgotten_query),
+            ("mentioned_subject_keys_sql", mentioned_query),
+        ] {
+            let (plan,): (serde_json::Value,) =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN (FORMAT JSON) {query}")))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let plan = plan.to_string();
+            assert!(
+                plan.contains("\"Index Name\":\"encryption_keys_by_subject\""),
+                "{label}: {plan}"
+            );
+            assert!(
+                !plan.contains("\"Node Type\":\"Seq Scan\""),
+                "{label}: {plan}"
+            );
+        }
     });
 }
 
@@ -2528,6 +2608,196 @@ fn a_foreign_index_is_left_alone() {
             .0
             .shutdown(std::time::Duration::from_secs(20))
             .await;
+    });
+}
+
+/// CODE-5: missing `encryption_keys_by_subject` is reported as `lazy`
+/// (`SHARE UPDATE EXCLUSIVE`), skipped at `Refuse` startup and built by the
+/// background task, built concurrently by `Skilj::build()` and `migrate`,
+/// and left alone when a foreign index sits under that name.
+#[test]
+fn encryption_keys_by_subject_is_built_concurrently_and_foreign_left_alone() {
+    runtime().block_on(async {
+        let Some((database_url, pool)) = test_database().await else {
+            return;
+        };
+        let _serial = SERIAL.lock().await;
+        let mut contexts = Contexts::new(&database_url);
+        let name = contexts.seed(&pool).await;
+        let schema = format!("\"bc_{name}\"");
+
+        // Provisioning creates the non-partial index directly.
+        assert_eq!(
+            subject_index_definition(&pool, &name).await,
+            (
+                "btree".to_string(),
+                vec!["subject_key".to_string(), "subject_value".to_string()],
+                false,
+                true,
+                false,
+            )
+        );
+        assert!(!db::pending_concurrent_index_work(&pool)
+            .await
+            .unwrap()
+            .contains(&name));
+
+        let drop_index = || {
+            let pool = &pool;
+            let schema = &schema;
+            async move {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DROP INDEX IF EXISTS {schema}.encryption_keys_by_subject"
+                )))
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        };
+
+        // 1. Missing index: pending work, preflight lazy + SHARE UPDATE EXCLUSIVE,
+        //    Refuse starts without building, background task builds it concurrently.
+        drop_index().await;
+        assert!(db::pending_concurrent_index_work(&pool)
+            .await
+            .unwrap()
+            .contains(&name));
+        let report = skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            report.verdict,
+            skilj::preflight::Verdict::UpToDate,
+            "{report}"
+        );
+        let bc = report_for(&report, &name);
+        assert!(!bc.needs_upgrade(), "{bc:?}");
+        assert_eq!(
+            bc.lazy,
+            ["index encryption_keys_by_subject on encryption_keys".to_string()]
+        );
+        assert!(
+            bc.locks
+                .iter()
+                .any(|l| l.table == "encryption_keys" && l.mode == "SHARE UPDATE EXCLUSIVE"),
+            "{bc:?}"
+        );
+        assert!(
+            report
+                .to_string()
+                .contains("builds index encryption_keys_by_subject concurrently"),
+            "{report}"
+        );
+
+        let skilj = index_builder(&database_url)
+            .schema_changes(skilj::SchemaChanges::Refuse)
+            .build()
+            .await
+            .unwrap()
+            .0;
+        skilj.shutdown(std::time::Duration::from_secs(20)).await;
+        assert_eq!(
+            index_of(&pool, &name, "encryption_keys_by_subject").await,
+            None
+        );
+
+        let skilj = index_builder(&database_url)
+            .schema_changes(skilj::SchemaChanges::Refuse)
+            .concurrent_index_interval(Some(std::time::Duration::from_secs(1)))
+            .build()
+            .await
+            .unwrap()
+            .0;
+        let mut built = false;
+        for _ in 0..100 {
+            if index_of(&pool, &name, "encryption_keys_by_subject")
+                .await
+                .is_some_and(|(_, valid)| valid)
+            {
+                built = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        skilj.shutdown(std::time::Duration::from_secs(20)).await;
+        assert!(
+            built,
+            "the background task did not build encryption_keys_by_subject"
+        );
+        assert_eq!(
+            subject_index_definition(&pool, &name).await,
+            (
+                "btree".to_string(),
+                vec!["subject_key".to_string(), "subject_value".to_string()],
+                false,
+                true,
+                false,
+            )
+        );
+        assert!(!db::pending_concurrent_index_work(&pool)
+            .await
+            .unwrap()
+            .contains(&name));
+
+        // 2. Default-mode Skilj::build() builds it concurrently.
+        drop_index().await;
+        let skilj = index_builder(&database_url).build().await.unwrap().0;
+        skilj.shutdown(std::time::Duration::from_secs(20)).await;
+        assert_eq!(
+            index_of(&pool, &name, "encryption_keys_by_subject")
+                .await
+                .map(|(_, valid)| valid),
+            Some(true)
+        );
+
+        // 3. preflight::migrate builds it concurrently.
+        drop_index().await;
+        skilj::preflight::migrate(&database_url, &skilj::preflight::MigrateOptions::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            index_of(&pool, &name, "encryption_keys_by_subject")
+                .await
+                .map(|(_, valid)| valid),
+            Some(true)
+        );
+
+        // 4. A foreign (partial) index under that name is left alone.
+        drop_index().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE INDEX encryption_keys_by_subject ON {schema}.encryption_keys \
+             (subject_key, subject_value) WHERE status = 'active'"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before = index_of(&pool, &name, "encryption_keys_by_subject").await;
+        assert!(!db::pending_concurrent_index_work(&pool)
+            .await
+            .unwrap()
+            .contains(&name));
+        let skilj = index_builder(&database_url).build().await.unwrap().0;
+        skilj.shutdown(std::time::Duration::from_secs(20)).await;
+        skilj::preflight::migrate(&database_url, &skilj::preflight::MigrateOptions::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            index_of(&pool, &name, "encryption_keys_by_subject").await,
+            before
+        );
+        let report = skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+            .await
+            .unwrap();
+        let bc = report_for(&report, &name);
+        assert!(!bc.needs_upgrade(), "{bc:?}");
+        assert!(bc.lazy.is_empty(), "{bc:?}");
+        assert!(bc.locks.is_empty(), "{bc:?}");
+        assert!(
+            bc.unexpected.contains(
+                &"index encryption_keys_by_subject on encryption_keys foreign".to_string()
+            ),
+            "{bc:?}"
+        );
     });
 }
 

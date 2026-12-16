@@ -390,14 +390,13 @@ pub(super) async fn provision_bounded_context_schema(
     )))
     .execute(&mut **tx)
     .await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE UNIQUE INDEX encryption_keys_unique_active ON {schema}.encryption_keys \
-         (subject_key, subject_value) WHERE status = 'active'"
-    )))
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(sqlx::AssertSqlSafe(encryption_keys_master_key_index_ddl(
-        &schema,
+         (subject_key, subject_value) WHERE status = 'active';
+         {};
+         {}",
+        encryption_keys_master_key_index_ddl(&schema),
+        super::concurrent_indexes::ENCRYPTION_KEYS_BY_SUBJECT.create_sql(&schema, false),
     )))
     .execute(&mut **tx)
     .await?;
