@@ -117,7 +117,7 @@ entry = [
 ]
 file = [
   { path = "skilj/src/lib.rs", lines = 4262 },
-  { path = "skilj-core/src/event_store/mod.rs", lines = 3370 },
+  { path = "skilj-core/src/event_store/mod.rs", lines = 3334 },
   { path = "skilj-core/src/db/commands.rs", lines = 2587 },
   { path = "skilj-core/src/db/events.rs", lines = 2195 },
   { path = "skilj-core/src/db/schema.rs", lines = 2010 },

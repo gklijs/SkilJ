@@ -58,6 +58,7 @@ pub mod shared;
 pub mod slow_command;
 #[doc(hidden)]
 pub mod template_cache;
+mod token_access;
 #[doc(hidden)]
 pub mod wire_time;
 

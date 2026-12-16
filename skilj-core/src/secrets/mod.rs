@@ -46,13 +46,15 @@ use crate::shared::try_generate_token_id;
 /// The `encryption_keys.subject_key` namespace every secret version's
 /// `DataKey` lives under. **Reserved**: [`is_reserved_subject_key`] is
 /// checked wherever anything else could reach a key in this namespace -
-/// registering a `SensitiveField` (`event_store::register_event_type`/
-/// `register_command_type`), `event_store::forget_subject` and the public
-/// `db::destroy_encryption_key` - so an application's sensitive field can
-/// never provision or share a secret's key, and an admin's `forgetSubject`
-/// can never destroy one behind `secret_versions`' back (which would leave a
-/// version `active` whose key is gone). Only this module's own rotation and
-/// revocation shred a secret's key.
+/// registering a `SensitiveField` or `BlobField` (`event_store::register_event_type`/
+/// `register_command_type`, `blob::validate_blob_fields`), REST blob upload
+/// (`POST /v1/blobs/{boundedContext}` and `db::upload_blob`),
+/// `event_store::forget_subject` and the public `db::get_or_create_encryption_key`/
+/// `db::get_active_data_key`/`db::destroy_encryption_key` - so an application's
+/// sensitive field or blob can never provision or share a secret's key, and an
+/// admin's `forgetSubject` can never destroy one behind `secret_versions`' back
+/// (which would leave a version `active` whose key is gone). Only this module's
+/// own rotation and revocation shred a secret's key.
 pub const SUBJECT_KEY: &str = "secret";
 
 /// Whether `subject_key` is the namespace secrets own ([`SUBJECT_KEY`]).

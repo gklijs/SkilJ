@@ -6562,6 +6562,8 @@ rule ArchiveBoundedContext {
     when: ArchiveBoundedContext(access_mapping, bounded_context)
     requires: access_mapping.status = active
     requires: access_mapping.level = admin
+    -- Archiving stops the bounded context for every owner, so scoped admins cannot archive it.
+    requires: access_mapping.scope = null
     requires: access_mapping.bounded_context = bounded_context
     requires: bounded_context.status = active
 
@@ -6594,12 +6596,12 @@ rule ArchiveBoundedContext {
 --
 -- Superadmin-gated rather than grant-gated, unlike ArchiveBoundedContext
 -- directly above, and that difference is the point rather than an
--- oversight. An admin-level RoleAccessMapping authorises everything that
--- happens inside its context, up to and including stopping it - but not
--- ending it. Deleting a context is not an operation within that context;
--- it is an operation on the set of contexts a deployment has, the same
--- kind of thing AddBoundedContext and ListBoundedContexts are, and gated
--- the same way for the same reason.
+-- oversight. An unscoped admin-level RoleAccessMapping authorises
+-- everything that happens inside its context, up to and including stopping
+-- it - but not ending it. Deleting a context is not an operation within
+-- that context; it is an operation on the set of contexts a deployment has,
+-- the same kind of thing AddBoundedContext and ListBoundedContexts are, and
+-- gated the same way for the same reason.
 --
 -- Everything scoped to the deleted context ceases to exist with it: its
 -- EventTypes and CommandTypes, its Commands and Events, its Projections
@@ -6670,8 +6672,8 @@ rule ArchiveBoundedContext {
 -- data to take.
 --
 -- One consequence of requiring archived first is worth saying plainly.
--- ArchiveBoundedContext needs an admin-level grant on its target, so a
--- context created and never granted to anyone - the permanently inert
+-- ArchiveBoundedContext needs an unscoped admin-level grant on its target,
+-- so a context created and never granted to anyone - the permanently inert
 -- state the note above AddBoundedContext describes - cannot be archived,
 -- and therefore cannot be deleted either. Getting rid of a mistake still
 -- starts with GrantRoleAccessMapping.
@@ -11996,10 +11998,11 @@ surface BoundedContextArchival {
     provides:
         ArchiveBoundedContext(access_mapping, bounded_context: BoundedContext)
             when bounded_context = access_mapping.bounded_context
+                and access_mapping.scope = null
                 and bounded_context.status = active
 
     @guarantee GrantScopedToBoundedContext
-        -- An admin-level grant only authorises archiving its own
+        -- An unscoped admin-level grant only authorises archiving its own
         -- bounded context, never another one.
 }
 
@@ -12015,7 +12018,7 @@ surface BoundedContextDeletion {
         -- contexts a deployment has, not one within a context, so it is
         -- gated by Role.superadmin rather than by a per-context
         -- RoleAccessMapping - a deliberately higher bar than
-        -- BoundedContextArchival's, which an admin-level grant reaches.
+        -- BoundedContextArchival's, which an unscoped admin-level grant reaches.
 
     @guidance
         -- GraphQL only, and separate from BoundedContextArchival despite
@@ -12773,11 +12776,16 @@ entity Blob {
     grace_from: Timestamp
 }
 
--- Who may upload is a Role whose grant holds the blob-upload capability, or a
--- writing token (direct creation, external event or command) whose type
--- declares a blob field for the subject named; may_upload_blob is that black
--- box. Who may read is whoever can read a record referencing it with that
--- field visible, the same rendering every read already performs, and an event
+-- Who may upload is a Role whose grant holds the blob-upload capability
+-- (when at least one registered EventType or CommandType declares a matching
+-- BlobField), or an active, opted-in writing token (direct creation, external
+-- event or command) whose type declares a matching BlobField, with subject
+-- bounds (non-reserved subject_key 1..=256 and subject_value 1..=1024, no
+-- control chars) and owner-scope match enforced when the subject is tied to
+-- owner_tag_key; may_upload_blob is that black box. Who may read is whoever
+-- can read a record referencing it with that field visible (events for any
+-- active grant with visibility, commands only for Admin grants matching
+-- FetchCommands), the same rendering every read already performs, and an event
 -- read token never decrypts; everyone else is told it doesn't exist. A Role
 -- and a token are different callers, so each has its own surface below; the
 -- two provide the same actions and share the rules.
@@ -12816,8 +12824,12 @@ surface TokenBlobTransfer {
 rule UploadBlob {
     when: UploadBlob(caller, bounded_context, sha256, size, media_type, subject_key?, subject_value?)
     -- A Role without the capability is refused with blob_upload_not_allowed,
-    -- and a blob over config.max_blob_bytes with blob_too_large.
-    requires: may_upload_blob(caller, bounded_context, subject_key)
+    -- revoked/disabled writing tokens with token_not_active / *_not_allowed,
+    -- malformed subjects with invalid_request, reserved subject keys with
+    -- subject_key_reserved, cross-tenant subject values with
+    -- grant_scope_mismatch, and a blob over config.max_blob_bytes with
+    -- blob_too_large.
+    requires: may_upload_blob(caller, bounded_context, subject_key, subject_value)
     requires: bounded_context.status = active
     requires: size <= config.max_blob_bytes
     ensures:

@@ -474,9 +474,12 @@ pub enum Error {
     #[error("this grant's access level is too low for this action")]
     InsufficientAccessLevel,
 
-    /// Shared schema or projection rebuild changes need an admin grant
-    /// with no owner scope; they can change every owner's field policy.
-    #[error("schema and projection rebuild changes require an unscoped admin grant")]
+    /// Shared schema, projection rebuild, or bounded-context archival changes
+    /// need an admin grant with no owner scope; they affect every owner in the
+    /// bounded context.
+    #[error(
+        "schema, projection rebuild, and bounded-context archival changes require an unscoped admin grant"
+    )]
     UnscopedAdminRequired,
 
     /// This RoleAccessMapping is scoped to a different bounded context.

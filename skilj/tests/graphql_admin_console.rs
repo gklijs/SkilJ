@@ -567,3 +567,110 @@ fn a_non_superadmin_cannot_tell_existing_bounded_contexts_from_missing_ones() {
         assert_eq!(answers[0], answers[1]);
     });
 }
+
+#[test]
+fn archive_bounded_context_requires_an_unscoped_admin_grant() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool) = setup().await;
+        let router = skilj.graphql_router().await.unwrap();
+
+        let now = jiff::Timestamp::now();
+        let bc_name = unique_name("shared_tenant");
+        let bc = skilj_core::event_store::BoundedContext {
+            name: bc_name.clone(),
+            status: skilj_core::event_store::BoundedContextStatus::Active,
+            created_at: now,
+            created_by: skilj_core::bootstrap::ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+
+        let insert_admin = |prefix: &str, scope: Option<&str>| {
+            let pool = pool.clone();
+            let bc = bc.clone();
+            let scope = scope.map(str::to_string);
+            let name = prefix.to_string();
+            let subject = unique_name(prefix);
+            async move {
+                let role = skilj_core::access_control::Role {
+                    identity_subject_key: None,
+                    id: generate_token_id(),
+                    external_subject: subject.clone(),
+                    name,
+                    superadmin: false,
+                    status: skilj_core::access_control::RoleStatus::Active,
+                    created_at: now,
+                    revoked_at: None,
+                };
+                skilj_core::db::insert_role(&pool, &role).await.unwrap();
+                let mapping = skilj_core::access_control::RoleAccessMapping {
+                    role,
+                    bounded_context: bc,
+                    level: skilj_core::access_control::AccessLevel::Admin,
+                    can_read_sensitive: false,
+                    scope,
+                    capabilities: Default::default(),
+                    delegable: Default::default(),
+                    status: skilj_core::access_control::RoleStatus::Active,
+                    created_at: now,
+                    revoked_at: None,
+                };
+                skilj_core::db::insert_role_access_mapping(&pool, &mapping)
+                    .await
+                    .unwrap();
+                sign_jwt(&subject)
+            }
+        };
+
+        let scoped_jwt = insert_admin("scoped_admin", Some("tenant-a")).await;
+        let unscoped_jwt = insert_admin("unscoped_admin", None).await;
+
+        let response = graphql_request(
+            &router,
+            Some(&scoped_jwt),
+            "mutation($name: String!) { archiveBoundedContext(name: $name) { status } }",
+            json!({ "name": bc_name }),
+        )
+        .await;
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "unscoped_admin_required",
+            "{response}"
+        );
+        assert_eq!(
+            skilj_core::db::get_bounded_context(&pool, &bc_name)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            skilj_core::event_store::BoundedContextStatus::Active
+        );
+
+        let response = graphql_request(
+            &router,
+            Some(&unscoped_jwt),
+            "mutation($name: String!) { archiveBoundedContext(name: $name) { status } }",
+            json!({ "name": bc_name }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response}");
+        assert_eq!(
+            response["data"]["archiveBoundedContext"]["status"],
+            "ARCHIVED"
+        );
+        assert_eq!(
+            skilj_core::db::get_bounded_context(&pool, &bc_name)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            skilj_core::event_store::BoundedContextStatus::Archived
+        );
+        drop(router);
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+    });
+}

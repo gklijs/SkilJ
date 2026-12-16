@@ -415,10 +415,11 @@ pub fn list_bounded_contexts(
 }
 
 /// See `rule ArchiveBoundedContext`. Reuses
-/// `access_control::Error::{GrantNotActive,InsufficientAccessLevel,GrantBoundedContextMismatch}`
-/// for the first three `requires` - same grant-shape checks
-/// `revoke_token` makes, just against a `BoundedContext` instead of an
-/// `AccessToken` - and `event_store::Error::BoundedContextArchived` for
+/// `access_control::Error::{GrantNotActive,InsufficientAccessLevel,UnscopedAdminRequired,GrantBoundedContextMismatch}`
+/// for the grant `requires` - same unscoped-admin shape checks
+/// `register_event_type` and `register_projection` make (archiving stops
+/// writes for every owner, so a tenant-scoped admin cannot archive a shared
+/// context) - and `event_store::Error::BoundedContextArchived` for
 /// "already archived", the same rejection every other rule in this
 /// codebase uses for that state. `bounded_context != admin` is this
 /// module's own `Error::CannotArchiveAdminContext` - see
@@ -433,6 +434,9 @@ pub fn archive_bounded_context(
     }
     if access_mapping.level != AccessLevel::Admin {
         return Err(crate::access_control::Error::InsufficientAccessLevel.into());
+    }
+    if access_mapping.scope.is_some() {
+        return Err(crate::access_control::Error::UnscopedAdminRequired.into());
     }
     if !access_mapping.bounded_context.same_as(bounded_context) {
         return Err(crate::access_control::Error::GrantBoundedContextMismatch.into());

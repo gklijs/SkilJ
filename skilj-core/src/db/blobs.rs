@@ -1191,8 +1191,10 @@ fn rendered_shows_blob(rendered: &str, id: &str) -> bool {
 }
 
 /// Whether a Role with `mapping` in the blob's bounded context may download
-/// it (docs/architecture.md §239): it can read at least one event or
-/// command referencing the blob with that field visible - owner scope,
+/// it (docs/architecture.md §239, §274): `mapping` and its `Role` must be
+/// active and scoped to `bounded_context`, and the Role must be able to read
+/// at least one event or command (`AccessLevel::Admin` only, matching
+/// `fetchCommands`) referencing the blob with that field visible - owner scope,
 /// private-field grants - and, for a blob with a subject, may read that
 /// subject's sensitive fields. A blob nothing references yet is nobody's to
 /// read. The caller answers a refusal as it answers a blob that doesn't
@@ -1203,6 +1205,12 @@ pub async fn blob_access_for_mapping(
     id: &str,
     mapping: &RoleAccessMapping,
 ) -> crate::error::Result<bool> {
+    if mapping.status != RoleStatus::Active
+        || mapping.role.status != RoleStatus::Active
+        || mapping.bounded_context.name != bounded_context
+    {
+        return Ok(false);
+    }
     let Some(record) = get_blob(pool, bounded_context, id).await? else {
         return Ok(false);
     };
@@ -1235,17 +1243,21 @@ pub async fn blob_access_for_mapping(
                         crate::event_store::render_event(&event, mapping, &no_key, &grants)
                     })
             } else if let Some(command_id) = command_id {
-                get_command_by_id(pool, bounded_context, *command_id)
-                    .await?
-                    .filter(|command| {
-                        crate::event_store::command_owner_scope_satisfied(
-                            command,
-                            mapping.scope.as_deref(),
-                        )
-                    })
-                    .map(|command| {
-                        crate::event_store::render_command(&command, mapping, &no_key, &grants)
-                    })
+                if mapping.level == AccessLevel::Admin {
+                    get_command_by_id(pool, bounded_context, *command_id)
+                        .await?
+                        .filter(|command| {
+                            crate::event_store::command_owner_scope_satisfied(
+                                command,
+                                mapping.scope.as_deref(),
+                            )
+                        })
+                        .map(|command| {
+                            crate::event_store::render_command(&command, mapping, &no_key, &grants)
+                        })
+                } else {
+                    None
+                }
             } else {
                 None
             };
