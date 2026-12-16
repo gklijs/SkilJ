@@ -525,10 +525,41 @@ impl ScheduleDeadlineDispatcher for SchedulesSensitive {
     }
 }
 
-/// Stores a sensitive `SendReminder` deadline, optionally destroys customer
-/// `c-1`'s key after it was stored, and fires it. Returns how many times
-/// `decide` ran, the row's status and its payload afterwards.
-async fn fire_sensitive(pool: &Pool, forget_after_storing: bool) -> (usize, String, String) {
+/// Schedules one deadline whose target payload carries only a subject-encrypted
+/// blob field for customer `c-1` (CODE-3).
+struct SchedulesBlobSubject {
+    info: ScheduleDeadlineInfo,
+    fire_at: jiff::Timestamp,
+}
+
+impl ScheduleDeadlineDispatcher for SchedulesBlobSubject {
+    fn schedules(&self) -> Vec<ScheduleDeadlineInfo> {
+        vec![self.info]
+    }
+    fn schedule(
+        &self,
+        _schedule_name: &str,
+        _source_payload_json: &str,
+    ) -> Option<Result<Option<ErasedDeadlineSpec>, serde_json::Error>> {
+        Some(Ok(Some(ErasedDeadlineSpec {
+            fire_at: self.fire_at,
+            expires_at: None,
+            tags: Vec::new(),
+            payload_json: r#"{"customer_id":"c-1","doc":{"$blob":"b1","sha256":"aa","size":1,"media_type":"text/plain"}}"#.to_string(),
+            recurrence: None,
+        })))
+    }
+}
+
+/// Shared implementation for [`fire_sensitive`] and [`fire_blob_subject`].
+async fn fire_protected(
+    pool: &Pool,
+    forget_after_storing: bool,
+    schema: &str,
+    sensitive_fields: Vec<skilj_core::shared::SensitiveField>,
+    blob_fields: Vec<skilj_core::blob::BlobField>,
+    schedule: impl FnOnce(ScheduleDeadlineInfo, jiff::Timestamp) -> Box<dyn ScheduleDeadlineDispatcher>,
+) -> (usize, String, String) {
     let bc = seed_bounded_context(pool).await;
     let placed = seed_event_type(pool, &bc).await;
     append(pool, &placed).await;
@@ -537,18 +568,13 @@ async fn fire_sensitive(pool: &Pool, forget_after_storing: bool) -> (usize, Stri
         &skilj_core::event_store::CommandType {
             bounded_context: bc.clone(),
             name: "SendReminder".to_string(),
-            schema: r#"{"properties":{"customer_id":{"type":"string"},"email":{"type":"string"}}}"#
-                .to_string(),
+            schema: schema.to_string(),
             schema_version: 1,
             tag_mappings: Vec::new(),
             owner_tag_key: None,
-            sensitive_fields: vec![skilj_core::shared::SensitiveField::new(
-                "email",
-                "customer",
-                "customer_id",
-            )],
+            sensitive_fields,
             private_fields: Vec::new(),
-            blob_fields: Vec::new(),
+            blob_fields,
             rest_trigger_allowed: true,
         },
     )
@@ -556,12 +582,10 @@ async fn fire_sensitive(pool: &Pool, forget_after_storing: bool) -> (usize, Stri
     .unwrap();
     let name: &'static str = Box::leak(bc.name.clone().into_boxed_str());
     let fire_at = test_now() - jiff::SignedDuration::from_mins(1);
-    let schedules = SchedulesSensitive {
-        info: schedule_info(name),
-        fire_at,
-    };
+    let info = schedule_info(name);
+    let schedules = schedule(info, fire_at);
     let cache = skilj_core::event_cache::EventCache::new(0);
-    db::catch_up_schedule_deadline(pool, &schedules.info, &schedules, &cache)
+    db::catch_up_schedule_deadline(pool, &info, schedules.as_ref(), &cache)
         .await
         .unwrap();
     if forget_after_storing {
@@ -604,6 +628,43 @@ async fn fire_sensitive(pool: &Pool, forget_after_storing: bool) -> (usize, Stri
     (dispatcher.calls().len(), status, payload)
 }
 
+/// Stores a sensitive `SendReminder` deadline, optionally destroys customer
+/// `c-1`'s key after it was stored, and fires it. Returns how many times
+/// `decide` ran, the row's status and its payload afterwards.
+async fn fire_sensitive(pool: &Pool, forget_after_storing: bool) -> (usize, String, String) {
+    fire_protected(
+        pool,
+        forget_after_storing,
+        r#"{"properties":{"customer_id":{"type":"string"},"email":{"type":"string"}}}"#,
+        vec![skilj_core::shared::SensitiveField::new(
+            "email",
+            "customer",
+            "customer_id",
+        )],
+        Vec::new(),
+        |info, fire_at| Box::new(SchedulesSensitive { info, fire_at }),
+    )
+    .await
+}
+
+/// Stores a subject-encrypted-blob-only `SendReminder` deadline, optionally
+/// destroys customer `c-1`'s key after it was stored, and fires it.
+async fn fire_blob_subject(pool: &Pool, forget_after_storing: bool) -> (usize, String, String) {
+    fire_protected(
+        pool,
+        forget_after_storing,
+        r#"{"properties":{"customer_id":{"type":"string"},"doc":{"type":"object"}}}"#,
+        Vec::new(),
+        vec![skilj_core::blob::BlobField::with_subject(
+            "doc",
+            "customer",
+            "customer_id",
+        )],
+        |info, fire_at| Box::new(SchedulesBlobSubject { info, fire_at }),
+    )
+    .await
+}
+
 /// Audit 2026-11-30: a deadline stored before its subject was forgotten is
 /// resolved `forgotten` with its payload cleared when it comes up to fire,
 /// instead of submitting the forgotten values under a fresh key.
@@ -628,6 +689,35 @@ fn a_deadline_whose_subject_was_not_forgotten_still_fires() {
             return;
         };
         let (decisions, status, _) = fire_sensitive(&pool, false).await;
+        assert_eq!(decisions, 1);
+        assert_eq!(status, "fired");
+    });
+}
+
+/// CODE-3: a deadline targeting a `CommandType` declaring only
+/// `BlobField::with_subject(...)` is resolved `forgotten` with its payload
+/// cleared when its subject was forgotten since it was stored.
+#[test]
+fn a_blob_subject_deadline_whose_subject_was_forgotten_since_it_was_stored_is_not_fired() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let (decisions, status, payload) = fire_blob_subject(&pool, true).await;
+        assert_eq!(decisions, 0);
+        assert_eq!(status, "forgotten");
+        assert_eq!(payload, "{}");
+    });
+}
+
+/// CODE-3: the same blob-subject deadline with its subject untouched still fires.
+#[test]
+fn a_blob_subject_deadline_whose_subject_was_not_forgotten_still_fires() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let (decisions, status, _) = fire_blob_subject(&pool, false).await;
         assert_eq!(decisions, 1);
         assert_eq!(status, "fired");
     });

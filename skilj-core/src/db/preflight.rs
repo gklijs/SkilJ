@@ -1796,6 +1796,13 @@ mod tests {
             ))
         );
         assert_eq!(
+            concurrent_index_work("index encryption_keys_by_subject on encryption_keys"),
+            Some((
+                "encryption_keys",
+                "builds index encryption_keys_by_subject concurrently".to_string()
+            ))
+        );
+        assert_eq!(
             concurrent_index_work("column event_types.registered_by_version bigint null"),
             None
         );

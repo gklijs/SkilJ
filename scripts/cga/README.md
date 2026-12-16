@@ -341,3 +341,16 @@ query and `filter_and_hold_blobs_for_pin` loop in `db/blobs.rs`, the
 paths. These remain potential panics, not a claim that they cannot occur; no
 production `unwrap`, `expect`, unchecked indexing or unsafe code is added.
 Tool, configuration, lockfile and the 3,354 analysis gaps are unchanged.
+
+Issue #288's parked-delivery follow-ups review and re-record the baseline: 24
+finding identities new, 17 gone, 7,057 to 7,067 potential panic occurrences.
+The new paths are `mentioned_subject_forgotten_since`'s SQLx query, binds,
+transaction deref, and `BTreeSet`/`Vec` drops in `db/encryption_keys.rs` and
+`db/routes.rs`, the extracted `subject_forgotten_since_sql`/`lock_subject_keys_sql`
+queries replacing the inline `format!` spans in `db/encryption_keys.rs`, the
+generalized `pg_class` array query and `Option::map_or` predicate formatting in
+`db/concurrent_indexes.rs`, the batched `sqlx::raw_sql` index execution in
+`db/schema.rs`, and `Vec::extend_desugared`/`format` drop in `alloc`. These remain
+potential panics, not a claim that they cannot occur; no production `unwrap`,
+`expect`, unchecked indexing or unsafe code is added. Tool, configuration,
+lockfile and the 3,354 analysis gaps are unchanged.

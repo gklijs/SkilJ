@@ -4,6 +4,28 @@ use super::*;
 
 // --- EncryptionKey ---
 
+/// Distinct non-reserved `subject_key` namespaces declared across
+/// `sensitive_fields` and subject-encrypted `blob_fields`.
+pub(super) fn protected_subject_keys(
+    sensitive_fields: &[SensitiveField],
+    blob_fields: &[crate::blob::BlobField],
+) -> Vec<String> {
+    let mut keys = std::collections::BTreeSet::new();
+    for sf in sensitive_fields {
+        if !secrets::is_reserved_subject_key(&sf.subject_key) {
+            keys.insert(sf.subject_key.clone());
+        }
+    }
+    for bf in blob_fields {
+        if let Some(subject_key) = &bf.subject_key {
+            if !secrets::is_reserved_subject_key(subject_key) {
+                keys.insert(subject_key.clone());
+            }
+        }
+    }
+    keys.into_iter().collect()
+}
+
 /// Every distinct `(subject_key, subject_value)` pair the parsed `payload`
 /// names through either `sensitive_fields` or subject-encrypted `blob_fields`.
 pub(super) fn protected_subjects(
@@ -34,6 +56,52 @@ pub(super) fn try_protected_subjects(
     Ok(protected_subjects(sensitive_fields, blob_fields, &parsed))
 }
 
+/// Query used by [`payload_subject_forgotten_since`] to check whether a
+/// subject's key in `schema` (an already-quoted identifier) was destroyed at
+/// or after `$3`. Public, hidden, so tests can `EXPLAIN` this exact query.
+#[doc(hidden)]
+pub fn subject_forgotten_since_sql(schema: &str) -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \
+         WHERE subject_key = $1 AND subject_value = $2 \
+           AND status = 'destroyed' AND destroyed_at >= $3)"
+    )
+}
+
+/// Query used by [`lock_and_check_subjects_forgotten_since`] to lock a
+/// subject's `encryption_keys` rows in `schema` (an already-quoted
+/// identifier) `FOR SHARE`. Public, hidden, so tests can `EXPLAIN` this
+/// exact query.
+#[doc(hidden)]
+pub fn lock_subject_keys_sql(schema: &str) -> String {
+    format!(
+        "SELECT status, destroyed_at FROM {schema}.encryption_keys \
+         WHERE subject_key = $1 AND subject_value = $2 FOR SHARE"
+    )
+}
+
+/// Query used by [`mentioned_subject_forgotten_since`] to lock candidate
+/// `encryption_keys` rows in `schema` (an already-quoted identifier)
+/// `FOR SHARE` in `(subject_key, subject_value, id)` order, matching
+/// [`lock_and_check_subjects_forgotten_since`] and the
+/// `encryption_keys_by_subject` index order. Public, hidden, so tests can
+/// `EXPLAIN` this exact query.
+#[doc(hidden)]
+pub fn mentioned_subject_keys_sql(schema: &str) -> String {
+    format!(
+        "SELECT status, destroyed_at FROM {schema}.encryption_keys \
+         WHERE subject_key = ANY($1) AND subject_value = ANY($2) \
+         ORDER BY subject_key, subject_value, id FOR SHARE"
+    )
+}
+
+fn any_row_destroyed_since(rows: Vec<(String, NullableTimestamp)>, since: Timestamp) -> bool {
+    rows.into_iter().any(|(status, destroyed_at)| {
+        let destroyed_at: Option<Timestamp> = destroyed_at.into();
+        status == "destroyed" && destroyed_at.is_some_and(|at| at >= since)
+    })
+}
+
 async fn payload_subject_forgotten_since(
     pool: &Pool,
     bounded_context: &str,
@@ -47,17 +115,14 @@ async fn payload_subject_forgotten_since(
         return Ok(false);
     }
     let schema = schema_ident(bounded_context);
+    let sql = subject_forgotten_since_sql(&schema);
     for (subject_key, subject_value) in subjects {
-        let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \
-             WHERE subject_key = $1 AND subject_value = $2 \
-               AND status = 'destroyed' AND destroyed_at >= $3)"
-        )))
-        .bind(&subject_key)
-        .bind(&subject_value)
-        .bind(since.to_sqlx())
-        .fetch_one(pool)
-        .await?;
+        let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(&subject_key)
+            .bind(&subject_value)
+            .bind(since.to_sqlx())
+            .fetch_one(pool)
+            .await?;
         if destroyed {
             return Ok(true);
         }
@@ -82,24 +147,49 @@ pub(super) async fn lock_and_check_subjects_forgotten_since(
         return Ok(false);
     }
     let schema = schema_ident(bounded_context);
+    let sql = lock_subject_keys_sql(&schema);
     subjects.sort_unstable();
     for (subject_key, subject_value) in subjects {
-        let rows: Vec<(String, NullableTimestamp)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT status, destroyed_at FROM {schema}.encryption_keys \
-             WHERE subject_key = $1 AND subject_value = $2 FOR SHARE"
-        )))
-        .bind(&subject_key)
-        .bind(&subject_value)
-        .fetch_all(&mut **tx)
-        .await?;
-        for (status, destroyed_at) in rows {
-            let destroyed_at: Option<Timestamp> = destroyed_at.into();
-            if status == "destroyed" && destroyed_at.is_some_and(|at| at >= since) {
-                return Ok(true);
-            }
+        let rows: Vec<(String, NullableTimestamp)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&subject_key)
+                .bind(&subject_value)
+                .fetch_all(&mut **tx)
+                .await?;
+        if any_row_destroyed_since(rows, since) {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Park-time fallback when [`protected_subjects`] yields no subject on a
+/// protected type: extracts deduplicated scalar leaves from `request_json`
+/// via `collect_json_mentions`, locks matching `encryption_keys` rows for the
+/// type's declared protected `subject_keys` `FOR SHARE` inside `tx`, and
+/// checks whether any was destroyed at or after `since`.
+pub(super) async fn mentioned_subject_forgotten_since(
+    tx: &mut Transaction<'_, Postgres>,
+    bounded_context: &str,
+    subject_keys: &[String],
+    request_json: &serde_json::Value,
+    since: Timestamp,
+) -> crate::error::Result<bool> {
+    if subject_keys.is_empty() {
+        return Ok(false);
+    }
+    let mentions = super::routes::collect_json_mentions(request_json);
+    if mentions.is_empty() {
+        return Ok(false);
+    }
+    let schema = schema_ident(bounded_context);
+    let rows: Vec<(String, NullableTimestamp)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(mentioned_subject_keys_sql(&schema)))
+            .bind(subject_keys)
+            .bind(&mentions)
+            .fetch_all(&mut **tx)
+            .await?;
+    Ok(any_row_destroyed_since(rows, since))
 }
 
 /// Whether a subject `payload`'s sensitive or subject-encrypted blob fields
@@ -1043,9 +1133,28 @@ pub(super) async fn destroy_encryption_key_on(
 
 #[cfg(test)]
 mod tests {
-    use super::{protected_subjects, try_protected_subjects};
+    use super::{protected_subject_keys, protected_subjects, try_protected_subjects};
     use crate::blob::BlobField;
     use crate::shared::SensitiveField;
+
+    #[test]
+    fn protected_subject_keys_dedups_and_excludes_reserved_secret_namespace() {
+        let sensitive = vec![
+            SensitiveField::new("email", "user", "user_id"),
+            SensitiveField::new("secret_val", crate::secrets::SUBJECT_KEY, "secret_id"),
+        ];
+        let blobs = vec![
+            BlobField::new("plain"),
+            BlobField::with_subject("doc1", "user", "user_id"),
+            BlobField::with_subject("doc2", "tenant", "tenant_id"),
+            BlobField::with_subject("doc3", crate::secrets::SUBJECT_KEY, "secret_id"),
+        ];
+        assert_eq!(
+            protected_subject_keys(&sensitive, &blobs),
+            vec!["tenant".to_string(), "user".to_string()]
+        );
+        assert!(protected_subject_keys(&[], &[BlobField::new("plain")]).is_empty());
+    }
 
     #[test]
     fn protected_subjects_merges_sensitive_and_blob_subjects_once() {

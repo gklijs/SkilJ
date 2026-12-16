@@ -427,7 +427,7 @@
       "file": "<rust>/library/alloc/src/macros.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "$crate::fmt::format($crate::__export::format_args!($($arg)*))",
-      "count": 19
+      "count": 20
     },
     {
       "file": "<rust>/library/alloc/src/macros.rs",
@@ -505,6 +505,12 @@
       "file": "<rust>/library/alloc/src/vec/mod.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push_mut` which can panic",
       "source": "let _ = self.push_mut(value);",
+      "count": 1
+    },
+    {
+      "file": "<rust>/library/alloc/src/vec/spec_extend.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::extend_desugared` which can panic",
+      "source": "self.extend_desugared(iter)",
       "count": 1
     },
     {
@@ -9277,7 +9283,7 @@
       "file": "skilj-core/src/db/concurrent_indexes.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 3
+      "count": 4
     },
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
@@ -9371,13 +9377,13 @@
     },
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, bool, bool), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, f64), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, f64), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::vec::Vec<std::string::String>), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -9444,7 +9450,7 @@
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let names: Vec<(String, bool, bool)> = sqlx::query_as( \"SELECT bc.name, d.oid IS NOT NULL, p.oid IS NOT NULL FROM bounded_contexts bc \\ JOIN pg_namespace n ON n.nspname = 'bc_' || bc.name \\ LEFT JOIN pg_class d ON d.relnamespace = n.oid AND d.relname = 'deadlines' \\ AND d.relkind IN ('r', 'p') \\ LEFT JOIN pg_class p ON p.relnamespace = n.oid AND p.relname = 'command_proposals' \\ AND p.relkind IN ('r', 'p') \\ ORDER BY bc.name\", )",
+      "source": "let contexts: Vec<(String, Vec<String>)> = sqlx::query_as( \"SELECT bc.name, \\ ARRAY(SELECT c.relname::text FROM pg_class c \\ WHERE c.relnamespace = n.oid AND c.relname = ANY($1) \\ AND c.relkind IN ('r', 'p')) \\ FROM bounded_contexts bc \\ JOIN pg_namespace n ON n.nspname = 'bc_' || bc.name \\ ORDER BY bc.name\", )",
       "count": 1
     },
     {
@@ -9683,6 +9689,12 @@
     },
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let contexts: Vec<(String, Vec<String>)> = sqlx::query_as( \"SELECT bc.name, \\ ARRAY(SELECT c.relname::text FROM pg_class c \\ WHERE c.relnamespace = n.oid AND c.relname = ANY($1) \\ AND c.relkind IN ('r', 'p')) \\ FROM bounded_contexts bc \\ JOIN pg_namespace n ON n.nspname = 'bc_' || bc.name \\ ORDER BY bc.name\", ) .bind(&tables)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/concurrent_indexes.rs",
       "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "Ok(sqlx::query_scalar( \"SELECT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p'))\", ) .bind(raw_schema)",
       "count": 1
@@ -9756,7 +9768,19 @@
     {
       "file": "skilj-core/src/db/concurrent_indexes.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let schemas: Vec<String> = names .iter() .map(|(name, _, _)| format!(\"bc_{name}\")) .collect();",
+      "source": "let schemas: Vec<String> = contexts .iter() .map(|(name, _)| format!(\"bc_{name}\")) .collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/concurrent_indexes.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "let tables: Vec<&str> = MANAGED_INDEXES .iter() .map(|(managed, _)| managed.table) .collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/concurrent_indexes.rs",
+      "message": "call to method `std::option::Option::<T>::map_or` which can panic",
+      "source": "let predicate = self .predicate .map_or(String::new(), |clause| format!(\" WHERE {clause}\"));",
       "count": 1
     },
     {
@@ -11718,18 +11742,6 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT status, destroyed_at FROM {schema}.encryption_keys \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT {ENCRYPTION_KEY_COLUMNS} FROM {schema}.encryption_keys \\",
       "count": 2
     },
@@ -11893,7 +11905,7 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, db::NullableTimestamp), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".fetch_all(&mut **tx)",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
@@ -11917,6 +11929,12 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `std::boxed::Box<db::encryption_keys::EncryptionKeyRow>` which can panic",
       "source": "Stored::Inserted(row) => return Ok((row.to_domain(bc), row.id, data_key)),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to drop of `std::collections::BTreeSet<std::string::String>` which can panic",
+      "source": "}",
       "count": 1
     },
     {
@@ -11959,7 +11977,13 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 10
+      "count": 11
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "})",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
@@ -11982,7 +12006,7 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `std::vec::Vec<(std::string::String, std::string::String)>` which can panic",
-      "source": ") -> crate::error::Result<bool> { if subjects.is_empty() { return Ok(false); } let schema = schema_ident(bounded_context); subjects.sort_unstable(); for (subject_key, subject_value) in subjects { let rows: Vec<(String, NullableTimestamp)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT status, destroyed_at FROM {schema}.encryption_keys \\ WHERE subject_key = $1 AND subject_value = $2 FOR SHARE\" ))) .bind(&subject_key) .bind(&subject_value) .fetch_all(&mut **tx) .await?; for (status, destroyed_at) in rows { let destroyed_at: Option<Timestamp> = destroyed_at.into(); if status == \"destroyed\" && destroyed_at.is_some_and(|at| at >= since) { return Ok(true); } } } Ok(false) }",
+      "source": ") -> crate::error::Result<bool> { if subjects.is_empty() { return Ok(false); } let schema = schema_ident(bounded_context); let sql = lock_subject_keys_sql(&schema); subjects.sort_unstable(); for (subject_key, subject_value) in subjects { let rows: Vec<(String, NullableTimestamp)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())) .bind(&subject_key) .bind(&subject_value) .fetch_all(&mut **tx) .await?; if any_row_destroyed_since(rows, since) { return Ok(true); } } Ok(false) }",
       "count": 1
     },
     {
@@ -12037,7 +12061,7 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, db::NullableTimestamp), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
@@ -12065,6 +12089,12 @@
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to function `db::routes::collect_json_mentions` which can panic",
+      "source": "let mentions = super::routes::collect_json_mentions(request_json);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to function `event_store::push_sensitive_field_subjects` which can panic",
       "source": "crate::event_store::push_sensitive_field_subjects(sensitive_fields, payload, &mut subjects);",
       "count": 1
@@ -12084,19 +12114,25 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let rows: Vec<(String, NullableTimestamp)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT status, destroyed_at FROM {schema}.encryption_keys \\ WHERE subject_key = $1 AND subject_value = $2 FOR SHARE\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let rows: Vec<EncryptionKeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ENCRYPTION_KEY_COLUMNS} FROM {schema}.encryption_keys \\ WHERE subject_value = $1 AND status = 'active' AND subject_key <> $2\" )))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(mentioned_subject_keys_sql(&schema)))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to function `sqlx::query_scalar` which can panic",
-      "source": "let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \\ WHERE subject_key = $1 AND subject_value = $2 \\ AND status = 'destroyed' AND destroyed_at >= $3)\" )))",
+      "source": "let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))",
       "count": 1
     },
     {
@@ -12151,7 +12187,7 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".fetch_all(&mut **tx)",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
@@ -12306,18 +12342,6 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<(String, NullableTimestamp)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT status, destroyed_at FROM {schema}.encryption_keys \\ WHERE subject_key = $1 AND subject_value = $2 FOR SHARE\" ))) .bind(&subject_key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<(String, NullableTimestamp)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT status, destroyed_at FROM {schema}.encryption_keys \\ WHERE subject_key = $1 AND subject_value = $2 FOR SHARE\" ))) .bind(&subject_key) .bind(&subject_value)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let rows: Vec<EncryptionKeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ENCRYPTION_KEY_COLUMNS} FROM {schema}.encryption_keys \\ WHERE subject_value = $1 AND status = 'active' AND subject_key <> $2\" ))) .bind(subject_value)",
       "count": 1
     },
@@ -12329,20 +12353,44 @@
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \\ WHERE subject_key = $1 AND subject_value = $2 \\ AND status = 'destroyed' AND destroyed_at >= $3)\" ))) .bind(&subject_key)",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(mentioned_subject_keys_sql(&schema))) .bind(subject_keys)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(mentioned_subject_keys_sql(&schema))) .bind(subject_keys) .bind(&mentions)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())) .bind(&subject_key)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())) .bind(&subject_key) .bind(&subject_value)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \\ WHERE subject_key = $1 AND subject_value = $2 \\ AND status = 'destroyed' AND destroyed_at >= $3)\" ))) .bind(&subject_key) .bind(&subject_value)",
+      "source": "let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())) .bind(&subject_key)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.encryption_keys \\ WHERE subject_key = $1 AND subject_value = $2 \\ AND status = 'destroyed' AND destroyed_at >= $3)\" ))) .bind(&subject_key) .bind(&subject_value) .bind(since.to_sqlx())",
+      "source": "let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())) .bind(&subject_key) .bind(&subject_value)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let destroyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())) .bind(&subject_key) .bind(&subject_value) .bind(since.to_sqlx())",
       "count": 1
     },
     {
@@ -22751,6 +22799,12 @@
     },
     {
       "file": "skilj-core/src/db/routes.rs",
+      "message": "call to drop of `std::collections::BTreeSet<std::string::String>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/routes.rs",
       "message": "call to drop of `std::collections::HashMap<std::string::String, std::option::Option<std::vec::Vec<shared::SensitiveField>>>` which can panic",
       "source": "}",
       "count": 1
@@ -22907,12 +22961,6 @@
     },
     {
       "file": "skilj-core/src/db/routes.rs",
-      "message": "call to drop of `std::vec::Vec<db::blobs::BlobClaim>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/routes.rs",
       "message": "call to drop of `std::vec::Vec<db::routes::ParkedDelivery>` which can panic",
       "source": "}",
       "count": 1
@@ -22927,6 +22975,12 @@
       "file": "skilj-core/src/db/routes.rs",
       "message": "call to drop of `std::vec::Vec<shared::SensitiveField>` which can panic",
       "source": "#[derive(Debug, Clone)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/routes.rs",
+      "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
+      "source": "}",
       "count": 1
     },
     {
@@ -23029,6 +23083,12 @@
       "file": "skilj-core/src/db/routes.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, bool, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/routes.rs",
+      "message": "call to function `db::encryption_keys::protected_subject_keys` which can panic",
+      "source": "let subject_keys = protected_subject_keys(sensitive_fields, blob_fields);",
       "count": 1
     },
     {
@@ -23976,12 +24036,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"CREATE UNIQUE INDEX encryption_keys_unique_active ON {schema}.encryption_keys \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"DROP INDEX CONCURRENTLY IF EXISTS {index}\"",
       "count": 1
     },
@@ -24517,7 +24571,7 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `sqlx::RawSql` which can panic",
       "source": ".execute(&mut **tx)",
-      "count": 2
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -24595,7 +24649,7 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".execute(&mut **tx)",
-      "count": 42
+      "count": 40
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -24805,7 +24859,7 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &mut sqlx::PgConnection, sqlx::Postgres>()}` which can panic",
       "source": ".await?;",
-      "count": 5
+      "count": 6
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -24817,7 +24871,7 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 67
+      "count": 65
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -25398,12 +25452,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(encryption_keys_master_key_index_ddl( &schema, )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"ALTER TABLE {schema}.idempotency_keys DROP CONSTRAINT IF EXISTS idempotency_keys_pkey\" )))",
       "count": 1
     },
@@ -25620,12 +25668,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"CREATE UNIQUE INDEX encryption_keys_unique_active ON {schema}.encryption_keys \\ (subject_key, subject_value) WHERE status = 'active'\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"CREATE UNIQUE INDEX secret_versions_unique_active \\ ON {schema}.secret_versions (name) WHERE status = 'active'\" )))",
       "count": 1
     },
@@ -25813,7 +25855,7 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".execute(&mut **tx)",
-      "count": 44
+      "count": 43
     },
     {
       "file": "skilj-core/src/db/schema.rs",

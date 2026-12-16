@@ -32,8 +32,8 @@ pub(crate) struct IndexSpec {
     pub key_columns: &'static [&'static str],
     /// Whether the index is unique.
     pub unique: bool,
-    /// Its `WHERE` clause.
-    pub predicate: &'static str,
+    /// Its `WHERE` clause, when partial.
+    pub predicate: Option<&'static str>,
 }
 
 /// The index the deadline poll claims due deadlines through: its
@@ -44,7 +44,7 @@ pub(crate) const DEADLINES_CLAIMABLE: IndexSpec = IndexSpec {
     name: "deadlines_claimable",
     key_columns: &["fire_at"],
     unique: false,
-    predicate: "status IN ('pending', 'firing')",
+    predicate: Some("status IN ('pending', 'firing')"),
 };
 
 /// The index `deadlines_claimable` replaces, as releases up to 0.4
@@ -54,7 +54,7 @@ pub(crate) const DEADLINES_DUE: IndexSpec = IndexSpec {
     name: "deadlines_due",
     key_columns: &["fire_at"],
     unique: false,
-    predicate: "status = 'pending'",
+    predicate: Some("status = 'pending'"),
 };
 
 pub(super) const OPEN_PROPOSAL_KEY_PREDICATE: &str =
@@ -65,13 +65,24 @@ pub(super) const OPEN_PROPOSAL_INDEX: IndexSpec = IndexSpec {
     name: "command_proposals_open_idempotency",
     key_columns: &["command_type_name", "metadata_client_id", "idempotency_key"],
     unique: true,
-    predicate: OPEN_PROPOSAL_KEY_PREDICATE,
+    predicate: Some(OPEN_PROPOSAL_KEY_PREDICATE),
 };
 
 const PENDING_PROPOSAL_INDEX: IndexSpec = IndexSpec {
     name: "command_proposals_pending_idempotency",
-    predicate: "status = 'pending' AND idempotency_key IS NOT NULL",
+    predicate: Some("status = 'pending' AND idempotency_key IS NOT NULL"),
     ..OPEN_PROPOSAL_INDEX
+};
+
+/// The non-partial index forgotten-subject lookups and `FOR SHARE` park
+/// checks read `encryption_keys` through across active and destroyed rows
+/// (docs/architecture.md §273).
+pub(crate) const ENCRYPTION_KEYS_BY_SUBJECT: IndexSpec = IndexSpec {
+    table: "encryption_keys",
+    name: "encryption_keys_by_subject",
+    key_columns: &["subject_key", "subject_value"],
+    unique: false,
+    predicate: None,
 };
 
 /// PostgreSQL's expression deparse for the predicate we provision, checked
@@ -86,6 +97,7 @@ const OPEN_PROPOSAL_INDEX_EXPRESSION: &str =
 pub(crate) const MANAGED_INDEXES: &[(IndexSpec, Option<IndexSpec>)] = &[
     (OPEN_PROPOSAL_INDEX, Some(PENDING_PROPOSAL_INDEX)),
     (DEADLINES_CLAIMABLE, Some(DEADLINES_DUE)),
+    (ENCRYPTION_KEYS_BY_SUBJECT, None),
 ];
 
 impl IndexSpec {
@@ -93,14 +105,16 @@ impl IndexSpec {
     /// concurrently or plainly (provisioning, on an empty table, in a
     /// transaction).
     pub(crate) fn create_sql(&self, schema: &str, concurrently: bool) -> String {
+        let predicate = self
+            .predicate
+            .map_or(String::new(), |clause| format!(" WHERE {clause}"));
         format!(
-            "CREATE {}INDEX {}IF NOT EXISTS {} ON {schema}.{} ({}) WHERE {}",
+            "CREATE {}INDEX {}IF NOT EXISTS {} ON {schema}.{} ({}){predicate}",
             if self.unique { "UNIQUE " } else { "" },
             if concurrently { "CONCURRENTLY " } else { "" },
             self.name,
             self.table,
             self.key_columns.join(", "),
-            self.predicate
         )
     }
 }
@@ -142,7 +156,7 @@ impl IndexRow {
             && self.amname.as_deref() == Some("btree")
             && self.natts == i32::try_from(spec.key_columns.len()).ok()
             && self.no_exprs == Some(true)
-            && self.partial == Some(true)
+            && self.partial == Some(spec.predicate.is_some())
             && self.is_unique == Some(spec.unique)
             && self.columns == spec.key_columns;
         match (shaped, self.valid) {
@@ -243,40 +257,40 @@ fn needs_work(managed: IndexState, replaced: IndexState) -> bool {
 /// another schema, whatever its name.
 #[tracing::instrument(skip_all)]
 pub async fn pending_concurrent_index_work(pool: &Pool) -> crate::error::Result<Vec<String>> {
-    let names: Vec<(String, bool, bool)> = sqlx::query_as(
-        "SELECT bc.name, d.oid IS NOT NULL, p.oid IS NOT NULL FROM bounded_contexts bc \
+    let tables: Vec<&str> = MANAGED_INDEXES
+        .iter()
+        .map(|(managed, _)| managed.table)
+        .collect();
+    let contexts: Vec<(String, Vec<String>)> = sqlx::query_as(
+        "SELECT bc.name, \
+                ARRAY(SELECT c.relname::text FROM pg_class c \
+                       WHERE c.relnamespace = n.oid AND c.relname = ANY($1) \
+                         AND c.relkind IN ('r', 'p')) \
+           FROM bounded_contexts bc \
            JOIN pg_namespace n ON n.nspname = 'bc_' || bc.name \
-           LEFT JOIN pg_class d ON d.relnamespace = n.oid AND d.relname = 'deadlines' \
-                AND d.relkind IN ('r', 'p') \
-           LEFT JOIN pg_class p ON p.relnamespace = n.oid AND p.relname = 'command_proposals' \
-                AND p.relkind IN ('r', 'p') \
           ORDER BY bc.name",
     )
+    .bind(&tables)
     .fetch_all(pool)
     .await?;
-    let schemas: Vec<String> = names
+    let schemas: Vec<String> = contexts
         .iter()
-        .map(|(name, _, _)| format!("bc_{name}"))
+        .map(|(name, _)| format!("bc_{name}"))
         .collect();
     let states = IndexStates::read(pool, &schemas).await?;
-    Ok(names
+    Ok(contexts
         .into_iter()
-        .filter(|(name, deadlines, proposals)| {
+        .filter(|(name, present)| {
             let raw = format!("bc_{name}");
             MANAGED_INDEXES.iter().any(|(managed, replaced)| {
-                let present = if *managed == OPEN_PROPOSAL_INDEX {
-                    *proposals
-                } else {
-                    *deadlines
-                };
-                present
+                present.iter().any(|t| t == managed.table)
                     && needs_work(
                         states.get(&raw, managed),
                         replaced.map_or(IndexState::Absent, |r| states.get(&raw, &r)),
                     )
             })
         })
-        .map(|(name, _, _)| name)
+        .map(|(name, _)| name)
         .collect())
 }
 
@@ -794,6 +808,45 @@ mod tests {
             DEADLINES_CLAIMABLE.create_sql("\"bc_x\"", true),
             "CREATE INDEX CONCURRENTLY IF NOT EXISTS deadlines_claimable ON \"bc_x\".deadlines \
              (fire_at) WHERE status IN ('pending', 'firing')"
+        );
+    }
+
+    #[test]
+    fn non_partial_managed_index_state_and_sql_omit_where_clause() {
+        assert_eq!(
+            ENCRYPTION_KEYS_BY_SUBJECT.create_sql("\"bc_x\"", false),
+            "CREATE INDEX IF NOT EXISTS encryption_keys_by_subject ON \"bc_x\".encryption_keys \
+             (subject_key, subject_value)"
+        );
+        assert_eq!(
+            ENCRYPTION_KEYS_BY_SUBJECT.create_sql("\"bc_x\"", true),
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS encryption_keys_by_subject \
+             ON \"bc_x\".encryption_keys (subject_key, subject_value)"
+        );
+        let subject_row = |valid: bool, partial: bool| IndexRow {
+            schema: "bc_x".into(),
+            name: "encryption_keys_by_subject".into(),
+            relkind: "i".into(),
+            table_name: Some("encryption_keys".into()),
+            valid: Some(valid),
+            is_unique: Some(false),
+            amname: Some("btree".into()),
+            natts: Some(2),
+            no_exprs: Some(true),
+            partial: Some(partial),
+            columns: vec!["subject_key".into(), "subject_value".into()],
+        };
+        assert_eq!(
+            subject_row(true, false).state(&ENCRYPTION_KEYS_BY_SUBJECT),
+            IndexState::Valid
+        );
+        assert_eq!(
+            subject_row(false, false).state(&ENCRYPTION_KEYS_BY_SUBJECT),
+            IndexState::Invalid
+        );
+        assert_eq!(
+            subject_row(true, true).state(&ENCRYPTION_KEYS_BY_SUBJECT),
+            IndexState::Foreign
         );
     }
 }

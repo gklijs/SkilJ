@@ -5749,8 +5749,13 @@ rule ParkDelivery {
         -- "[redacted]" before persistence whenever the EventType protects
         -- source content. Inside the park transaction, any subject named in
         -- request.payload (via sensitive_fields or subject-encrypted
-        -- blob_fields) has its encryption_keys rows locked FOR SHARE; if any
-        -- was destroyed at or after first_failed_at, the park discards the
+        -- blob_fields) has its encryption_keys rows locked FOR SHARE; when a
+        -- protected type yields no declared subject from request.payload (e.g.
+        -- a malformed or non-object payload), scalar leaves mentioned anywhere
+        -- in request are checked and locked FOR SHARE (in (subject_key,
+        -- subject_value, id) order) against encryption_keys rows matching the
+        -- type's declared non-secret subject_keys. If any matched key was
+        -- destroyed at or after first_failed_at, the park discards the
         -- delivery (204 No Content) without storing a row or pinning blobs.
 }
 
