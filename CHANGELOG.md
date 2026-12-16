@@ -46,19 +46,22 @@ README.md, "Status and stability").
   approving, including after a parked command redrive and while a committed
   approval is being finalized. The REST and GraphQL response fields stay
   the same. (#219)
-- The upgrade builds `deadlines_claimable` and
-  `command_proposals_open_idempotency` concurrently, then drops the old
-  indexes. Both the schema level and minimum compatible level are 2.
-  Stop 0.4 before running migration. Preflight identifies legacy duplicate
-  proposal groups for administrative settlement before retrying the
-  upgrade. See the 0.5 procedure in `docs/deployment.md`. (#218, #219)
+- The upgrade builds `deadlines_claimable`,
+  `command_proposals_open_idempotency`, and `encryption_keys_by_subject`
+  concurrently, then drops the old replaced indexes. Both the schema level and
+  minimum compatible level are 2. Stop 0.4 before running migration. Preflight
+  identifies legacy duplicate proposal groups for administrative settlement
+  before retrying the upgrade. See the 0.5 procedure in `docs/deployment.md`.
+  (#218, #219, #288)
 - The same level-2 upgrade installs the bounded-context sequence primary key,
   replica identity for tag references, and validated checks on deadline
   statuses, blob states and blob pin kinds. If PostgreSQL reports invalid
   legacy data during validation, correct the affected rows and retry
   migration. (#220)
 - `SchemaChanges::Refuse` requires the valid open-proposal index. Optional
-  deadline index work still runs in the concurrent index background task.
+  concurrent index work (`deadlines_claimable` and
+  `encryption_keys_by_subject`) still runs in the concurrent index background
+  task.
 - Global migration 0011 ties encryption key assignments to their bounded
   context (#221). It deletes assignments whose bounded context no longer
   exists, adds a foreign key that removes an assignment with its bounded
@@ -485,6 +488,16 @@ README.md, "Status and stability").
   submits the forgotten values under a fresh key or parks them in the clear.
   `retryParkedDelivery` discards a route or deadline delivery parked before
   its subject was forgotten instead of redriving it (audit 2026-11-30).
+- Parked-delivery hardening follow-ups (#288, docs/architecture.md §273):
+  `encryption_keys_by_subject` (`(subject_key, subject_value)`, non-partial)
+  is provisioned on new bounded contexts and built concurrently on existing ones
+  so forgotten-subject lookups and `FOR SHARE` park checks avoid sequential
+  scans across destroyed keys; `POST /v1/parked-deliveries` falls back to
+  matching scalar leaves in `request` against destroyed keys for the type's
+  declared protected `subject_key`s (`FOR SHARE`) when a protected type's
+  payload yields no declared subject; and `deadline_expiry` firing plus
+  `CrossContextRoute`/`Deadline` redrives are tested against command types
+  declaring only `BlobField::with_subject(...)`.
 - A connection lost during a command's `COMMIT` is reported with the new
   code `commit_outcome_unknown` instead of `database_error`, for the
   submitter and every command batched with it: the command may have been

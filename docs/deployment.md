@@ -123,10 +123,10 @@ reporting queries, no idle `psql` sessions. `migrate`'s `lock_timeout` turns a
 long wait into a failure. The step that waited is not committed, and the steps
 before it stay done.
 
-Indexes on tables that grow with traffic (from 0.5, `deadlines_claimable`
-and `command_proposals_open_idempotency`) are
-built with `CREATE INDEX CONCURRENTLY` instead, and the indexes they replace
-dropped with `DROP INDEX CONCURRENTLY` (docs/architecture.md §256). Writes go on
+Indexes on tables that grow with traffic (from 0.5, `deadlines_claimable`,
+`command_proposals_open_idempotency`, and `encryption_keys_by_subject`) are
+built with `CREATE INDEX CONCURRENTLY` instead, and any indexes they replace
+dropped with `DROP INDEX CONCURRENTLY` (docs/architecture.md §256, §273). Writes go on
 while they work, unless a conflicting schema change such as a bounded context's
 hard delete queues behind them. They still wait for transactions already
 writing the table, and a build also for every older transaction anywhere in the
@@ -157,8 +157,9 @@ synchronous projection refuses writes with `live_fold_paused`.
 
 ### Upgrading from 0.4 to 0.5
 
-0.5 builds the open-proposal uniqueness index and the deadline polling
-index concurrently. It also installs replica identity and database checks for
+0.5 builds the open-proposal uniqueness index, the deadline polling index, and
+the `encryption_keys` subject-lookup index (`encryption_keys_by_subject`)
+concurrently. It also installs replica identity and database checks for
 deadline statuses, blob states and blob pin kinds. These changes ship together
 at schema level 2, which requires 0.5.
 Stop every 0.4 instance before upgrading. Keep a backup from the
