@@ -209,8 +209,9 @@ The rules, in short:
 - **Level** is `Read`, `Write` or `Admin`, each including the one before.
 - **Scope** on a grant confines it to one owner's records wherever a projection declares an owner
   tag, for admin grants too (§23). A scoped admin can only mint or revoke tokens within its own
-  scope (§92). Type registration and projection rebuild changes require an **unscoped** Admin
-  grant: otherwise an admin could remove the owner dimension or private-field protections.
+  scope (§92). Type registration, projection rebuild changes, and `archiveBoundedContext` require an
+  **unscoped** Admin grant: otherwise an admin could remove the owner dimension, change
+  private-field protections, or archive a shared bounded context for every tenant (§240, §274).
   Parked deliveries and `forgetSubject` remain bounded-context-wide; a tenant that needs a
   fully confined admin gets its own bounded context.
 - **A refused projection looks like a missing one.** A caller without the capability gets the
@@ -371,11 +372,17 @@ Notes:
   `setRoleIdentitySubjectKey` sets it on an existing role. A role without one keeps the
   value-only match.
 - REST reads fail closed on private fields (§31).
-- A blob's bytes follow the same rules (§239). `GET /v1/blobs/{boundedContext}/{id}` serves a
-  caller who can read a record referencing the blob with that field visible, decided by rendering
-  the record as above, and answers everyone else 404. A blob with a subject also needs what a
-  sensitive field needs; an event read token never decrypts, so it can't have one. Uploading needs
-  the `blob-upload` capability on a Role's grant, or a writing token whose type declares a blob field.
+- A blob's bytes follow the same rules (§239, §274). `GET /v1/blobs/{boundedContext}/{id}` serves a
+  caller who can read an event referencing the blob with that field visible (or a command
+  referencing it, for `Admin` grants only — `Read` and `Write` roles receive 404 for command-only
+  blobs), decided by rendering the record as above, and answers everyone else 404. A blob with a
+  subject also needs what a sensitive field needs; an event read token never decrypts, so it can't
+  have one. Uploading (`POST /v1/blobs/{boundedContext}`) needs either an active grant with the
+  `blob-upload` capability when at least one registered event or command type in the context
+  declares a matching `BlobField`, or an active, opted-in writing token whose type declares a
+  matching `BlobField`. Subject parameters (`subjectKey` 1..=256 non-control chars and not
+  reserved, `subjectValue` 1..=1024 non-control chars) are validated before reading the body, and
+  scoped callers must match their `scope` when the subject ties to `owner_tag_key`.
 - Parked requests and a rejection's `matchingEvents` are masked by the same rules (§118, §119).
 - Private fields are redacted in a read, not in stored projection or snapshot state; §177
   documents what a snapshot keeps.

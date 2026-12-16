@@ -19,7 +19,7 @@
 //! `rule-failure.AddBoundedContext.4`).
 //!
 //! Obligations covered here (from `allium plan specs/skilj.allium`,
-//! filtered to this pass's source constructs): 32 total.
+//! filtered to this pass's source constructs): 33 total.
 //! Uncovered this pass, with reason - see the doc comment at the bottom of
 //! this file: `entity-relationship.BoundedContext.*` (8) - every
 //! relationship projection deferred the same "caller resolves it, not a
@@ -367,7 +367,7 @@ fn list_bounded_contexts_rejects_a_non_superadmin_caller() {
 }
 
 // ---------------------------------------------------------------------
-// rule-success.ArchiveBoundedContext / rule-failure.ArchiveBoundedContext.{1..5}
+// rule-success.ArchiveBoundedContext / rule-failure.ArchiveBoundedContext.{1..6}
 // / transition-edge/transition-terminal.BoundedContext.status
 // ---------------------------------------------------------------------
 
@@ -408,7 +408,23 @@ fn archive_bounded_context_rejects_a_write_level_mapping() {
     );
 }
 
-/// rule-failure.ArchiveBoundedContext.3 - `requires: access_mapping.bounded_context = bounded_context`.
+/// rule-failure.ArchiveBoundedContext.3 - `requires: access_mapping.scope = null`.
+#[test]
+fn archive_bounded_context_rejects_a_scoped_admin_mapping() {
+    let bc = bounded_context("billing", BoundedContextStatus::Active);
+    let mut mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin, bc.clone());
+    mapping.scope = Some("acme".to_string());
+
+    let err = bootstrap::archive_bounded_context(&mapping, &bc).unwrap_err();
+
+    assert_eq!(
+        err.code(),
+        access_control::Error::UnscopedAdminRequired.code()
+    );
+    assert_eq!(err.code(), "unscoped_admin_required");
+}
+
+/// rule-failure.ArchiveBoundedContext.4 - `requires: access_mapping.bounded_context = bounded_context`.
 #[test]
 fn archive_bounded_context_rejects_a_mapping_scoped_to_a_different_context() {
     let bc = bounded_context("billing", BoundedContextStatus::Active);
@@ -423,7 +439,7 @@ fn archive_bounded_context_rejects_a_mapping_scoped_to_a_different_context() {
     );
 }
 
-/// rule-failure.ArchiveBoundedContext.4 - `requires: bounded_context.status = active`.
+/// rule-failure.ArchiveBoundedContext.5 - `requires: bounded_context.status = active`.
 /// Also transition-terminal.BoundedContext.status: archived has no
 /// outbound transition, so a second archival is rejected the same way.
 #[test]
@@ -439,7 +455,7 @@ fn archive_bounded_context_rejects_an_already_archived_context() {
     );
 }
 
-/// rule-failure.ArchiveBoundedContext.5 - `requires: bounded_context != admin`.
+/// rule-failure.ArchiveBoundedContext.6 - `requires: bounded_context != admin`.
 #[test]
 fn archive_bounded_context_rejects_the_admin_context() {
     let bc = admin_bounded_context();

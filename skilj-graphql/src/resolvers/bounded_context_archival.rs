@@ -1,5 +1,5 @@
 //! `surface BoundedContextArchival` - `archiveBoundedContext`. Gated by
-//! an admin-level `RoleAccessMapping` on the target context (not
+//! an unscoped admin-level `RoleAccessMapping` on the target context (not
 //! `Superadmin` - a deliberately lower bar than `BoundedContextCreation`/
 //! `BoundedContextDeletion`, see `bootstrap::archive_bounded_context`'s
 //! own doc comment), so this resolver resolves that mapping itself

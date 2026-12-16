@@ -53,10 +53,19 @@ curl -X POST "$SKILJ/v1/blobs/contracts?subjectKey=customer&subjectValue=c1" \
 
 Put that reference in the payload as it is. The append refuses it with
 `blob_reference_invalid` if anything differs, or if the subject isn't the one
-the payload names. The token is a writing token of a type declaring a blob
-field; a Role's JWT needs the `blob-upload` capability on its grant. A blob
-nothing references is removed after 24 hours (`blob_orphan_grace`), so an
-upload whose append never happens costs nothing lasting.
+the payload names. The token must be an active, opted-in writing token
+(`external_creation_allowed`, `direct_creation_allowed`, or
+`rest_trigger_allowed`) of a type declaring a matching `BlobField`; a Role's
+JWT needs the `blob-upload` capability on its grant and at least one
+registered event or command type in the bounded context declaring a matching
+`BlobField`. `subjectKey` (1..=256 non-control chars, never `"secret"`) and
+`subjectValue` (1..=1024 non-control chars) are validated before reading the
+upload body, and scoped tokens or grants enforce `subjectValue == scope` when
+the subject maps to `owner_tag_key`. Authorized uploads for a previously
+forgotten subject provision a fresh active key while older erased blobs remain
+deleted (§107). A blob nothing references is removed after 24 hours
+(`blob_orphan_grace`), so an upload whose append never happens costs nothing
+lasting.
 
 ## Download
 
@@ -64,10 +73,12 @@ upload whose append never happens costs nothing lasting.
 curl "$SKILJ/v1/blobs/contracts/$ID" -H "Authorization: Bearer $TOKEN" -o contract.pdf
 ```
 
-You can download what you can read: a record referencing the blob, with that
-field visible. Anything else is a 404. An event read token can't decrypt, so
-a blob with a subject needs a Role with `can_read_sensitive` or the subject
-itself. `decide()` and projections only ever see the reference.
+You can download what you can read: an event referencing the blob with that
+field visible, or—for `Admin` roles only—a command referencing the blob with
+that field visible (`Read` and `Write` roles receive 404 for command-only
+blobs). Anything else is a 404. An event read token can't decrypt, so a blob
+with a subject needs a Role with `can_read_sensitive` or the subject itself.
+`decide()` and projections only ever see the reference.
 
 ## Bridges
 

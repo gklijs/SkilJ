@@ -12,6 +12,27 @@ README.md, "Status and stability").
 
 ### Upgrading from 0.4
 
+- Blob download, blob upload, and bounded-context archival authorization were
+  hardened (#271, docs/architecture.md §274):
+  - `GET /v1/blobs/{boundedContext}/{id}` (`skilj_core::db::blob_access_for_mapping`)
+    now requires `AccessLevel::Admin` to download blobs referenced only by
+    commands (matching `fetchCommands`); `Read` and `Write` roles now receive
+    `404 blob_not_found` for command-only blobs while still downloading
+    event-referenced blobs.
+  - `POST /v1/blobs/{boundedContext}` now rejects revoked or opt-in-disabled
+    writing tokens (`403 token_not_active`, `external_creation_not_allowed`,
+    `direct_creation_not_allowed`, `rest_trigger_not_allowed`), validates
+    `subjectKey` (`1..=256` non-control chars, non-reserved `400
+    subject_key_reserved`) and `subjectValue` (`1..=1024` non-control chars)
+    before reading the body stream, requires `Role` uploads (`blob-upload`) to
+    match a `BlobField` declared on a registered `EventType` or `CommandType`
+    in the context (`400 invalid_request`), and enforces `subjectValue == scope`
+    (`403 grant_scope_mismatch`) for scoped callers when the subject ties to
+    `owner_tag_key`.
+  - `archiveBoundedContext` (`skilj_core::bootstrap::archive_bounded_context`)
+    now requires an **unscoped** active `Admin` grant (`scope == None`),
+    rejecting tenant-scoped admin grants with `unscoped_admin_required`.
+
 - Roles have an optional `identity_subject_key`: the kind of data subject
   (a sensitive field's subject key) the role's identity is. With it set, a
   role without `can_read_sensitive` reads a sensitive field only when the
@@ -438,6 +459,25 @@ README.md, "Status and stability").
   turns the records into the scoreboard in `docs/agent-guidance.md` (docs/architecture.md §257).
 
 ### Fixed
+
+- Hardened authorization across blob downloads, blob uploads, and bounded-context
+  archival (#271, docs/architecture.md §274):
+  - `skilj_core::db::blob_access_for_mapping` now gates `command_id` references
+    on `mapping.level == AccessLevel::Admin` (and checks active grant/role
+    status and matching bounded context), preventing `Read` and `Write` roles
+    from downloading blobs attached only to accepted commands whose events do
+    not carry the blob (including event-less commands).
+  - `POST /v1/blobs/{boundedContext}` now enforces writing-token active status
+    and type opt-in flags via `event_store::check_external_event_token_access`,
+    `check_direct_creation_token_access`, and `check_command_token_access`,
+    validates `subjectKey`/`subjectValue` bounds and `subject_key_reserved`
+    ahead of declared-`BlobField` checks and body streaming, enforces declared
+    `BlobField` presence for `Role` uploads, and enforces owner scope
+    (`403 grant_scope_mismatch`) for scoped tokens and grants while preserving
+    §107 fresh key provisioning after `forgetSubject`.
+  - `skilj_core::bootstrap::archive_bounded_context` (and `rule
+    ArchiveBoundedContext`) now enforces `access_mapping.scope.is_none()`,
+    preventing tenant-scoped admins from archiving shared bounded contexts.
 
 - 28 tests in seven `skilj-core` test files passed without running when the
   test database's migration failed: they turned the error into a skip

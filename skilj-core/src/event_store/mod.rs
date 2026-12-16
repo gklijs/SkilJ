@@ -29,6 +29,11 @@ use crate::shared::{
     CommandDecision, Filter, FilterOperator, Metadata, PrivateField, PrivateFieldKind, QueryItem,
     QueryItemMapping, SensitiveField, Tag, TagMapping,
 };
+use crate::token_access::require_active_bounded_context;
+pub use crate::token_access::{
+    check_command_token_access, check_direct_creation_token_access,
+    check_external_event_token_access,
+};
 
 // The in-memory per-bounded-context event cache the spec describes
 // (drift audit finding #8, closed 2026-08-19) lives in `crate::
@@ -4571,14 +4576,6 @@ fn require_admin_grant(access_mapping: &RoleAccessMapping) -> crate::error::Resu
     Ok(())
 }
 
-/// Refuses an archived bounded context with [`Error::BoundedContextArchived`].
-fn require_active_bounded_context(bounded_context: &BoundedContext) -> crate::error::Result<()> {
-    if bounded_context.status != BoundedContextStatus::Active {
-        return Err(Error::BoundedContextArchived.into());
-    }
-    Ok(())
-}
-
 /// Checks whether `tags` satisfy `owner_tag_key` for `scope`.
 fn require_owner_scope(
     tags: &[Tag],
@@ -4605,26 +4602,6 @@ pub fn check_plain_owner_scope(
     }
     let owner_tags = derive_plain_tags(tag_mappings, payload);
     require_owner_scope(&owner_tags, owner_tag_key, scope)
-}
-
-/// Checks that `adapter` is active, its event type allows external creation,
-/// and its bounded context is active.
-pub fn check_external_event_token_access(adapter: &ExternalEventToken) -> crate::error::Result<()> {
-    crate::access_control::require_active(adapter.status)?;
-    if !adapter.event_type.external_creation_allowed {
-        return Err(Error::ExternalCreationNotAllowed.into());
-    }
-    require_active_bounded_context(&adapter.event_type.bounded_context)
-}
-
-/// Checks that `token` is active, its command type allows REST triggers, and
-/// its bounded context is active.
-pub fn check_command_token_access(token: &CommandToken) -> crate::error::Result<()> {
-    crate::access_control::require_active(token.status)?;
-    if !token.command_type.rest_trigger_allowed {
-        return Err(Error::RestTriggerNotAllowed.into());
-    }
-    require_active_bounded_context(&token.command_type.bounded_context)
 }
 
 /// Every `requires` of `rule CreateExternalEvent`, returning the event's
@@ -4662,10 +4639,7 @@ pub fn check_create_direct_event(
     causation_id: Option<&str>,
     blind: &BlindIndex,
 ) -> crate::error::Result<Vec<Tag>> {
-    crate::access_control::require_active(adapter.status)?;
-    if !adapter.event_type.direct_creation_allowed {
-        return Err(Error::DirectCreationNotAllowed.into());
-    }
+    check_direct_creation_token_access(adapter)?;
     check_event_creation(
         &adapter.event_type,
         adapter.scope.as_deref(),

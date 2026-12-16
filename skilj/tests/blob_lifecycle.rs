@@ -186,6 +186,204 @@ impl EventType for Scoped {
     }
 }
 
+struct DirectCommand;
+impl CommandType for DirectCommand {
+    type Payload = FiledPayload;
+    type Event = NoEvents;
+    const NAME: &'static str = "DirectCommand";
+    fn rest_trigger_allowed() -> bool {
+        true
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::new("document")]
+    }
+    fn decide(_payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Accepted { events: Vec::new() }
+    }
+}
+
+struct RejectedCommand;
+impl CommandType for RejectedCommand {
+    type Payload = FiledPayload;
+    type Event = NoEvents;
+    const NAME: &'static str = "RejectedCommand";
+    fn rest_trigger_allowed() -> bool {
+        true
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::new("document")]
+    }
+    fn decide(_payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Rejected {
+            kind: "rejected".to_string(),
+            reason: "denied".to_string(),
+        }
+    }
+}
+
+struct ScopedSecretCommand;
+impl CommandType for ScopedSecretCommand {
+    type Payload = FiledPayload;
+    type Event = NoEvents;
+    const NAME: &'static str = "ScopedSecretCommand";
+    fn rest_trigger_allowed() -> bool {
+        true
+    }
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping::new(
+            "customer",
+            "customer_id",
+        )]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("customer")
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::with_subject(
+            "document",
+            "customer",
+            "customer_id",
+        )]
+    }
+    fn decide(_payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Accepted { events: Vec::new() }
+    }
+}
+
+struct DisabledExternal;
+impl EventType for DisabledExternal {
+    type Payload = FiledPayload;
+    const NAME: &'static str = "DisabledExternal";
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::new("document")]
+    }
+}
+
+struct DisabledDirect;
+impl EventType for DisabledDirect {
+    type Payload = FiledPayload;
+    const NAME: &'static str = "DisabledDirect";
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::new("document")]
+    }
+}
+
+struct DisabledCommand;
+impl CommandType for DisabledCommand {
+    type Payload = FiledPayload;
+    type Event = NoEvents;
+    const NAME: &'static str = "DisabledCommand";
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::new("document")]
+    }
+    fn decide(_payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Accepted { events: Vec::new() }
+    }
+}
+
+struct ScopedCustomerEncrypted;
+impl EventType for ScopedCustomerEncrypted {
+    type Payload = FiledPayload;
+    const NAME: &'static str = "ScopedCustomerEncrypted";
+    fn external_creation_allowed() -> bool {
+        true
+    }
+    fn direct_creation_allowed() -> bool {
+        true
+    }
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping::new(
+            "customer",
+            "customer_id",
+        )]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("customer")
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::with_subject(
+            "document",
+            "customer",
+            "customer_id",
+        )]
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct TenantMappedPayload {
+    tenant_id: String,
+    secondary_tenant: String,
+    document: BlobRef,
+}
+
+struct TenantMappedEncrypted;
+impl EventType for TenantMappedEncrypted {
+    type Payload = TenantMappedPayload;
+    const NAME: &'static str = "TenantMappedEncrypted";
+    fn direct_creation_allowed() -> bool {
+        true
+    }
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![
+            skilj_core::shared::TagMapping::new("tenant", "tenant_id"),
+            skilj_core::shared::TagMapping::new("tenant", "secondary_tenant"),
+        ]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("tenant")
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::with_subject(
+            "document",
+            "customer",
+            "secondary_tenant",
+        )]
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct TenantUntiedPayload {
+    tenant_id: String,
+    customer_id: String,
+    document: BlobRef,
+}
+
+struct TenantUntiedSubject;
+impl EventType for TenantUntiedSubject {
+    type Payload = TenantUntiedPayload;
+    const NAME: &'static str = "TenantUntiedSubject";
+    fn direct_creation_allowed() -> bool {
+        true
+    }
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping::new("tenant", "tenant_id")]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("tenant")
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::with_subject(
+            "document",
+            "customer",
+            "customer_id",
+        )]
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct UnrelatedPayload {
+    note: String,
+}
+
+struct UnrelatedEvent;
+impl EventType for UnrelatedEvent {
+    type Payload = UnrelatedPayload;
+    const NAME: &'static str = "UnrelatedEvent";
+    fn direct_creation_allowed() -> bool {
+        true
+    }
+}
+
 const TEST_PRIVATE_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDPHVFsUHiWXSbG
 /TCig1cTQHNT6FnoYoZtMEjvDiQArsOL/dFoM9pmGRM9CfEtQGNum4TsimPtgJec
@@ -269,28 +467,29 @@ fn sign_jwt(subject: &str) -> String {
     jsonwebtoken::encode(&header, &claims, &key).expect("signing a well-formed JWT never fails")
 }
 
-static TEST_DB: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
+static TEST_DB: tokio::sync::OnceCell<Option<(String, Pool)>> = tokio::sync::OnceCell::const_new();
 
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(|| tokio::runtime::Runtime::new().expect("a tokio runtime"))
 }
 
-async fn test_db() -> Option<String> {
+async fn test_db() -> Option<(String, Pool)> {
     TEST_DB
         .get_or_init(|| async {
             let url = skilj_test_support::database_url("skilj_blob_lifecycle_test").await?;
-            let pool = match db::connect(&url).await {
-                Ok(pool) => pool,
-                Err(e) => {
-                    eprintln!("skipping: connecting to the test database failed: {e}");
-                    return None;
-                }
-            };
+            let pool =
+                match db::connect_with(&url, db::PgPoolOptions::new().max_connections(4)).await {
+                    Ok(pool) => pool,
+                    Err(e) => {
+                        eprintln!("skipping: connecting to the test database failed: {e}");
+                        return None;
+                    }
+                };
             db::migrate(&pool)
                 .await
                 .expect("a migration failing is the code under test failing, never a skip");
-            Some(url)
+            Some((url, pool))
         })
         .await
         .clone()
@@ -310,6 +509,21 @@ fn now() -> jiff::Timestamp {
         .unwrap()
 }
 
+struct Served(tokio::task::JoinHandle<()>);
+
+impl Served {
+    async fn stop(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct Setup {
     skilj: Skilj,
     pool: Pool,
@@ -318,7 +532,16 @@ struct Setup {
 }
 
 impl Setup {
+    async fn shutdown(self) {
+        self.skilj
+            .shutdown(std::time::Duration::from_secs(10))
+            .await;
+    }
     async fn writer(&self, event_type: &str) -> String {
+        self.scoped_direct_token(event_type, None).await
+    }
+
+    async fn scoped_direct_token(&self, event_type: &str, scope: Option<&str>) -> String {
         let event_type = db::get_event_type(&self.pool, &self.bc, event_type)
             .await
             .unwrap()
@@ -328,7 +551,7 @@ impl Setup {
             &event_type,
             generate_token_id(),
             generate_token_secret(),
-            None,
+            scope.map(str::to_string),
             now(),
         )
         .unwrap();
@@ -424,15 +647,19 @@ impl Setup {
     }
 
     /// The real REST surface on a real port, for a bridge's own HTTP client.
-    async fn serve(&self) -> String {
+    async fn serve(&self) -> (String, Served) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let router = self.skilj.rest_router();
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        url
+        let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (url, Served(handle))
     }
 
     async fn external_token(&self, event_type: &str) -> String {
+        self.scoped_external_token(event_type, None).await
+    }
+
+    async fn scoped_external_token(&self, event_type: &str, scope: Option<&str>) -> String {
         let event_type = db::get_event_type(&self.pool, &self.bc, event_type)
             .await
             .unwrap()
@@ -442,7 +669,7 @@ impl Setup {
             &event_type,
             generate_token_id(),
             generate_token_secret(),
-            None,
+            scope.map(str::to_string),
             now(),
         )
         .unwrap();
@@ -453,6 +680,10 @@ impl Setup {
     }
 
     async fn command_token(&self, command_type: &str) -> String {
+        self.scoped_command_token(command_type, None).await
+    }
+
+    async fn scoped_command_token(&self, command_type: &str, scope: Option<&str>) -> String {
         let command_type = db::get_command_type(&self.pool, &self.bc, command_type)
             .await
             .unwrap()
@@ -462,12 +693,64 @@ impl Setup {
             &command_type,
             generate_token_id(),
             generate_token_secret(),
-            None,
+            scope.map(str::to_string),
             now(),
         )
         .unwrap();
         db::insert_command_token(&self.pool, &token).await.unwrap();
         format!("{}.{}", token.id, token.secret)
+    }
+
+    async fn grant_role(
+        &self,
+        prefix: &str,
+        level: AccessLevel,
+        scope: Option<&str>,
+        can_read_sensitive: bool,
+        capabilities: &[&str],
+    ) -> (RoleAccessMapping, String) {
+        let subject = unique_name(prefix);
+        let role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: subject.clone(),
+            name: prefix.to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: now(),
+            revoked_at: None,
+        };
+        db::insert_role(&self.pool, &role).await.unwrap();
+        let mapping = RoleAccessMapping {
+            role,
+            bounded_context: self.mapping.bounded_context.clone(),
+            level,
+            can_read_sensitive,
+            scope: scope.map(str::to_string),
+            capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
+            delegable: Default::default(),
+            status: RoleStatus::Active,
+            created_at: now(),
+            revoked_at: None,
+        };
+        db::insert_role_access_mapping(&self.pool, &mapping)
+            .await
+            .unwrap();
+        (mapping, sign_jwt(&subject))
+    }
+
+    async fn encryption_key_count(&self, subject_key: &str, subject_value: &str) -> i64 {
+        let (count,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM \"bc_{}\".encryption_keys \
+             WHERE subject_key = $1 AND subject_value = $2",
+            self.bc
+        )))
+        .bind(subject_key)
+        .bind(subject_value)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        count
     }
 
     async fn trigger(&self, credential: &str, payload: serde_json::Value) -> (StatusCode, Vec<u8>) {
@@ -522,8 +805,25 @@ async fn setup() -> Setup {
 }
 
 async fn setup_with(idp: Option<IdpConfig>) -> Setup {
-    let url = test_db().await.expect("caller already checked");
-    let pool = db::connect(&url).await.unwrap();
+    setup_custom(idp, None, |builder| {
+        builder
+            .event_type::<Filed>()
+            .event_type::<FiledPrivately>()
+            .event_type::<FiledForCustomer>()
+            .event_type::<InboundForCustomer>()
+            .event_type::<Scoped>()
+            .event_type::<Inbound>()
+            .command_type::<ApprovedFiling>()
+    })
+    .await
+}
+
+async fn setup_custom(
+    idp: Option<IdpConfig>,
+    max_blob_bytes: Option<u64>,
+    configure: impl FnOnce(skilj::SkiljBuilder) -> skilj::SkiljBuilder,
+) -> Setup {
+    let (url, pool) = test_db().await.expect("caller already checked");
     let external_subject = unique_name("subject");
     let role = Role {
         identity_subject_key: None,
@@ -560,21 +860,17 @@ async fn setup_with(idp: Option<IdpConfig>) -> Setup {
     db::insert_role_access_mapping(&pool, &mapping)
         .await
         .unwrap();
-    let builder = match idp {
+    let mut builder = match idp {
         Some(idp) => Skilj::builder(url).identity_provider(idp),
         None => Skilj::builder(url),
-    };
-    let (skilj, _) = builder
-        .pool_options(db::PgPoolOptions::new().max_connections(4))
-        .key_service(key_service())
-        .bounded_context(bc_name.clone())
-        .event_type::<Filed>()
-        .event_type::<FiledPrivately>()
-        .event_type::<FiledForCustomer>()
-        .event_type::<InboundForCustomer>()
-        .event_type::<Scoped>()
-        .event_type::<Inbound>()
-        .command_type::<ApprovedFiling>()
+    }
+    .pool_options(db::PgPoolOptions::new().max_connections(3))
+    .key_service(key_service())
+    .bounded_context(bc_name.clone());
+    if let Some(max_blob_bytes) = max_blob_bytes {
+        builder = builder.max_blob_bytes(max_blob_bytes);
+    }
+    let (skilj, _) = configure(builder)
         .reconciliation_role(external_subject)
         .build()
         .await
@@ -585,6 +881,13 @@ async fn setup_with(idp: Option<IdpConfig>) -> Setup {
         bc: bc_name,
         mapping,
     }
+}
+
+fn error_code(body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body).unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 fn key_service() -> KeyService {
@@ -644,6 +947,7 @@ fn a_blob_goes_up_and_comes_down_for_a_reader_of_a_referencing_event() {
             setup.download(&other, "no-such-blob").await.0,
             StatusCode::NOT_FOUND
         );
+        setup.shutdown().await;
     });
 }
 
@@ -670,6 +974,7 @@ fn upload_needs_a_token_whose_type_declares_a_blob_field() {
             .upload(&writer, "?subjectKey=customer&subjectValue=c1", vec![1])
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        setup.shutdown().await;
     });
 }
 
@@ -699,6 +1004,7 @@ fn a_private_blob_field_is_refused_to_a_token() {
                 .await
                 .unwrap();
         assert!(!creator, "the Role didn't create it; the token did");
+        setup.shutdown().await;
     });
 }
 
@@ -806,6 +1112,7 @@ fn a_blob_with_a_subject_is_stored_sealed_and_erased_with_the_subject() {
         .unwrap();
         assert_eq!(collected.bytes_removed, 1);
         assert!(setup.stored_bytes(&record.storage_key).await.is_none());
+        setup.shutdown().await;
     });
 }
 
@@ -863,6 +1170,7 @@ fn a_role_reads_what_it_can_read_a_reference_to() {
         let mut subject = setup.mapping.clone();
         subject.role.external_subject = "c1".to_string();
         assert!(access(sealed.id.clone(), subject).await);
+        setup.shutdown().await;
     });
 }
 
@@ -925,6 +1233,7 @@ fn a_roles_jwt_uploads_with_the_capability_and_downloads_what_it_can_read() {
             setup.download(&stranger, &reference.id).await.0,
             StatusCode::UNAUTHORIZED
         );
+        setup.shutdown().await;
     });
 }
 
@@ -952,6 +1261,7 @@ fn a_token_scoped_to_one_owner_reads_only_that_owners_blobs() {
             setup.download(&other, &reference.id).await.0,
             StatusCode::NOT_FOUND
         );
+        setup.shutdown().await;
     });
 }
 
@@ -994,6 +1304,7 @@ fn tampered_stored_bytes_end_the_stream_in_an_error() {
             failed |= chunk.is_err();
         }
         assert!(failed, "a cut-off blob must not read as complete");
+        setup.shutdown().await;
     });
 }
 
@@ -1088,6 +1399,7 @@ fn collection_takes_orphans_and_spares_what_is_referenced_or_pinned() {
         .unwrap();
         assert_eq!(collected.orphans, 1);
         assert_eq!(state(pinned.id.clone()).await, "deleted");
+        setup.shutdown().await;
     });
 }
 
@@ -1126,6 +1438,7 @@ fn a_deleted_bounded_context_leaves_its_blobs_queued_for_the_store() {
                 .await
                 .unwrap();
         assert_eq!(queued, Vec::new());
+        setup.shutdown().await;
     });
 }
 
@@ -1197,6 +1510,7 @@ fn blob_fields_registered_over_graphql_declare_and_read_back() {
                 "{response}"
             );
         }
+        setup.shutdown().await;
     });
 }
 
@@ -1250,6 +1564,7 @@ fn the_blobs_of_a_read_are_listed_unless_redacted() {
             json!([]),
             "{response}"
         );
+        setup.shutdown().await;
     });
 }
 
@@ -1312,6 +1627,7 @@ fn forget_subject_over_graphql_reaches_the_subjects_blobs_only() {
         assert!(setup.stored_bytes(&record.storage_key).await.is_some());
         assert_eq!(setup.collect_at(now()).await.bytes_removed, 1);
         assert!(setup.stored_bytes(&record.storage_key).await.is_none());
+        setup.shutdown().await;
     });
 }
 
@@ -1395,6 +1711,7 @@ fn a_proposal_is_refused_when_too_large_or_undeclared_and_pins_its_blob() {
         let much_later = later + jiff::SignedDuration::from_hours(25);
         assert_eq!(setup.collect_at(much_later).await.orphans, 1);
         assert_eq!(setup.state(&held.id).await, "deleted");
+        setup.shutdown().await;
     });
 }
 
@@ -1422,7 +1739,7 @@ fn a_bridge_against_a_real_skilj_uploads_marked_fields_and_only_those_are_spared
             return;
         }
         let setup = setup().await;
-        let url = setup.serve().await;
+        let (url, server) = setup.serve().await;
         let credential = setup.external_token("Inbound").await;
         let mapping = inbound_mapping(&credential, &setup.bc, "body");
         let http = reqwest::Client::new();
@@ -1491,6 +1808,8 @@ fn a_bridge_against_a_real_skilj_uploads_marked_fields_and_only_those_are_spared
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
+        server.stop().await;
+        setup.shutdown().await;
     });
 }
 
@@ -1501,7 +1820,7 @@ fn a_parked_message_keeps_its_blob_past_the_grace_period_and_its_retry_succeeds(
             return;
         }
         let setup = setup_with(Some(idp(&serve_jwks().await))).await;
-        let url = setup.serve().await;
+        let (url, server) = setup.serve().await;
         let credential = setup.external_token("Inbound").await;
         let mapping = inbound_mapping(&credential, &setup.bc, "body");
         let http = reqwest::Client::new();
@@ -1557,6 +1876,8 @@ fn a_parked_message_keeps_its_blob_past_the_grace_period_and_its_retry_succeeds(
         assert!(response.get("errors").is_none(), "{response}");
         assert_eq!(setup.state(&id).await, "referenced");
         assert_eq!(setup.collect_at(later).await.orphans, 0);
+        server.stop().await;
+        setup.shutdown().await;
     });
 }
 
@@ -1617,6 +1938,7 @@ fn an_encrypted_download_checks_the_hash_even_when_frames_end_exactly() {
         .await
         .unwrap();
         assert!(read_to_the_end(&setup, &reference.id).await.1);
+        setup.shutdown().await;
     });
 }
 
@@ -1636,6 +1958,7 @@ fn an_encrypted_download_refuses_bytes_after_its_last_frame() {
         .await
         .unwrap();
         assert!(read_to_the_end(&setup, &reference.id).await.1);
+        setup.shutdown().await;
     });
 }
 
@@ -1698,6 +2021,7 @@ fn a_proposal_that_cannot_pin_its_blob_is_not_stored() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(count_rows(&setup, "command_proposals").await, 1);
         assert_eq!(count_rows(&setup, "blob_pins").await, 1);
+        setup.shutdown().await;
     });
 }
 
@@ -1708,7 +2032,7 @@ fn a_parked_delivery_that_cannot_pin_its_blob_is_not_stored() {
             return;
         }
         let setup = setup().await;
-        let url = setup.serve().await;
+        let (url, server) = setup.serve().await;
         let credential = setup.external_token("Inbound").await;
         let mapping = inbound_mapping(&credential, &setup.bc, "body");
         let http = reqwest::Client::new();
@@ -1751,6 +2075,8 @@ fn a_parked_delivery_that_cannot_pin_its_blob_is_not_stored() {
         report().await.unwrap();
         assert_eq!(count_rows(&setup, "parked_deliveries").await, 1);
         assert_eq!(count_rows(&setup, "blob_pins").await, 1);
+        server.stop().await;
+        setup.shutdown().await;
     });
 }
 
@@ -1983,5 +2309,619 @@ fn post_parked_deliveries_only_pins_valid_declared_subject_matching_blobs() {
         .await
         .unwrap();
         assert_eq!(grace.to_jiff(), old);
+        setup.shutdown().await;
+    });
+}
+
+#[test]
+fn command_only_blob_downloads_require_admin_and_respect_scope_and_sensitive_grant() {
+    runtime().block_on(async {
+        if test_db().await.is_none() {
+            return;
+        }
+        let jwks_url = serve_jwks().await;
+        let setup = setup_custom(Some(idp(&jwks_url)), None, |builder| {
+            builder
+                .event_type::<Filed>()
+                .command_type::<DirectCommand>()
+                .command_type::<RejectedCommand>()
+                .command_type::<ScopedSecretCommand>()
+        })
+        .await;
+
+        let direct_tok = setup.command_token("DirectCommand").await;
+        let rejected_tok = setup.command_token("RejectedCommand").await;
+        let secret_cmd_tok = setup.command_token("ScopedSecretCommand").await;
+        let event_tok = setup.writer("Filed").await;
+
+        let (_, direct_body) = setup.upload(&direct_tok, "", b"direct-cmd".to_vec()).await;
+        let direct_ref = reference(&direct_body);
+        let (status, trigger_body) = setup
+            .trigger(
+                &direct_tok,
+                json!({ "customer_id": "c1", "document": direct_ref }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let trigger_json: serde_json::Value = serde_json::from_slice(&trigger_body).unwrap();
+        assert_eq!(trigger_json["accepted"], true);
+
+        let (_, rejected_body) = setup
+            .upload(&rejected_tok, "", b"rejected-cmd".to_vec())
+            .await;
+        let rejected_ref = reference(&rejected_body);
+        let (status, trigger_body) = setup
+            .trigger(
+                &rejected_tok,
+                json!({ "customer_id": "c1", "document": rejected_ref }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let trigger_json: serde_json::Value = serde_json::from_slice(&trigger_body).unwrap();
+        assert_eq!(trigger_json["accepted"], false);
+
+        let (_, secret_body) = setup
+            .upload(
+                &secret_cmd_tok,
+                "?subjectKey=customer&subjectValue=c1",
+                b"secret-cmd".to_vec(),
+            )
+            .await;
+        let secret_ref = reference(&secret_body);
+        let (status, trigger_body) = setup
+            .trigger(
+                &secret_cmd_tok,
+                json!({ "customer_id": "c1", "document": secret_ref }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let trigger_json: serde_json::Value = serde_json::from_slice(&trigger_body).unwrap();
+        assert_eq!(trigger_json["accepted"], true);
+
+        let (_, event_body) = setup.upload(&event_tok, "", b"event-blob".to_vec()).await;
+        let event_ref = reference(&event_body);
+        assert_eq!(
+            setup.file(&event_tok, "c1", &event_ref).await,
+            StatusCode::CREATED
+        );
+
+        let (read_mapping, read_jwt) = setup
+            .grant_role("reader", AccessLevel::Read, None, false, &[])
+            .await;
+        let (write_mapping, write_jwt) = setup
+            .grant_role("writer", AccessLevel::Write, None, false, &[])
+            .await;
+        let (admin_mapping, admin_jwt) = setup
+            .grant_role("admin", AccessLevel::Admin, None, false, &[])
+            .await;
+        let (_other_scope_admin, other_scope_jwt) = setup
+            .grant_role("admin_c2", AccessLevel::Admin, Some("c2"), true, &[])
+            .await;
+        let (_same_scope_no_sens, same_scope_no_sens_jwt) = setup
+            .grant_role(
+                "admin_c1_nosens",
+                AccessLevel::Admin,
+                Some("c1"),
+                false,
+                &[],
+            )
+            .await;
+        let (_same_scope_sens, same_scope_sens_jwt) = setup
+            .grant_role("admin_c1_sens", AccessLevel::Admin, Some("c1"), true, &[])
+            .await;
+
+        // Read and Write roles cannot download command-only blobs (404), but still download event blobs.
+        for jwt in [&read_jwt, &write_jwt] {
+            for blob_id in [&direct_ref.id, &rejected_ref.id, &secret_ref.id] {
+                let (status, body) = setup.download(jwt, blob_id).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "cmd blob {blob_id}");
+                assert_eq!(error_code(&body), "blob_not_found");
+            }
+            let (status, body) = setup.download(jwt, &event_ref.id).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, b"event-blob");
+        }
+
+        // Unscoped Admin (without can_read_sensitive) reads plain accepted-command blobs,
+        // while rejected commands are side-effect-free (no blob_references row) so
+        // their uploaded blobs stay unreferenced and return 404 even for Admin.
+        let (status, body) = setup.download(&admin_jwt, &direct_ref.id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"direct-cmd");
+        let (status, body) = setup.download(&admin_jwt, &rejected_ref.id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(error_code(&body), "blob_not_found");
+        assert_eq!(
+            setup.download(&admin_jwt, &secret_ref.id).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Scoped Admin respects owner scope and sensitive-field grant on command blobs.
+        assert_eq!(
+            setup.download(&other_scope_jwt, &secret_ref.id).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            setup
+                .download(&same_scope_no_sens_jwt, &secret_ref.id)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let (status, body) = setup.download(&same_scope_sens_jwt, &secret_ref.id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"secret-cmd");
+
+        // Defense-in-depth checks on db::blob_access_for_mapping.
+        assert!(!db::blob_access_for_mapping(
+            &setup.pool,
+            &setup.bc,
+            &direct_ref.id,
+            &read_mapping
+        )
+        .await
+        .unwrap());
+        assert!(!db::blob_access_for_mapping(
+            &setup.pool,
+            &setup.bc,
+            &direct_ref.id,
+            &write_mapping
+        )
+        .await
+        .unwrap());
+        assert!(db::blob_access_for_mapping(
+            &setup.pool,
+            &setup.bc,
+            &direct_ref.id,
+            &admin_mapping
+        )
+        .await
+        .unwrap());
+
+        let mut revoked_mapping = admin_mapping.clone();
+        revoked_mapping.status = RoleStatus::Revoked;
+        assert!(!db::blob_access_for_mapping(
+            &setup.pool,
+            &setup.bc,
+            &direct_ref.id,
+            &revoked_mapping
+        )
+        .await
+        .unwrap());
+        assert!(!db::blob_access_for_mapping(
+            &setup.pool,
+            &setup.bc,
+            &event_ref.id,
+            &revoked_mapping
+        )
+        .await
+        .unwrap());
+
+        let mut revoked_role = admin_mapping.clone();
+        revoked_role.role.status = RoleStatus::Revoked;
+        assert!(!db::blob_access_for_mapping(
+            &setup.pool,
+            &setup.bc,
+            &direct_ref.id,
+            &revoked_role
+        )
+        .await
+        .unwrap());
+
+        let mut wrong_bc = admin_mapping.clone();
+        wrong_bc.bounded_context.name = "other_context".to_string();
+        assert!(
+            !db::blob_access_for_mapping(&setup.pool, &setup.bc, &direct_ref.id, &wrong_bc)
+                .await
+                .unwrap()
+        );
+        setup.shutdown().await;
+    });
+}
+
+#[test]
+fn upload_rejects_revoked_and_disabled_writing_tokens_with_403_and_read_or_foreign_tokens_with_401()
+{
+    runtime().block_on(async {
+        if test_db().await.is_none() {
+            return;
+        }
+        let jwks_url = serve_jwks().await;
+        let setup = setup_custom(Some(idp(&jwks_url)), Some(8), |builder| {
+            builder
+                .event_type::<Filed>()
+                .event_type::<Inbound>()
+                .event_type::<DisabledExternal>()
+                .event_type::<DisabledDirect>()
+                .command_type::<DirectCommand>()
+                .command_type::<DisabledCommand>()
+        })
+        .await;
+        let other_setup =
+            setup_custom(None, Some(8), |builder| builder.event_type::<Filed>()).await;
+        let foreign_dir = other_setup.writer("Filed").await;
+        other_setup.shutdown().await;
+
+        let disabled_ext = setup.external_token("DisabledExternal").await;
+        let disabled_dir = setup.writer("DisabledDirect").await;
+        let disabled_cmd = setup.command_token("DisabledCommand").await;
+
+        // Oversized body (> max_blob_bytes=8) still gets 403 before 413.
+        let oversized = vec![b'x'; 64];
+        for (cred, expected_code) in [
+            (&disabled_ext, "external_creation_not_allowed"),
+            (&disabled_dir, "direct_creation_not_allowed"),
+            (&disabled_cmd, "rest_trigger_not_allowed"),
+        ] {
+            let (status, body) = setup.upload(cred, "", oversized.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(error_code(&body), expected_code);
+        }
+
+        // Revoked writing tokens of each kind -> 403 token_not_active (before 413).
+        let active_ext = setup.external_token("Inbound").await;
+        let active_dir = setup.writer("Filed").await;
+        let active_cmd = setup.command_token("DirectCommand").await;
+        for cred in [&active_ext, &active_dir, &active_cmd] {
+            let id = cred.split('.').next().unwrap();
+            db::revoke_access_token(&setup.pool, id, now())
+                .await
+                .unwrap();
+            let (status, body) = setup.upload(cred, "", oversized.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(error_code(&body), "token_not_active");
+        }
+
+        // EventReadToken, unknown id, wrong secret, and other-context token -> 401 unrecognised_credential.
+        let read_tok = setup.reader("Filed", None).await;
+        let valid_dir = setup.writer("Filed").await;
+        let valid_dir_id = valid_dir.split('.').next().unwrap();
+        let wrong_secret = format!("{valid_dir_id}.wrong_secret_value");
+        for cred in [&read_tok, "missing.secret", &wrong_secret, &foreign_dir] {
+            let (status, body) = setup.upload(cred, "", vec![1]).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "cred={cred}");
+            assert_eq!(error_code(&body), "unrecognised_credential");
+        }
+
+        // Archived bounded context -> 409 bounded_context_archived for both Token and Role.
+        let (_m, uploader_jwt) = setup
+            .grant_role(
+                "uploader",
+                AccessLevel::Write,
+                None,
+                false,
+                &[skilj_rest::blobs::BLOB_UPLOAD_CAPABILITY],
+            )
+            .await;
+        db::update_bounded_context_status(&setup.pool, &setup.bc, BoundedContextStatus::Archived)
+            .await
+            .unwrap();
+        for cred in [&valid_dir, &uploader_jwt] {
+            let (status, body) = setup.upload(cred, "", vec![1]).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(error_code(&body), "bounded_context_archived");
+        }
+        setup.shutdown().await;
+    });
+}
+
+#[test]
+fn upload_validates_subject_params_before_type_field_and_key_provisioning() {
+    runtime().block_on(async {
+        if test_db().await.is_none() {
+            return;
+        }
+        let jwks_url = serve_jwks().await;
+        let setup = setup_with(Some(idp(&jwks_url))).await;
+
+        let plain_tok = setup.writer("Filed").await;
+        let subject_tok = setup.writer("FiledForCustomer").await;
+        let (_m, role_jwt) = setup
+            .grant_role(
+                "uploader",
+                AccessLevel::Write,
+                None,
+                false,
+                &[skilj_rest::blobs::BLOB_UPLOAD_CAPABILITY],
+            )
+            .await;
+
+        // OP-8: ?subjectKey=secret&subjectValue=x deterministically returns 400 subject_key_reserved
+        // for writing tokens (even types declaring no subject) AND for Roles with blob-upload.
+        for cred in [&plain_tok, &subject_tok, &role_jwt] {
+            let (status, body) = setup
+                .upload(cred, "?subjectKey=secret&subjectValue=x", b"bytes".to_vec())
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{cred}");
+            assert_eq!(error_code(&body), "subject_key_reserved");
+        }
+        assert_eq!(setup.encryption_key_count("secret", "x").await, 0);
+
+        let too_long_key = "k".repeat(257);
+        let too_long_val = "v".repeat(1025);
+        for query in [
+            "?subjectKey=customer".to_string(),
+            "?subjectValue=c1".to_string(),
+            "?subjectKey=&subjectValue=c1".to_string(),
+            "?subjectKey=customer&subjectValue=".to_string(),
+            "?subjectKey=cust%0Aomer&subjectValue=c1".to_string(),
+            "?subjectKey=customer&subjectValue=c1%00".to_string(),
+            format!("?subjectKey={too_long_key}&subjectValue=c1"),
+            format!("?subjectKey=customer&subjectValue={too_long_val}"),
+        ] {
+            let (status, body) = setup.upload(&subject_tok, &query, b"bytes".to_vec()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "query={query}");
+            assert_eq!(error_code(&body), "invalid_request");
+        }
+        assert_eq!(setup.encryption_key_count(&too_long_key, "c1").await, 0);
+        assert_eq!(
+            setup.encryption_key_count("customer", &too_long_val).await,
+            0
+        );
+
+        // Exact 1024-char value succeeds for an authorized declared subject.
+        let max_val = "v".repeat(1024);
+        let (status, _) = setup
+            .upload(
+                &subject_tok,
+                &format!("?subjectKey=customer&subjectValue={max_val}"),
+                b"bytes".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        setup.shutdown().await;
+    });
+}
+
+#[test]
+fn role_upload_requires_declared_blob_field_in_context() {
+    runtime().block_on(async {
+        if test_db().await.is_none() {
+            return;
+        }
+        let jwks_url = serve_jwks().await;
+        let idp_cfg = idp(&jwks_url);
+
+        // Context with only subject-encrypted FiledForCustomer (no unencrypted BlobField).
+        let subject_only = setup_custom(Some(idp_cfg.clone()), None, |builder| {
+            builder.event_type::<FiledForCustomer>()
+        })
+        .await;
+        let (_m, role_jwt) = subject_only
+            .grant_role(
+                "uploader",
+                AccessLevel::Write,
+                None,
+                false,
+                &[skilj_rest::blobs::BLOB_UPLOAD_CAPABILITY],
+            )
+            .await;
+
+        let (status, body) = subject_only.upload(&role_jwt, "", b"plain".to_vec()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error_code(&body), "invalid_request");
+
+        let (status, body) = subject_only
+            .upload(&role_jwt, "?subjectKey=other&subjectValue=x", b"x".to_vec())
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error_code(&body), "invalid_request");
+
+        let (status, _) = subject_only
+            .upload(
+                &role_jwt,
+                "?subjectKey=customer&subjectValue=c1",
+                b"ok".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        subject_only.shutdown().await;
+
+        // Context where only a CommandType declares an unencrypted BlobField.
+        let cmd_only = setup_custom(Some(idp_cfg), None, |builder| {
+            builder.command_type::<DirectCommand>()
+        })
+        .await;
+        let (_m, cmd_role_jwt) = cmd_only
+            .grant_role(
+                "uploader",
+                AccessLevel::Write,
+                None,
+                false,
+                &[skilj_rest::blobs::BLOB_UPLOAD_CAPABILITY],
+            )
+            .await;
+        let (status, _) = cmd_only.upload(&cmd_role_jwt, "", b"cmd-ok".to_vec()).await;
+        assert_eq!(status, StatusCode::CREATED);
+        cmd_only.shutdown().await;
+    });
+}
+
+#[test]
+fn scoped_token_and_scoped_role_enforce_owner_scope_on_upload() {
+    runtime().block_on(async {
+        if test_db().await.is_none() {
+            return;
+        }
+        let jwks_url = serve_jwks().await;
+        let idp_cfg = idp(&jwks_url);
+
+        // 1. Direct owner_tag_key == subject_key ("customer") for Token & Role.
+        let direct_setup = setup_custom(Some(idp_cfg.clone()), None, |builder| {
+            builder
+                .event_type::<ScopedCustomerEncrypted>()
+                .command_type::<ScopedSecretCommand>()
+        })
+        .await;
+
+        let dir_tok = direct_setup
+            .scoped_direct_token("ScopedCustomerEncrypted", Some("c1"))
+            .await;
+        let ext_tok = direct_setup
+            .scoped_external_token("ScopedCustomerEncrypted", Some("c1"))
+            .await;
+        let cmd_tok = direct_setup
+            .scoped_command_token("ScopedSecretCommand", Some("c1"))
+            .await;
+        let (_m, scoped_role_jwt) = direct_setup
+            .grant_role(
+                "scoped_role",
+                AccessLevel::Write,
+                Some("c1"),
+                false,
+                &[skilj_rest::blobs::BLOB_UPLOAD_CAPABILITY],
+            )
+            .await;
+
+        for cred in [&dir_tok, &ext_tok, &cmd_tok, &scoped_role_jwt] {
+            let (status, body) = direct_setup
+                .upload(cred, "?subjectKey=customer&subjectValue=c2", b"x".to_vec())
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "cred={cred}");
+            assert_eq!(error_code(&body), "grant_scope_mismatch");
+
+            let (status, _) = direct_setup
+                .upload(cred, "?subjectKey=customer&subjectValue=c1", b"x".to_vec())
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "cred={cred}");
+        }
+        assert_eq!(direct_setup.encryption_key_count("customer", "c2").await, 0);
+        direct_setup.shutdown().await;
+
+        // 2. Mapped subject_field (with multiple TagMappings for owner_tag_key="tenant")
+        //    plus an unrelated type without BlobField.
+        let mapped_setup = setup_custom(Some(idp_cfg.clone()), None, |builder| {
+            builder
+                .event_type::<TenantMappedEncrypted>()
+                .event_type::<UnrelatedEvent>()
+        })
+        .await;
+        let mapped_tok = mapped_setup
+            .scoped_direct_token("TenantMappedEncrypted", Some("t1"))
+            .await;
+        let (_m, mapped_role_jwt) = mapped_setup
+            .grant_role(
+                "scoped_mapped_role",
+                AccessLevel::Write,
+                Some("t1"),
+                false,
+                &[skilj_rest::blobs::BLOB_UPLOAD_CAPABILITY],
+            )
+            .await;
+        for cred in [&mapped_tok, &mapped_role_jwt] {
+            let (status, body) = mapped_setup
+                .upload(cred, "?subjectKey=customer&subjectValue=t2", b"x".to_vec())
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "cred={cred}");
+            assert_eq!(error_code(&body), "grant_scope_mismatch");
+
+            let (status, _) = mapped_setup
+                .upload(cred, "?subjectKey=customer&subjectValue=t1", b"x".to_vec())
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "cred={cred}");
+        }
+        assert_eq!(mapped_setup.encryption_key_count("customer", "t2").await, 0);
+        mapped_setup.shutdown().await;
+
+        // 3. Non-owner subject (subject_field not mapped to owner_tag_key) is allowed for both
+        //    scoped Token and scoped Role (when a declaring type in the context does not tie it).
+        let untied_setup = setup_custom(Some(idp_cfg), None, |builder| {
+            builder
+                .event_type::<TenantMappedEncrypted>()
+                .event_type::<TenantUntiedSubject>()
+        })
+        .await;
+        let untied_tok = untied_setup
+            .scoped_direct_token("TenantUntiedSubject", Some("t1"))
+            .await;
+        let (_m, untied_role_jwt) = untied_setup
+            .grant_role(
+                "scoped_untied_role",
+                AccessLevel::Write,
+                Some("t1"),
+                false,
+                &[skilj_rest::blobs::BLOB_UPLOAD_CAPABILITY],
+            )
+            .await;
+        for cred in [&untied_tok, &untied_role_jwt] {
+            let (status, _) = untied_setup
+                .upload(cred, "?subjectKey=customer&subjectValue=c99", b"x".to_vec())
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "cred={cred}");
+        }
+        untied_setup.shutdown().await;
+    });
+}
+
+#[test]
+fn post_erasure_authorized_upload_mints_fresh_key_while_erased_blobs_stay_unserved() {
+    runtime().block_on(async {
+        if test_db().await.is_none() {
+            return;
+        }
+        let jwks_url = serve_jwks().await;
+        let setup = setup_with(Some(idp(&jwks_url))).await;
+        let writer = setup.writer("FiledForCustomer").await;
+        let admin_jwt = sign_jwt(&setup.mapping.role.external_subject);
+        let (_m, reader_jwt) = setup
+            .grant_role("sens_reader", AccessLevel::Read, None, true, &[])
+            .await;
+
+        let (status, body) = setup
+            .upload(
+                &writer,
+                "?subjectKey=customer&subjectValue=c1",
+                b"before-erasure".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let first_ref = reference(&body);
+        assert_eq!(
+            setup.file(&writer, "c1", &first_ref).await,
+            StatusCode::CREATED
+        );
+        let (status, bytes) = setup.download(&reader_jwt, &first_ref.id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, b"before-erasure");
+
+        let response = setup
+            .graphql(
+                &admin_jwt,
+                "mutation($bc: String!) { \
+                    forgetSubject(boundedContext: $bc, subjectKey: \"customer\", subjectValue: \"c1\") { status } \
+                }",
+                json!({ "bc": setup.bc }),
+            )
+            .await;
+        assert!(response.get("errors").is_none(), "{response}");
+        assert_eq!(setup.state(&first_ref.id).await, "deleted");
+        assert_eq!(
+            setup.download(&reader_jwt, &first_ref.id).await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        // Authorized upload after erasure provisions a fresh active EncryptionKey.
+        let (status, body) = setup
+            .upload(
+                &writer,
+                "?subjectKey=customer&subjectValue=c1",
+                b"after-erasure".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let second_ref = reference(&body);
+        assert_eq!(
+            setup.file(&writer, "c1", &second_ref).await,
+            StatusCode::CREATED
+        );
+
+        let (status, bytes) = setup.download(&reader_jwt, &second_ref.id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, b"after-erasure");
+        assert_eq!(
+            setup.download(&reader_jwt, &first_ref.id).await.0,
+            StatusCode::NOT_FOUND
+        );
+        setup.shutdown().await;
     });
 }

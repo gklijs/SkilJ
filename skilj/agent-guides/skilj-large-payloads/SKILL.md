@@ -85,15 +85,23 @@ fn blob_fields() -> Vec<BlobField> {
 payload unchanged. An upload never appended is removed after 24 hours.
 `decide()` and projections only ever see the reference.
 
-Who can upload: a writing token whose type declares a blob field (for that
-subject's namespace), or a Role whose grant holds the capability `blob-upload`.
-A superadmin isn't exempt.
+Who can upload: an active, opted-in writing token whose type declares a
+matching `BlobField`, or an active Role whose grant holds the capability
+`blob-upload` when at least one registered `EventType` or `CommandType` in
+the bounded context declares a matching `BlobField`. A superadmin isn't
+exempt. `subjectKey` (1..=256 non-control chars, not `"secret"`) and
+`subjectValue` (1..=1024 non-control chars) are validated before reading the
+body, and scoped tokens or grants must match `scope` (`grant_scope_mismatch`)
+when the subject is tied to `owner_tag_key`. Authorized uploads for a previously
+forgotten subject provision a fresh key while earlier erased blobs remain
+deleted.
 
-Who can download (`GET /v1/blobs/{boundedContext}/{id}`): whoever can read a
-record referencing it with that field visible. An event read token never
-decrypts, so a blob with a subject needs a Role with `can_read_sensitive`, or
-the subject. A blob nothing references yet is nobody's to read, not even its
-uploader's.
+Who can download (`GET /v1/blobs/{boundedContext}/{id}`): whoever can read an
+event referencing it with that field visible—or, for `Admin` roles only, a
+command referencing it (`Read` and `Write` roles receive `blob_not_found` for
+command-only blobs). An event read token never decrypts, so a blob with a
+subject needs a Role with `can_read_sensitive`, or the subject. A blob nothing
+references yet is nobody's to read, not even its uploader's.
 
 ## Bridges
 
@@ -118,8 +126,11 @@ fix the configuration and resend it from the broker.
 | `blob_too_large` (413) | Over `max_blob_bytes` | `SkiljBuilder::max_blob_bytes`, with S3 past the Postgres store's comfort |
 | `blob_reference_invalid` (400) | Undeclared field, not a reference, or the blob is missing, deleted or differs | The message says which. Don't edit a reference. A reference is valid in its own bounded context only, so a cross-context route must leave it out |
 | `invalid_blob_field` (400) | The declaration can't hold | See above |
-| `blob_not_found` (404) | Doesn't exist, or you may not read it | The same answer on purpose. Check something references it and the field is visible to you |
+| `blob_not_found` (404) | Doesn't exist, or you may not read it | The same answer on purpose. Check something references it (`Admin` required for command-only blobs) and the field is visible to you |
 | `blob_upload_not_allowed` (403) | The Role's grant lacks `blob-upload` | `grantCapability` |
+| `subject_key_reserved` (400) | `subjectKey` uses the reserved `"secret"` namespace | Pick another subject namespace on the upload and `BlobField` |
+| `grant_scope_mismatch` (403) | Scoped token or grant uploaded for another owner's subject | Match `subjectValue` to the caller's `scope` |
+| `token_not_active` / `external_creation_not_allowed` / `direct_creation_not_allowed` / `rest_trigger_not_allowed` (403) | Writing token is revoked or its type has the REST opt-in disabled | Mint an active token or enable the type's opt-in flag |
 
 ## Limits and stores
 
