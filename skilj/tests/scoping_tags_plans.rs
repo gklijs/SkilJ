@@ -2237,3 +2237,1556 @@ fn disjoint_owner_keys_fail_closed_parking_live_reregistration_conflicts_and_con
         );
     });
 }
+
+fn extra_float_digits_zero_pool_options(max_connections: u32) -> db::PgPoolOptions {
+    db::PgPoolOptions::new()
+        .max_connections(max_connections)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET extra_float_digits = 0")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
+}
+
+fn v1_scoping_tags_functions_sql(schema: &str) -> Vec<String> {
+    // Install explicit v1-equivalent definitions: no `SET extra_float_digits = 1`,
+    // `-- scoping_tags v1` marker only, and no payloadless guard in `sync_parked_delivery_tags`.
+    vec![
+        format!("DROP FUNCTION IF EXISTS {schema}.extract_plain_tags(JSONB, TEXT)"),
+        format!(
+            "CREATE OR REPLACE FUNCTION {schema}.extract_plain_tags(\
+                 tag_mappings JSONB, \
+                 payload_text TEXT\
+             ) RETURNS JSONB \
+             LANGUAGE plpgsql IMMUTABLE AS $extract$
+             -- scoping_tags v1
+             DECLARE
+                 payload_json JSON;
+                 mapping JSONB;
+                 m_key TEXT;
+                 m_field TEXT;
+                 field_val JSON;
+                 raw_num TEXT;
+                 f_val DOUBLE PRECISION;
+                 ftext TEXT;
+                 scalar_text TEXT;
+                 result JSONB := '[]'::jsonb;
+             BEGIN
+                 IF tag_mappings IS NULL OR jsonb_typeof(tag_mappings) <> 'array' OR payload_text IS NULL THEN
+                     RETURN '[]'::jsonb;
+                 END IF;
+                 payload_json := payload_text::json;
+                 FOR mapping IN SELECT value FROM jsonb_array_elements(tag_mappings)
+                 LOOP
+                     IF COALESCE(mapping->'blind', 'false'::jsonb) = 'true'::jsonb THEN
+                         CONTINUE;
+                     END IF;
+                     m_key := mapping->>'key';
+                     m_field := mapping->>'field';
+                     field_val := payload_json -> m_field;
+                     IF json_typeof(field_val) = 'string' THEN
+                         scalar_text := (field_val::jsonb) #>> '{{}}';
+                     ELSIF json_typeof(field_val) = 'number' THEN
+                         raw_num := btrim(field_val::text);
+                         f_val := raw_num::double precision;
+                         ftext := f_val::text;
+                         scalar_text := ftext;
+                     ELSE
+                         scalar_text := NULL;
+                     END IF;
+                     result := result || jsonb_build_array(jsonb_build_object('key', m_key, 'value', scalar_text));
+                 END LOOP;
+                 RETURN result;
+             END;
+             $extract$"
+        ),
+        format!(
+            "CREATE OR REPLACE FUNCTION {schema}.sync_command_proposal_tags() RETURNS trigger \
+             LANGUAGE plpgsql AS $sync$
+             -- scoping_tags v1
+             BEGIN
+                 IF TG_OP = 'DELETE' THEN
+                     DELETE FROM {schema}.command_proposal_tags WHERE proposal_id = OLD.id;
+                     RETURN OLD;
+                 END IF;
+                 IF TG_OP = 'UPDATE' THEN
+                     IF NEW.tags IS NOT DISTINCT FROM OLD.tags
+                        AND NEW.command_type_name IS NOT DISTINCT FROM OLD.command_type_name
+                        AND NEW.status IS NOT DISTINCT FROM OLD.status
+                        AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at THEN
+                         RETURN NEW;
+                     END IF;
+                     DELETE FROM {schema}.command_proposal_tags WHERE proposal_id = OLD.id;
+                 END IF;
+                 INSERT INTO {schema}.command_proposal_tags
+                     (tag_key, tag_value, command_type_name, status, created_at, proposal_id)
+                 SELECT DISTINCT t->>'key', t->>'value', NEW.command_type_name, NEW.status, NEW.created_at, NEW.id
+                   FROM jsonb_array_elements(NEW.tags) AS t
+                  WHERE jsonb_typeof(t->'value') = 'string'
+                    AND t->>'key' IS NOT NULL
+                 ON CONFLICT (tag_key, tag_value, proposal_id) DO NOTHING;
+                 RETURN NEW;
+             END;
+             $sync$"
+        ),
+        format!(
+            "CREATE OR REPLACE FUNCTION {schema}.sync_parked_delivery_tags() RETURNS trigger \
+             LANGUAGE plpgsql AS $sync$
+             -- scoping_tags v1
+             BEGIN
+                 IF TG_OP = 'DELETE' THEN
+                     DELETE FROM {schema}.parked_delivery_tags WHERE delivery_id = OLD.id;
+                     RETURN OLD;
+                 END IF;
+                 IF TG_OP = 'UPDATE' THEN
+                     IF NEW.tags IS NOT DISTINCT FROM OLD.tags
+                        AND NEW.kind IS NOT DISTINCT FROM OLD.kind
+                        AND NEW.target_bounded_context IS NOT DISTINCT FROM OLD.target_bounded_context
+                        AND NEW.target_command_type IS NOT DISTINCT FROM OLD.target_command_type
+                        AND NEW.access_token_id IS NOT DISTINCT FROM OLD.access_token_id
+                        AND NEW.first_failed_at IS NOT DISTINCT FROM OLD.first_failed_at THEN
+                         RETURN NEW;
+                     END IF;
+                     DELETE FROM {schema}.parked_delivery_tags WHERE delivery_id = OLD.id;
+                 END IF;
+                 INSERT INTO {schema}.parked_delivery_tags
+                     (tag_key, tag_value, kind, target_bounded_context, target_command_type, access_token_id, first_failed_at, delivery_id)
+                 SELECT DISTINCT t->>'key', t->>'value', NEW.kind, NEW.target_bounded_context,
+                                 NEW.target_command_type, NEW.access_token_id, NEW.first_failed_at, NEW.id
+                   FROM jsonb_array_elements(NEW.tags) AS t
+                  WHERE jsonb_typeof(t->'value') = 'string'
+                    AND t->>'key' IS NOT NULL
+                 ON CONFLICT (tag_key, tag_value, delivery_id) DO NOTHING;
+                 RETURN NEW;
+             END;
+             $sync$"
+        ),
+    ]
+}
+
+#[test]
+fn extract_plain_tags_extra_float_digits_and_guc_restoration() {
+    runtime().block_on(async {
+        let Some((database_url, pool)) = connect_test_db().await else {
+            return;
+        };
+        let _guard = DB_LOCK.lock().await;
+        let bc = seed_context(&pool, "efd").await;
+        let raw_schema = format!("bc_{}", bc.name);
+        let schema = format!("\"{raw_schema}\"");
+
+        // Verify pg_proc metadata: IMMUTABLE (`provolatile = 'i'`), exact `proconfig`,
+        // and one-directional `scoping_tags v1, scoping_tags v2` body markers.
+        let (provolatile, proconfig, prosrc): (String, Option<Vec<String>>, String) =
+            sqlx::query_as(
+                "SELECT p.provolatile::text, p.proconfig, p.prosrc
+                   FROM pg_proc p
+                   JOIN pg_namespace n ON n.oid = p.pronamespace
+                  WHERE n.nspname = $1 AND p.proname = 'extract_plain_tags'",
+            )
+            .bind(&raw_schema)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(provolatile, "i");
+        assert_eq!(proconfig, Some(vec!["extra_float_digits=1".to_string()]));
+        assert!(prosrc.contains("scoping_tags v1"));
+        assert!(prosrc.contains("scoping_tags v2"));
+
+        for sync_fn in ["sync_command_proposal_tags", "sync_parked_delivery_tags"] {
+            let (sync_cfg, sync_src): (Option<Vec<String>>, String) = sqlx::query_as(
+                "SELECT p.proconfig, p.prosrc
+                   FROM pg_proc p
+                   JOIN pg_namespace n ON n.oid = p.pronamespace
+                  WHERE n.nspname = $1 AND p.proname = $2",
+            )
+            .bind(&raw_schema)
+            .bind(sync_fn)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(sync_cfg, None, "{sync_fn} must have NULL proconfig");
+            assert!(sync_src.contains("scoping_tags v1"), "{sync_fn}");
+            assert!(sync_src.contains("scoping_tags v2"), "{sync_fn}");
+        }
+
+        let mappings = vec![mapping("amt", "amount", false)];
+        let mappings_json = serde_json::to_value(&mappings).unwrap();
+        let payloads = [
+            r#"{"amount": 12345678901234567890123}"#,
+            r#"{"amount": 1e2}"#,
+            r#"{"amount": 1.0e-7}"#,
+            r#"{"amount": 1.7976931348623157e308}"#,
+            r#"{"amount": 5e-324}"#,
+        ];
+
+        // Under both `SET LOCAL extra_float_digits = 0` and `-15`, SQL matches Rust `derive_plain_tags`
+        // AND restores the caller's session setting after normal and failing calls.
+        for efd in ["0", "-15"] {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET LOCAL extra_float_digits = {efd}")))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+
+            for payload in payloads {
+                let expected = skilj_core::event_store::derive_plain_tags(&mappings, payload);
+                let actual: sqlx::types::Json<Vec<Tag>> = sqlx::query_scalar(sqlx::AssertSqlSafe(
+                    format!("SELECT {schema}.extract_plain_tags($1::jsonb, $2::text)"),
+                ))
+                .bind(&mappings_json)
+                .bind(payload)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                assert_eq!(
+                    actual.0, expected,
+                    "mismatch at extra_float_digits={efd} on {payload}"
+                );
+                let after: String = sqlx::query_scalar("SELECT current_setting('extra_float_digits')")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                assert_eq!(after, efd, "caller GUC drifted after normal call");
+            }
+
+            // Internal handled failures (invalid JSON / overflow) and outer SQL errors via savepoint:
+            for bad in ["{not valid", r#"{"amount":1e400}"#] {
+                let res: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT {schema}.extract_plain_tags($1::jsonb, $2::text)"
+                )))
+                .bind(&mappings_json)
+                .bind(bad)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                assert_eq!(res, json!([]));
+                let after: String = sqlx::query_scalar("SELECT current_setting('extra_float_digits')")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                assert_eq!(after, efd, "caller GUC drifted after handled failure");
+            }
+
+            sqlx::raw_sql("SAVEPOINT sp_err")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let err = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(format!(
+                "SELECT CASE WHEN ({schema}.extract_plain_tags($1::jsonb, '{{\"amount\":1e2}}')) IS NOT NULL THEN (1 / 0)::text::jsonb ELSE '[]'::jsonb END"
+            )))
+            .bind(&mappings_json)
+            .fetch_one(&mut *tx)
+            .await;
+            assert!(err.is_err());
+            sqlx::raw_sql("ROLLBACK TO SAVEPOINT sp_err; RELEASE SAVEPOINT sp_err")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let after_err: String =
+                sqlx::query_scalar("SELECT current_setting('extra_float_digits')")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            assert_eq!(after_err, efd, "caller GUC drifted after outer failure");
+            db::commit(tx).await.unwrap();
+        }
+
+        // End-to-end propose_command, insert_parked_delivery, scoped listing & claiming on a pool
+        // whose connections all enforce `SET extra_float_digits = 0`!
+        let efd0_pool = db::connect_with(&database_url, extra_float_digits_zero_pool_options(4))
+            .await
+            .unwrap();
+        let seen_efd: String = sqlx::query_scalar("SHOW extra_float_digits")
+            .fetch_one(&efd0_pool)
+            .await
+            .unwrap();
+        assert_eq!(seen_efd, "0");
+
+        let jwks_url = serve_jwks().await;
+        let efd_bc = seed_context(&efd0_pool, "efd_e2e").await;
+        let efd_schema = format!("\"bc_{}\"", efd_bc.name);
+        let super_sub = insert_admin_role(&efd0_pool, &efd_bc, "super", None).await;
+        let canonical = "1.2345678901234568e+22";
+        let wrong_float = "1.23456789012346e+22";
+        let admin_ok = insert_admin_role(&efd0_pool, &efd_bc, "ok", Some(canonical)).await;
+        let admin_wrong = insert_admin_role(&efd0_pool, &efd_bc, "bad", Some(wrong_float)).await;
+        let proposer = insert_admin_role(&efd0_pool, &efd_bc, "prop", None).await;
+
+        let (skilj, _) = Skilj::builder(database_url.clone())
+            .pool_options(extra_float_digits_zero_pool_options(4))
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(efd_bc.name.clone())
+            .event_type::<NumericRecorded>()
+            .command_type::<RecordNumeric>()
+            .reconciliation_role(super_sub.clone())
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+
+        let ct = db::get_command_type(&efd0_pool, &efd_bc.name, RecordNumeric::NAME)
+            .await
+            .unwrap()
+            .unwrap();
+        let ev_num = make_event_type(
+            &efd_bc,
+            "EvNum",
+            "{}",
+            vec![mapping("amt", "amount", false)],
+            Some("amt"),
+        );
+        db::upsert_event_type(&efd0_pool, &ev_num).await.unwrap();
+        let super_mapping = RoleAccessMapping {
+            role: Role {
+                identity_subject_key: None,
+                id: generate_token_id(),
+                external_subject: super_sub,
+                name: "Admin".to_string(),
+                superadmin: false,
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+            bounded_context: efd_bc.clone(),
+            level: AccessLevel::Admin,
+            can_read_sensitive: false,
+            scope: None,
+            capabilities: Default::default(),
+            delegable: Default::default(),
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        let ext_tok = access_control::create_external_event_token(
+            &super_mapping,
+            &ev_num,
+            generate_token_id(),
+            generate_token_secret(),
+            None,
+            test_now(),
+        )
+        .unwrap();
+        db::insert_external_event_token(&efd0_pool, &ext_tok)
+            .await
+            .unwrap();
+        let cmd_tok = access_control::create_command_token(
+            &super_mapping,
+            &ct,
+            generate_token_id(),
+            generate_token_secret(),
+            None,
+            test_now(),
+        )
+        .unwrap();
+        db::insert_command_token(&efd0_pool, &cmd_tok)
+            .await
+            .unwrap();
+
+        db::set_command_approval_policy(
+            &efd0_pool,
+            &efd_bc.name,
+            &ct.name,
+            Some(&CommandApprovalPolicy::new(Some("Admin".to_string()), Some(3600))),
+        )
+        .await
+        .unwrap();
+
+        let big_payload = r#"{"amount": 12345678901234567890123}"#;
+        let p_approve = db::propose_command(
+            &efd0_pool,
+            &ct,
+            &CommandAuthorised {
+                command_type: ct.clone(),
+                payload: big_payload.to_string(),
+                client_id: proposer.clone(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            &CommandApprovalPolicy::new(Some("Admin".to_string()), Some(3600)),
+            None,
+            None,
+            Default::default(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let p_reject = db::propose_command(
+            &efd0_pool,
+            &ct,
+            &CommandAuthorised {
+                command_type: ct.clone(),
+                payload: big_payload.to_string(),
+                client_id: proposer.clone(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            &CommandApprovalPolicy::new(Some("Admin".to_string()), Some(3600)),
+            None,
+            None,
+            Default::default(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+
+        let stored_cp_tags: Vec<Tag> = sqlx::query_scalar::<_, sqlx::types::Json<Vec<Tag>>>(
+            sqlx::AssertSqlSafe(format!("SELECT tags FROM {efd_schema}.command_proposals WHERE id = $1")),
+        )
+        .bind(&p_approve.id)
+        .fetch_one(&efd0_pool)
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            stored_cp_tags,
+            vec![Tag {
+                key: "amt".to_string(),
+                value: Some(canonical.to_string()),
+            }]
+        );
+
+        let big_val: Value = serde_json::from_str(big_payload).unwrap();
+        let pd_route = db::insert_parked_delivery(
+            &efd0_pool,
+            &efd_bc.name,
+            "route",
+            ParkedDeliveryKind::CrossContextRoute,
+            "efd_route",
+            None,
+            Some(&efd_bc.name),
+            Some(RecordNumeric::NAME),
+            &big_val,
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let pd_ext = db::insert_parked_delivery(
+            &efd0_pool,
+            &efd_bc.name,
+            "kafka",
+            ParkedDeliveryKind::ExternalEvent,
+            "efd_ext",
+            Some(&ext_tok.id),
+            None,
+            None,
+            &json!({ "payload": big_val }),
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let pd_cmd = db::insert_parked_delivery(
+            &efd0_pool,
+            &efd_bc.name,
+            "rest",
+            ParkedDeliveryKind::CommandTrigger,
+            "efd_cmd",
+            Some(&cmd_tok.id),
+            None,
+            None,
+            &json!({ "payload": big_val }),
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+
+        assert!(db::list_command_proposals(
+            &efd0_pool,
+            &efd_bc.name,
+            None,
+            None,
+            Some(wrong_float),
+            test_now(),
+        )
+        .await
+        .unwrap()
+        .is_empty());
+        assert_eq!(
+            db::list_command_proposals(
+                &efd0_pool,
+                &efd_bc.name,
+                None,
+                None,
+                Some(canonical),
+                test_now(),
+            )
+            .await
+            .unwrap()
+            .len(),
+            2
+        );
+
+        let jwt_wrong = sign_jwt(&admin_wrong);
+        let wrong_gql = graphql_request(
+            &router,
+            &jwt_wrong,
+            "query($bc: String!) { commandProposals(boundedContext: $bc) { id } parkedDeliveries(boundedContext: $bc) { id } }",
+            json!({ "bc": efd_bc.name }),
+        )
+        .await;
+        assert_eq!(wrong_gql["data"]["commandProposals"], json!([]));
+        assert_eq!(wrong_gql["data"]["parkedDeliveries"], json!([]));
+
+        let jwt_ok = sign_jwt(&admin_ok);
+        let ok_gql = graphql_request(
+            &router,
+            &jwt_ok,
+            "query($bc: String!) { commandProposals(boundedContext: $bc) { id } parkedDeliveries(boundedContext: $bc) { id } }",
+            json!({ "bc": efd_bc.name }),
+        )
+        .await;
+        assert_eq!(ok_gql["data"]["commandProposals"].as_array().unwrap().len(), 2);
+        assert_eq!(ok_gql["data"]["parkedDeliveries"].as_array().unwrap().len(), 3);
+
+        let approved = graphql_request(
+            &router,
+            &jwt_ok,
+            "mutation($bc: String!, $id: ID!) { approveCommand(boundedContext: $bc, proposalId: $id) { accepted } }",
+            json!({ "bc": efd_bc.name, "id": p_approve.id }),
+        )
+        .await;
+        assert_eq!(approved["data"]["approveCommand"]["accepted"], json!(true));
+        let rejected = graphql_request(
+            &router,
+            &jwt_ok,
+            "mutation($bc: String!, $id: ID!) { rejectCommand(boundedContext: $bc, proposalId: $id, reason: \"no\") { accepted } }",
+            json!({ "bc": efd_bc.name, "id": p_reject.id }),
+        )
+        .await;
+        assert!(rejected.get("errors").is_none(), "{rejected}");
+
+        let retried = graphql_request(
+            &router,
+            &jwt_ok,
+            "mutation($bc: String!, $id: String!) { retryParkedDelivery(boundedContext: $bc, id: $id) { id } }",
+            json!({ "bc": efd_bc.name, "id": pd_route.id }),
+        )
+        .await;
+        assert!(retried.get("errors").is_none(), "{retried}");
+        for pd_id in [&pd_ext.id, &pd_cmd.id] {
+            let discarded = graphql_request(
+                &router,
+                &jwt_ok,
+                "mutation($bc: String!, $id: String!) { discardParkedDelivery(boundedContext: $bc, id: $id) { id } }",
+                json!({ "bc": efd_bc.name, "id": pd_id }),
+            )
+            .await;
+            assert!(discarded.get("errors").is_none(), "{discarded}");
+        }
+    });
+}
+
+#[test]
+fn payloadless_tenanted_parked_deliveries_and_stray_child_rows_never_cause_short_pages() {
+    runtime().block_on(async {
+        let Some((database_url, pool)) = connect_test_db().await else {
+            return;
+        };
+        let _guard = DB_LOCK.lock().await;
+        let jwks_url = serve_jwks().await;
+        let bc = seed_context(&pool, "pdguard").await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        let super_sub = insert_admin_role(&pool, &bc, "super", None).await;
+        let acme_sub = insert_admin_role(&pool, &bc, "acme", Some("acme")).await;
+
+        let (skilj, _) = Skilj::builder(database_url)
+            .pool_options(db::PgPoolOptions::new().max_connections(4))
+            .max_events_per_read(2)
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(bc.name.clone())
+            .reconciliation_role(super_sub.clone())
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+
+        let ct_tenant = make_command_type(
+            &bc,
+            "CmdTenant",
+            "{}",
+            vec![mapping("tenant", "tenant", false)],
+            Some("tenant"),
+        );
+        let ev_tenant = make_event_type(
+            &bc,
+            "EvTenant",
+            "{}",
+            vec![mapping("tenant", "tenant", false)],
+            Some("tenant"),
+        );
+        db::upsert_command_type(&pool, &ct_tenant).await.unwrap();
+        db::upsert_event_type(&pool, &ev_tenant).await.unwrap();
+
+        let admin_role = RoleAccessMapping {
+            role: Role {
+                identity_subject_key: None,
+                id: generate_token_id(),
+                external_subject: super_sub,
+                name: "Admin".to_string(),
+                superadmin: false,
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+            bounded_context: bc.clone(),
+            level: AccessLevel::Admin,
+            can_read_sensitive: false,
+            scope: None,
+            capabilities: Default::default(),
+            delegable: Default::default(),
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        let ev_tok = access_control::create_external_event_token(
+            &admin_role,
+            &ev_tenant,
+            generate_token_id(),
+            generate_token_secret(),
+            None,
+            test_now(),
+        )
+        .unwrap();
+        db::insert_external_event_token(&pool, &ev_tok)
+            .await
+            .unwrap();
+        let cmd_tok = access_control::create_command_token(
+            &admin_role,
+            &ct_tenant,
+            generate_token_id(),
+            generate_token_secret(),
+            None,
+            test_now(),
+        )
+        .unwrap();
+        db::insert_command_token(&pool, &cmd_tok).await.unwrap();
+
+        let t0: jiff::Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let ts = |secs: i64| t0 + jiff::SignedDuration::from_secs(secs);
+
+        // 1. Trigger guard on payloadless token deliveries via insert_parked_delivery AND raw SQL INSERT/UPDATE:
+        let pd_no_payload_ev = db::insert_parked_delivery(
+            &pool,
+            &bc.name,
+            "kafka",
+            ParkedDeliveryKind::ExternalEvent,
+            "no_pl_ev",
+            Some(&ev_tok.id),
+            None,
+            None,
+            &json!({ "meta": 1 }),
+            "err",
+            1,
+            ts(100),
+            ts(100),
+        )
+        .await
+        .unwrap();
+        let pd_no_payload_cmd = db::insert_parked_delivery(
+            &pool,
+            &bc.name,
+            "rest",
+            ParkedDeliveryKind::CommandTrigger,
+            "no_pl_cmd",
+            Some(&cmd_tok.id),
+            None,
+            None,
+            &json!({ "meta": 2 }),
+            "err",
+            1,
+            ts(101),
+            ts(101),
+        )
+        .await
+        .unwrap();
+
+        // Direct raw SQL INSERT with non-empty `tags` on payloadless token deliveries must still
+        // project 0 rows in `parked_delivery_tags`.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.parked_deliveries
+                 (id, source, kind, identifier, access_token_id, request_json, error,
+                  attempt_count, first_failed_at, last_failed_at, tags)
+             VALUES
+                 ('raw_np_ev', 'kafka', 'external_event', 'raw_np_ev', $1, '{{\"meta\":1}}'::jsonb,
+                  'err', 1, $3, $3, '[{{\"key\":\"tenant\",\"value\":\"acme\"}}]'::jsonb),
+                 ('raw_np_cmd', 'rest', 'command_trigger', 'raw_np_cmd', $2, '{{\"meta\":2}}'::jsonb,
+                  'err', 1, $4, $4, '[{{\"key\":\"tenant\",\"value\":\"acme\"}}]'::jsonb)"
+        )))
+        .bind(&ev_tok.id)
+        .bind(&cmd_tok.id)
+        .bind(ts(102).to_sqlx())
+        .bind(ts(103).to_sqlx())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let child_for_no_payload: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {schema}.parked_delivery_tags
+              WHERE delivery_id = ANY($1)"
+        )))
+        .bind([
+            pd_no_payload_ev.id.as_str(),
+            pd_no_payload_cmd.id.as_str(),
+            "raw_np_ev",
+            "raw_np_cmd",
+        ])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(child_for_no_payload, 0);
+
+        // Raw SQL UPDATE toggling `'payload'` presence (keeping `tags` unchanged) and updating `id`:
+        let pd_toggle = db::insert_parked_delivery(
+            &pool,
+            &bc.name,
+            "kafka",
+            ParkedDeliveryKind::ExternalEvent,
+            "toggle_pl",
+            Some(&ev_tok.id),
+            None,
+            None,
+            &json!({ "payload": { "tenant": "acme" } }),
+            "err",
+            1,
+            ts(1),
+            ts(1),
+        )
+        .await
+        .unwrap();
+        let before_toggle: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {schema}.parked_delivery_tags WHERE delivery_id = $1"
+        )))
+        .bind(&pd_toggle.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(before_toggle, 1);
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.parked_deliveries SET request_json = '{{\"meta\":9}}'::jsonb WHERE id = $1"
+        )))
+        .bind(&pd_toggle.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let stripped_toggle: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {schema}.parked_delivery_tags WHERE delivery_id = $1"
+        )))
+        .bind(&pd_toggle.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stripped_toggle, 0, "stripping payload must delete child rows");
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.parked_deliveries SET request_json = '{{\"payload\":{{\"tenant\":\"acme\"}}}}'::jsonb WHERE id = $1"
+        )))
+        .bind(&pd_toggle.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let restored_toggle: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {schema}.parked_delivery_tags WHERE delivery_id = $1"
+        )))
+        .bind(&pd_toggle.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(restored_toggle, 1, "restoring payload must re-project child rows");
+
+        // Changing `id` on an existing row re-keys child rows without leaving orphans.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.parked_deliveries SET id = 'toggle_rekeyed' WHERE id = $1"
+        )))
+        .bind(&pd_toggle.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let old_id_children: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {schema}.parked_delivery_tags WHERE delivery_id = $1"
+        )))
+        .bind(&pd_toggle.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(old_id_children, 0);
+        let new_id_children: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {schema}.parked_delivery_tags WHERE delivery_id = 'toggle_rekeyed'"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(new_id_children, 1);
+
+        // 2. Seed 4 more valid acme parked deliveries (5 valid total with toggle_rekeyed).
+        let pd_route = db::insert_parked_delivery(
+            &pool,
+            &bc.name,
+            "route",
+            ParkedDeliveryKind::CrossContextRoute,
+            "valid_route",
+            None,
+            Some(&bc.name),
+            Some("CmdTenant"),
+            &json!({ "tenant": "acme" }),
+            "err",
+            1,
+            ts(2),
+            ts(2),
+        )
+        .await
+        .unwrap();
+        let pd_deadline = db::insert_parked_delivery(
+            &pool,
+            &bc.name,
+            "deadline",
+            ParkedDeliveryKind::Deadline,
+            "valid_deadline",
+            None,
+            Some(&bc.name),
+            Some("CmdTenant"),
+            &json!({ "tenant": "acme" }),
+            "err",
+            1,
+            ts(3),
+            ts(3),
+        )
+        .await
+        .unwrap();
+        let pd_ext = db::insert_parked_delivery(
+            &pool,
+            &bc.name,
+            "kafka",
+            ParkedDeliveryKind::ExternalEvent,
+            "valid_ext",
+            Some(&ev_tok.id),
+            None,
+            None,
+            &json!({ "payload": { "tenant": "acme" } }),
+            "err",
+            1,
+            ts(4),
+            ts(4),
+        )
+        .await
+        .unwrap();
+        let pd_cmd = db::insert_parked_delivery(
+            &pool,
+            &bc.name,
+            "rest",
+            ParkedDeliveryKind::CommandTrigger,
+            "valid_cmd",
+            Some(&cmd_tok.id),
+            None,
+            None,
+            &json!({ "payload": { "tenant": "acme" } }),
+            "err",
+            1,
+            ts(5),
+            ts(5),
+        )
+        .await
+        .unwrap();
+
+        // Bypass triggers by inserting stray/orphan rows directly into `parked_delivery_tags`
+        // with NEWER timestamps (`ts(100..=106)`) so they sit at the head of DESC order!
+        // Uses distinct payloadless `delivery_id`s (`raw_np_ev`, `raw_np_cmd`) for the OP-6
+        // mismatched copied `kind` rows (`cross_context_route` / `deadline` pointing to
+        // payloadless `external_event` / `command_trigger` parent rows) since PK is
+        // `(tag_key, tag_value, delivery_id)`.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.parked_delivery_tags
+                 (tag_key, tag_value, kind, target_bounded_context, target_command_type,
+                  access_token_id, first_failed_at, delivery_id)
+             VALUES
+                 ('tenant', 'acme', 'external_event', NULL, NULL, $1, $4, $3),
+                 ('tenant', 'acme', 'command_trigger', NULL, NULL, $2, $6, $5),
+                 ('tenant', 'acme', 'external_event', NULL, NULL, $1, $7, 'missing_delivery_id'),
+                 ('tenant', 'acme', 'cross_context_route', $8, 'CmdTenant', NULL, $9, 'raw_np_ev'),
+                 ('tenant', 'acme', 'deadline', $8, 'CmdTenant', NULL, $10, 'raw_np_cmd')"
+        )))
+        .bind(&ev_tok.id)
+        .bind(&cmd_tok.id)
+        .bind(&pd_no_payload_ev.id)
+        .bind(ts(100).to_sqlx())
+        .bind(&pd_no_payload_cmd.id)
+        .bind(ts(101).to_sqlx())
+        .bind(ts(104).to_sqlx())
+        .bind(&bc.name)
+        .bind(ts(105).to_sqlx())
+        .bind(ts(106).to_sqlx())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Verify full pages (2, 2, 1) via DB AND GraphQL — never a short page!
+        let p1 = db::list_parked_deliveries_page_scoped(&pool, &bc.name, Some("acme"), None, 2)
+            .await
+            .unwrap();
+        assert_eq!(p1.len(), 2, "page 1 must not be short: {p1:?}");
+        let c1 = db::ParkedDeliveryCursor::of(p1.last().unwrap());
+        let p2 = db::list_parked_deliveries_page_scoped(&pool, &bc.name, Some("acme"), Some(&c1), 2)
+            .await
+            .unwrap();
+        assert_eq!(p2.len(), 2, "page 2 must not be short: {p2:?}");
+        let c2 = db::ParkedDeliveryCursor::of(p2.last().unwrap());
+        let p3 = db::list_parked_deliveries_page_scoped(&pool, &bc.name, Some("acme"), Some(&c2), 2)
+            .await
+            .unwrap();
+        assert_eq!(p3.len(), 1, "page 3 has final item: {p3:?}");
+        let c3 = db::ParkedDeliveryCursor::of(p3.last().unwrap());
+        let p4 = db::list_parked_deliveries_page_scoped(&pool, &bc.name, Some("acme"), Some(&c3), 2)
+            .await
+            .unwrap();
+        assert!(p4.is_empty());
+
+        let expected_valid: HashSet<String> = HashSet::from([
+            "toggle_rekeyed".to_string(),
+            pd_route.id,
+            pd_deadline.id,
+            pd_ext.id,
+            pd_cmd.id,
+        ]);
+        let actual_ids: HashSet<String> = p1
+            .into_iter()
+            .chain(p2)
+            .chain(p3)
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(actual_ids, expected_valid);
+
+        let jwt = sign_jwt(&acme_sub);
+        let gql_p1 = graphql_request(
+            &router,
+            &jwt,
+            "query($bc: String!) { parkedDeliveries(boundedContext: $bc) { id cursor } }",
+            json!({ "bc": bc.name }),
+        )
+        .await;
+        let arr1 = gql_p1["data"]["parkedDeliveries"].as_array().unwrap();
+        assert_eq!(arr1.len(), 2, "{gql_p1}");
+        let cursor1 = arr1.last().unwrap()["cursor"].as_str().unwrap();
+        let gql_p2 = graphql_request(
+            &router,
+            &jwt,
+            "query($bc: String!, $after: String!) { parkedDeliveries(boundedContext: $bc, after: $after) { id cursor } }",
+            json!({ "bc": bc.name, "after": cursor1 }),
+        )
+        .await;
+        let arr2 = gql_p2["data"]["parkedDeliveries"].as_array().unwrap();
+        assert_eq!(arr2.len(), 2, "{gql_p2}");
+        let cursor2 = arr2.last().unwrap()["cursor"].as_str().unwrap();
+        let gql_p3 = graphql_request(
+            &router,
+            &jwt,
+            "query($bc: String!, $after: String!) { parkedDeliveries(boundedContext: $bc, after: $after) { id cursor } }",
+            json!({ "bc": bc.name, "after": cursor2 }),
+        )
+        .await;
+        assert_eq!(
+            gql_p3["data"]["parkedDeliveries"].as_array().unwrap().len(),
+            1,
+            "{gql_p3}"
+        );
+
+        // 3. Also check orphan `command_proposal_tags` rows cannot cause short pages in `list_command_proposals_page`.
+        let mut valid_prop_ids = Vec::new();
+        for idx in 0..3_i64 {
+            let prop = db::propose_command(
+                &pool,
+                &ct_tenant,
+                &CommandAuthorised {
+                    command_type: ct_tenant.clone(),
+                    payload: r#"{"tenant":"acme"}"#.to_string(),
+                    client_id: format!("c_{idx}"),
+                    correlation_id: None,
+                    causation_id: None,
+                },
+                &CommandApprovalPolicy::new(None, None),
+                None,
+                None,
+                Default::default(),
+                ts(50 + idx),
+            )
+            .await
+            .unwrap();
+            valid_prop_ids.push(prop.id);
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.command_proposal_tags
+                 (tag_key, tag_value, command_type_name, status, created_at, proposal_id)
+             VALUES
+                 ('tenant', 'acme', 'CmdTenant', 'pending', $1, 'orphan_prop_1'),
+                 ('tenant', 'acme', 'CmdTenant', 'pending', $2, 'orphan_prop_2')"
+        )))
+        .bind(ts(1).to_sqlx())
+        .bind(ts(2).to_sqlx())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let cp1 = db::list_command_proposals_page(
+            &pool,
+            &bc.name,
+            None,
+            None,
+            Some("acme"),
+            None,
+            2,
+            ts(200),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cp1.len(), 2, "proposal page 1 must not be short");
+        let cp_cur = db::CommandProposalCursor::of(cp1.last().unwrap());
+        let cp2 = db::list_command_proposals_page(
+            &pool,
+            &bc.name,
+            None,
+            None,
+            Some("acme"),
+            Some(&cp_cur),
+            2,
+            ts(200),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cp2.len(), 1);
+        let cp_ids: HashSet<String> = cp1.into_iter().chain(cp2).map(|p| p.id).collect();
+        assert_eq!(cp_ids, valid_prop_ids.into_iter().collect());
+    });
+}
+
+#[test]
+fn v1_to_v2_upgrade_and_proconfig_drift_repair() {
+    runtime().block_on(async {
+        let Some((database_url, pool)) = connect_test_db().await else {
+            return;
+        };
+        let _guard = DB_LOCK.lock().await;
+        // Bring admin context & schema level up to date first so isolated runs verify Verdict::UpToDate.
+        skilj::preflight::migrate(&database_url, &skilj::preflight::MigrateOptions::new())
+            .await
+            .unwrap();
+
+        let bc = seed_context(&pool, "upg_v1").await;
+        let raw_schema = format!("bc_{}", bc.name);
+        let schema = format!("\"{raw_schema}\"");
+
+        let ct = make_command_type(
+            &bc,
+            "RecordNumeric",
+            "{}",
+            vec![mapping("amt", "amount", false)],
+            Some("amt"),
+        );
+        let ev = make_event_type(
+            &bc,
+            "EvNumeric",
+            "{}",
+            vec![mapping("amt", "amount", false)],
+            Some("amt"),
+        );
+        db::upsert_command_type(&pool, &ct).await.unwrap();
+        db::upsert_event_type(&pool, &ev).await.unwrap();
+        let admin_mapping = RoleAccessMapping {
+            role: Role {
+                identity_subject_key: None,
+                id: generate_token_id(),
+                external_subject: unique_name("sup"),
+                name: "Admin".to_string(),
+                superadmin: false,
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+            bounded_context: bc.clone(),
+            level: AccessLevel::Admin,
+            can_read_sensitive: false,
+            scope: None,
+            capabilities: Default::default(),
+            delegable: Default::default(),
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        let ext_tok = access_control::create_external_event_token(
+            &admin_mapping,
+            &ev,
+            generate_token_id(),
+            generate_token_secret(),
+            None,
+            test_now(),
+        )
+        .unwrap();
+        db::insert_external_event_token(&pool, &ext_tok)
+            .await
+            .unwrap();
+        let cmd_tok = access_control::create_command_token(
+            &admin_mapping,
+            &ct,
+            generate_token_id(),
+            generate_token_secret(),
+            None,
+            test_now(),
+        )
+        .unwrap();
+        db::insert_command_token(&pool, &cmd_tok).await.unwrap();
+
+        // Part A: Downgrade the three functions to v1 definitions, then write drifted rows under efd=0
+        // plus stray/orphan child rows.
+        for sql in v1_scoping_tags_functions_sql(&schema) {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let efd0_pool = db::connect_with(&database_url, extra_float_digits_zero_pool_options(2))
+            .await
+            .unwrap();
+        let big_payload = r#"{"amount": 12345678901234567890123}"#;
+        let big_val: Value = serde_json::from_str(big_payload).unwrap();
+        let v1_cp = db::propose_command(
+            &efd0_pool,
+            &ct,
+            &CommandAuthorised {
+                command_type: ct.clone(),
+                payload: big_payload.to_string(),
+                client_id: "c_v1".to_string(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            &CommandApprovalPolicy::new(None, None),
+            None,
+            None,
+            Default::default(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let v1_pd_route = db::insert_parked_delivery(
+            &efd0_pool,
+            &bc.name,
+            "route",
+            ParkedDeliveryKind::CrossContextRoute,
+            "v1_route",
+            None,
+            Some(&bc.name),
+            Some("RecordNumeric"),
+            &big_val,
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let v1_pd_ext = db::insert_parked_delivery(
+            &efd0_pool,
+            &bc.name,
+            "kafka",
+            ParkedDeliveryKind::ExternalEvent,
+            "v1_ext",
+            Some(&ext_tok.id),
+            None,
+            None,
+            &json!({ "payload": big_val }),
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let v1_pd_cmd = db::insert_parked_delivery(
+            &efd0_pool,
+            &bc.name,
+            "rest",
+            ParkedDeliveryKind::CommandTrigger,
+            "v1_cmd",
+            Some(&cmd_tok.id),
+            None,
+            None,
+            &json!({ "payload": big_val }),
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let v1_pd_nopayload = db::insert_parked_delivery(
+            &efd0_pool,
+            &bc.name,
+            "kafka",
+            ParkedDeliveryKind::ExternalEvent,
+            "v1_nopayload",
+            Some(&ext_tok.id),
+            None,
+            None,
+            &json!({ "meta": 1 }),
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let v1_pd_nopayload_cmd = db::insert_parked_delivery(
+            &efd0_pool,
+            &bc.name,
+            "rest",
+            ParkedDeliveryKind::CommandTrigger,
+            "v1_nopayload_cmd",
+            Some(&cmd_tok.id),
+            None,
+            None,
+            &json!({ "meta": 2 }),
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+
+        // Confirm v1 persisted the rounded 15-digit string `"1.23456789012346e+22"`.
+        let drifted = "1.23456789012346e+22";
+        let canonical = "1.2345678901234568e+22";
+        let v1_cp_tags: sqlx::types::Json<Vec<Tag>> = sqlx::query_scalar(sqlx::AssertSqlSafe(
+            format!("SELECT tags FROM {schema}.command_proposals WHERE id = $1"),
+        ))
+        .bind(&v1_cp.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(v1_cp_tags.0[0].value.as_deref(), Some(drifted));
+        for pd_id in [&v1_pd_route.id, &v1_pd_ext.id, &v1_pd_cmd.id] {
+            let pd_tags: sqlx::types::Json<Vec<Tag>> = sqlx::query_scalar(sqlx::AssertSqlSafe(
+                format!("SELECT tags FROM {schema}.parked_deliveries WHERE id = $1"),
+            ))
+            .bind(pd_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(pd_tags.0[0].value.as_deref(), Some(drifted), "{pd_id}");
+        }
+
+        // Seed stray payloadless child row, mismatched-kind stray child row (on its own
+        // payloadless parent row), and orphan child row.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.parked_delivery_tags
+                 (tag_key, tag_value, kind, target_bounded_context, target_command_type,
+                  access_token_id, first_failed_at, delivery_id)
+             VALUES
+                 ('amt', '{canonical}', 'external_event', NULL, NULL, $1, now(), $2),
+                 ('amt', '{canonical}', 'cross_context_route', $4, 'RecordNumeric', NULL, now(), $3),
+                 ('amt', '{canonical}', 'external_event', NULL, NULL, $1, now(), 'orphan_v1')"
+        )))
+        .bind(&ext_tok.id)
+        .bind(&v1_pd_nopayload.id)
+        .bind(&v1_pd_nopayload_cmd.id)
+        .bind(&bc.name)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Inspect must flag UpgradeNeeded, all 3 outdated functions, and BOTH scoping-tag Rewrites.
+        let before = skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+            .await
+            .unwrap();
+        assert_eq!(before.verdict, skilj::preflight::Verdict::UpgradeNeeded, "{before}");
+        let bc_before = before.bounded_contexts.iter().find(|r| r.name == bc.name).unwrap();
+        for fn_sig in [
+            "function extract_plain_tags(tag_mappings jsonb, payload_text text)",
+            "function sync_command_proposal_tags()",
+            "function sync_parked_delivery_tags()",
+        ] {
+            assert!(
+                bc_before.outdated.iter().any(|l| l == fn_sig),
+                "expected {fn_sig} in outdated: {:?}",
+                bc_before.outdated
+            );
+        }
+        for rw_name in ["command_proposal_scoping_tags", "parked_delivery_scoping_tags"] {
+            let rw = bc_before
+                .rewrites
+                .iter()
+                .find(|r| r.name == rw_name)
+                .unwrap_or_else(|| panic!("expected {rw_name} rewrite in {bc_before:?}"));
+            assert_eq!(rw.lock, "SHARE ROW EXCLUSIVE");
+        }
+
+        // Upgrade via make_bounded_context_current / ensure_bounded_context_current.
+        db::make_bounded_context_current(&pool, &bc).await.unwrap();
+        let after = skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+            .await
+            .unwrap();
+        assert_eq!(after.verdict, skilj::preflight::Verdict::UpToDate, "{after}");
+        let bc_after = after.bounded_contexts.iter().find(|r| r.name == bc.name).unwrap();
+        assert!(!bc_after.needs_upgrade(), "{bc_after:?}");
+        for (fn_name, exp_cfg) in [
+            ("extract_plain_tags", Some(vec!["extra_float_digits=1".to_string()])),
+            ("sync_command_proposal_tags", None),
+            ("sync_parked_delivery_tags", None),
+        ] {
+            let (cfg, src): (Option<Vec<String>>, String) = sqlx::query_as(
+                "SELECT p.proconfig, p.prosrc
+                   FROM pg_proc p
+                   JOIN pg_namespace n ON n.oid = p.pronamespace
+                  WHERE n.nspname = $1 AND p.proname = $2",
+            )
+            .bind(&raw_schema)
+            .bind(fn_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(cfg, exp_cfg, "{fn_name}");
+            assert!(src.contains("scoping_tags v1"), "{fn_name}");
+            assert!(src.contains("scoping_tags v2"), "{fn_name}");
+        }
+
+        // Verify drifted tags, child tables, and stray/orphan cleanup!
+        let cp_listed = db::list_command_proposals(&pool, &bc.name, None, None, Some(canonical), test_now())
+            .await
+            .unwrap();
+        assert_eq!(cp_listed.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [&v1_cp.id]);
+        let pd_listed: HashSet<String> =
+            db::list_parked_deliveries_page_scoped(&pool, &bc.name, Some(canonical), None, 50)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
+        assert_eq!(
+            pd_listed,
+            HashSet::from([
+                v1_pd_route.id.clone(),
+                v1_pd_ext.id.clone(),
+                v1_pd_cmd.id.clone()
+            ])
+        );
+        let stray_left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {schema}.parked_delivery_tags
+              WHERE delivery_id IN ($1, $2, 'orphan_v1')"
+        )))
+        .bind(&v1_pd_nopayload.id)
+        .bind(&v1_pd_nopayload_cmd.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stray_left, 0, "stray and orphan child rows must be cleaned up");
+
+        // Part B (`RESET extra_float_digits` with `sync_parked_delivery_tags()` ALREADY at v2):
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER FUNCTION {schema}.extract_plain_tags(jsonb, text) RESET extra_float_digits"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let drift_cp = db::propose_command(
+            &efd0_pool,
+            &ct,
+            &CommandAuthorised {
+                command_type: ct.clone(),
+                payload: big_payload.to_string(),
+                client_id: "c_reset".to_string(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            &CommandApprovalPolicy::new(None, None),
+            None,
+            None,
+            Default::default(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let drift_pd = db::insert_parked_delivery(
+            &efd0_pool,
+            &bc.name,
+            "route",
+            ParkedDeliveryKind::CrossContextRoute,
+            "reset_route",
+            None,
+            Some(&bc.name),
+            Some("RecordNumeric"),
+            &big_val,
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+        let drift_pd_ext = db::insert_parked_delivery(
+            &efd0_pool,
+            &bc.name,
+            "kafka",
+            ParkedDeliveryKind::ExternalEvent,
+            "reset_ext",
+            Some(&ext_tok.id),
+            None,
+            None,
+            &json!({ "payload": big_val }),
+            "err",
+            1,
+            test_now(),
+            test_now(),
+        )
+        .await
+        .unwrap();
+
+        let reset_report = skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+            .await
+            .unwrap();
+        assert_eq!(reset_report.verdict, skilj::preflight::Verdict::UpgradeNeeded);
+        let reset_cp_tags: sqlx::types::Json<Vec<Tag>> = sqlx::query_scalar(sqlx::AssertSqlSafe(
+            format!("SELECT tags FROM {schema}.command_proposals WHERE id = $1"),
+        ))
+        .bind(&drift_cp.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(reset_cp_tags.0[0].value.as_deref(), Some(drifted));
+        for pd_id in [&drift_pd.id, &drift_pd_ext.id] {
+            let pd_tags: sqlx::types::Json<Vec<Tag>> = sqlx::query_scalar(sqlx::AssertSqlSafe(
+                format!("SELECT tags FROM {schema}.parked_deliveries WHERE id = $1"),
+            ))
+            .bind(pd_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(pd_tags.0[0].value.as_deref(), Some(drifted), "{pd_id}");
+        }
+        let bc_reset = reset_report.bounded_contexts.iter().find(|r| r.name == bc.name).unwrap();
+        assert_eq!(
+            bc_reset.outdated,
+            ["function extract_plain_tags(tag_mappings jsonb, payload_text text)"]
+        );
+        assert!(bc_reset.rewrites.iter().any(|r| r.name == "command_proposal_scoping_tags"));
+        assert!(bc_reset.rewrites.iter().any(|r| r.name == "parked_delivery_scoping_tags"));
+
+        // Heal with make_bounded_context_current and assert BOTH tables repaired + Verdict::UpToDate!
+        db::make_bounded_context_current(&pool, &bc).await.unwrap();
+        let healed_report = skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+            .await
+            .unwrap();
+        assert_eq!(healed_report.verdict, skilj::preflight::Verdict::UpToDate, "{healed_report}");
+
+        let cp_ids_after_reset: HashSet<String> =
+            db::list_command_proposals(&pool, &bc.name, None, None, Some(canonical), test_now())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+        assert!(cp_ids_after_reset.contains(&drift_cp.id));
+        let pd_ids_after_reset: HashSet<String> =
+            db::list_parked_deliveries_page_scoped(&pool, &bc.name, Some(canonical), None, 50)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
+        assert!(pd_ids_after_reset.contains(&drift_pd.id));
+        assert!(pd_ids_after_reset.contains(&drift_pd_ext.id));
+
+        // Part C (`OP-7`: extra `proconfig` entry via `SET search_path = ''` on `extract_plain_tags`
+        // and on `sync_parked_delivery_tags` must be detected and healed 1-to-1 back to UpToDate):
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER FUNCTION {schema}.extract_plain_tags(jsonb, text) SET search_path = ''"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let extra_cfg_report =
+            skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+                .await
+                .unwrap();
+        assert_eq!(
+            extra_cfg_report.verdict,
+            skilj::preflight::Verdict::UpgradeNeeded,
+            "{extra_cfg_report}"
+        );
+        let bc_extra = extra_cfg_report
+            .bounded_contexts
+            .iter()
+            .find(|r| r.name == bc.name)
+            .unwrap();
+        assert_eq!(
+            bc_extra.outdated,
+            ["function extract_plain_tags(tag_mappings jsonb, payload_text text)"]
+        );
+        assert!(bc_extra.rewrites.iter().any(|r| r.name == "command_proposal_scoping_tags"));
+        assert!(bc_extra.rewrites.iter().any(|r| r.name == "parked_delivery_scoping_tags"));
+
+        db::make_bounded_context_current(&pool, &bc).await.unwrap();
+        let after_extra = skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            after_extra.verdict,
+            skilj::preflight::Verdict::UpToDate,
+            "{after_extra}"
+        );
+
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER FUNCTION {schema}.sync_parked_delivery_tags() SET search_path = ''"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let sync_cfg_report =
+            skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+                .await
+                .unwrap();
+        assert_eq!(
+            sync_cfg_report.verdict,
+            skilj::preflight::Verdict::UpgradeNeeded,
+            "{sync_cfg_report}"
+        );
+        let bc_sync_cfg = sync_cfg_report
+            .bounded_contexts
+            .iter()
+            .find(|r| r.name == bc.name)
+            .unwrap();
+        assert_eq!(bc_sync_cfg.outdated, ["function sync_parked_delivery_tags()"]);
+        assert!(bc_sync_cfg.rewrites.iter().any(|r| r.name == "parked_delivery_scoping_tags"));
+
+        db::make_bounded_context_current(&pool, &bc).await.unwrap();
+        let after_sync_cfg =
+            skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new())
+                .await
+                .unwrap();
+        assert_eq!(
+            after_sync_cfg.verdict,
+            skilj::preflight::Verdict::UpToDate,
+            "{after_sync_cfg}"
+        );
+    });
+}

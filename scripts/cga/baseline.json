@@ -18156,7 +18156,7 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", )",
+      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", )",
       "count": 1
     },
     {
@@ -18498,6 +18498,12 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
+      "source": "diff.missing.iter().any(|l| l == key) || diff.outdated.iter().any(|l| l == key)",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
       "source": "if lines.iter().any(|l| concurrent_index_name(l).is_some()) {",
       "count": 1
     },
@@ -18756,19 +18762,19 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw)",
+      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw) .bind(&quoted)",
+      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw) .bind(&quoted)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw) .bind(&quoted) .bind(super::STATUS_CHECKS.map(|(_, name, _)| name).as_slice())",
+      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw) .bind(&quoted) .bind(super::STATUS_CHECKS.map(|(_, name, _)| name).as_slice())",
       "count": 1
     },
     {
@@ -18858,20 +18864,26 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `std::collections::BTreeSet::<T, A>::contains` which can panic",
+      "source": "&& (!tables.contains(\"command_proposal_tags\")",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to method `std::collections::BTreeSet::<T, A>::contains` which can panic",
       "source": "if !applied_versions.contains(version) {",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `std::collections::BTreeSet::<T, A>::contains` which can panic",
-      "source": "if !tables.contains(\"parked_delivery_tags\") {",
+      "source": "if !tables.contains(\"parked_delivery_tags\")",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `std::collections::BTreeSet::<T, A>::contains` which can panic",
-      "source": "if tables.contains(\"command_proposals\") && !tables.contains(\"command_proposal_tags\") {",
-      "count": 2
+      "source": "if tables.contains(\"command_proposals\")",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
@@ -26929,7 +26941,7 @@
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": ".bind(format!(\"%{SCOPING_TAGS_MARKER}%\"))",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
@@ -26947,7 +26959,7 @@
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": ".bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\"))",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
@@ -26977,18 +26989,30 @@
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "FROM {schema}.parked_deliveries p",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/scoping_tags.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "UPDATE {schema}.command_proposals p",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "let lock_key = format!(\"skilj_cp_scoping_tags:{schema}\");",
+      "source": "UPDATE {schema}.parked_deliveries p",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "let lock_key = format!(\"skilj_pd_scoping_tags:{schema}\");",
+      "source": "let cp_lock_key = format!(\"skilj_cp_scoping_tags:{schema}\");",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/scoping_tags.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "let pd_lock_key = format!(\"skilj_pd_scoping_tags:{schema}\");",
       "count": 1
     },
     {
@@ -27001,7 +27025,7 @@
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to drop of `sqlx::RawSql` which can panic",
       "source": ".execute(&mut *tx)",
-      "count": 6
+      "count": 7
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
@@ -27023,57 +27047,57 @@
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"%{SCOPING_TAGS_MARKER}%\"))",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.command_proposal_tags\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.command_proposals\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\"))",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.parked_deliveries\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.parked_delivery_tags\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.sync_command_proposal_tags()\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.sync_parked_delivery_tags()\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".fetch_one(&mut *tx)",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
@@ -27103,7 +27127,7 @@
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 5
+      "count": 7
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
@@ -27115,13 +27139,13 @@
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
       "source": "let mut tx = pool.begin().await?;",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to drop of `{async fn body of sqlx::RawSql::execute<'_, &mut sqlx::PgConnection, sqlx::Postgres>()}` which can panic",
       "source": ".await?;",
-      "count": 7
+      "count": 8
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
@@ -27137,9 +27161,9 @@
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool, bool, bool, bool, bool, bool), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
@@ -27150,13 +27174,7 @@
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal )\", )",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", )",
+      "source": "): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as( \"SELECT COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1'] FROM pg_proc p WHERE p.oid = to_regprocedure($2) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($3) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($4) ), false), to_regclass($5) IS NOT NULL, to_regclass($6) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal ), to_regclass($7) IS NOT NULL, to_regclass($8) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", )",
       "count": 1
     },
     {
@@ -27187,13 +27205,13 @@
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".execute(&mut *tx)",
-      "count": 8
+      "count": 9
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".fetch_one(&mut *tx)",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
@@ -27210,67 +27228,61 @@
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(\"SELECT pg_advisory_xact_lock(hashtext($1)::bigint)\") .bind(&lock_key)",
-      "count": 2
+      "source": "sqlx::query(\"SELECT pg_advisory_xact_lock(hashtext($1)::bigint)\") .bind(&cp_lock_key)",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\"))",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(\"SELECT pg_advisory_xact_lock(hashtext($1)::bigint)\") .bind(&pd_lock_key)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\"))",
+      "source": "): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as( \"SELECT COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1'] FROM pg_proc p WHERE p.oid = to_regprocedure($2) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($3) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($4) ), false), to_regclass($5) IS NOT NULL, to_regclass($6) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal ), to_regclass($7) IS NOT NULL, to_regclass($8) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_command_proposal_tags()\"))",
+      "source": "): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as( \"SELECT COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1'] FROM pg_proc p WHERE p.oid = to_regprocedure($2) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($3) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($4) ), false), to_regclass($5) IS NOT NULL, to_regclass($6) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal ), to_regclass($7) IS NOT NULL, to_regclass($8) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_command_proposal_tags()\")) .bind(format!(\"{schema}.command_proposals\"))",
+      "source": "): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as( \"SELECT COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1'] FROM pg_proc p WHERE p.oid = to_regprocedure($2) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($3) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($4) ), false), to_regclass($5) IS NOT NULL, to_regclass($6) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal ), to_regclass($7) IS NOT NULL, to_regclass($8) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_command_proposal_tags()\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_command_proposal_tags()\")) .bind(format!(\"{schema}.command_proposals\")) .bind(format!(\"{schema}.command_proposal_tags\"))",
+      "source": "): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as( \"SELECT COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1'] FROM pg_proc p WHERE p.oid = to_regprocedure($2) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($3) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($4) ), false), to_regclass($5) IS NOT NULL, to_regclass($6) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal ), to_regclass($7) IS NOT NULL, to_regclass($8) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_command_proposal_tags()\")) .bind(format!(\"{schema}.sync_parked_delivery_tags()\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\"))",
+      "source": "): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as( \"SELECT COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1'] FROM pg_proc p WHERE p.oid = to_regprocedure($2) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($3) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($4) ), false), to_regclass($5) IS NOT NULL, to_regclass($6) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal ), to_regclass($7) IS NOT NULL, to_regclass($8) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_command_proposal_tags()\")) .bind(format!(\"{schema}.sync_parked_delivery_tags()\")) .bind(format!(\"{schema}.command_proposals\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\"))",
+      "source": "): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as( \"SELECT COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1'] FROM pg_proc p WHERE p.oid = to_regprocedure($2) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($3) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($4) ), false), to_regclass($5) IS NOT NULL, to_regclass($6) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal ), to_regclass($7) IS NOT NULL, to_regclass($8) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_command_proposal_tags()\")) .bind(format!(\"{schema}.sync_parked_delivery_tags()\")) .bind(format!(\"{schema}.command_proposals\")) .bind(format!(\"{schema}.command_proposal_tags\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_parked_delivery_tags()\"))",
+      "source": "): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as( \"SELECT COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1'] FROM pg_proc p WHERE p.oid = to_regprocedure($2) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($3) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($4) ), false), to_regclass($5) IS NOT NULL, to_regclass($6) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal ), to_regclass($7) IS NOT NULL, to_regclass($8) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_command_proposal_tags()\")) .bind(format!(\"{schema}.sync_parked_delivery_tags()\")) .bind(format!(\"{schema}.command_proposals\")) .bind(format!(\"{schema}.command_proposal_tags\")) .bind(format!(\"{schema}.parked_deliveries\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/scoping_tags.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_parked_delivery_tags()\")) .bind(format!(\"{schema}.parked_deliveries\"))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/scoping_tags.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": ") = sqlx::query_as( \"SELECT COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false), COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false), to_regclass($4) IS NOT NULL, to_regclass($5) IS NOT NULL, EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped ), EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_parked_delivery_tags()\")) .bind(format!(\"{schema}.parked_deliveries\")) .bind(format!(\"{schema}.parked_delivery_tags\"))",
+      "source": "): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as( \"SELECT COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1'] FROM pg_proc p WHERE p.oid = to_regprocedure($2) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($3) ), false), COALESCE(( SELECT p.prosrc LIKE $1 AND p.proconfig IS NULL FROM pg_proc p WHERE p.oid = to_regprocedure($4) ), false), to_regclass($5) IS NOT NULL, to_regclass($6) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags' AND NOT t.tgisinternal ), to_regclass($7) IS NOT NULL, to_regclass($8) IS NOT NULL AND EXISTS ( SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped ) AND EXISTS ( SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags' AND NOT t.tgisinternal )\", ) .bind(format!(\"%{SCOPING_TAGS_MARKER}%\")) .bind(format!(\"{schema}.extract_plain_tags(jsonb, text)\")) .bind(format!(\"{schema}.sync_command_proposal_tags()\")) .bind(format!(\"{schema}.sync_parked_delivery_tags()\")) .bind(format!(\"{schema}.command_proposals\")) .bind(format!(\"{schema}.command_proposal_tags\")) .bind(format!(\"{schema}.parked_deliveries\")) .bind(format!(\"{schema}.parked_delivery_tags\"))",
       "count": 1
     },
     {

@@ -236,7 +236,8 @@ fn is_lazy(line: &str) -> bool {
 /// that differs between two bounded contexts or between the supported
 /// Postgres majors: names, column types and nullability, constraint kinds
 /// (`NOT NULL` constraints, catalogued from Postgres 18, left out), and a
-/// function's body as a hash with the schema's name taken out. Empty when
+/// function's body and sorted non-null configuration settings (`proconfig`)
+/// as a hash with the schema's name taken out. Empty when
 /// the schema doesn't exist. A function whose body is chosen by the
 /// server's major (`index_event_tags()`, docs/architecture.md §268) hashes
 /// differently per major; [`EXPECTED_BOUNDED_CONTEXT_SHAPE`] records a hash
@@ -282,7 +283,8 @@ pub async fn bounded_context_shape(
            WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \
          UNION ALL \
          SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \
-             || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@')), 12) \
+             || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \
+                 || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \
            FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)",
     )
     .bind(&raw)
@@ -591,6 +593,10 @@ async fn row_count(
     })
 }
 
+fn shape_has_issue(diff: &ShapeDiff, key: &str) -> bool {
+    diff.missing.iter().any(|l| l == key) || diff.outdated.iter().any(|l| l == key)
+}
+
 /// The patches that rewrite or delete rows, or hold a lock that blocks
 /// writes while they work through a table, and whether each still has
 /// work to do here.
@@ -598,6 +604,7 @@ async fn rewrites(
     conn: &mut PgConnection,
     bounded_context: &str,
     tables: &BTreeSet<String>,
+    diff: &ShapeDiff,
     exact: bool,
 ) -> crate::error::Result<Vec<Rewrite>> {
     let raw = format!("bc_{bounded_context}");
@@ -665,7 +672,18 @@ async fn rewrites(
         }
         // Dropping the legacy index alone, once the current one exists, is
         // an index drop like any other: listed under `unexpected`.
-        if !tables.contains("parked_delivery_tags") {
+        if !tables.contains("parked_delivery_tags")
+            || shape_has_issue(diff, "column parked_deliveries.tags jsonb not null")
+            || shape_has_issue(
+                diff,
+                "trigger parked_deliveries_sync_tags on parked_deliveries",
+            )
+            || shape_has_issue(
+                diff,
+                "function extract_plain_tags(tag_mappings jsonb, payload_text text)",
+            )
+            || shape_has_issue(diff, "function sync_parked_delivery_tags()")
+        {
             rewrites.push(Rewrite {
                 name: "parked_delivery_scoping_tags".into(),
                 table: "parked_deliveries".into(),
@@ -676,7 +694,18 @@ async fn rewrites(
         }
     }
 
-    if tables.contains("command_proposals") && !tables.contains("command_proposal_tags") {
+    if tables.contains("command_proposals")
+        && (!tables.contains("command_proposal_tags")
+            || shape_has_issue(diff, "column command_proposals.tags jsonb not null")
+            || shape_has_issue(
+                diff,
+                "trigger command_proposals_sync_tags on command_proposals",
+            )
+            || shape_has_issue(
+                diff,
+                "function extract_plain_tags(tag_mappings jsonb, payload_text text)",
+            ))
+    {
         rewrites.push(Rewrite {
             name: "command_proposal_scoping_tags".into(),
             table: "command_proposals".into(),
@@ -883,7 +912,7 @@ async fn inspect_bounded_context(
         (Vec::new(), Vec::new())
     } else {
         (
-            rewrites(conn, name, &tables, exact).await?,
+            rewrites(conn, name, &tables, &diff, exact).await?,
             ddl_locks(conn, name, &diff, &tables, exact).await?,
         )
     };

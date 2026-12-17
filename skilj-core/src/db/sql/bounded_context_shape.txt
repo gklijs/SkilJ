@@ -408,12 +408,12 @@ constraint snapshots_pkey on snapshots (p)
 function bump_registrations_generation() ea6d2d056472
 function change_event_tag() 9dc62e79b110
 function event_tag_id(text, text) ff4e4c37cf5e
-function extract_plain_tags(tag_mappings jsonb, payload_text text) 46edc45f36ed
+function extract_plain_tags(tag_mappings jsonb, payload_text text) 3dc951b60e67
 function index_event_tags() fa539b837bd6 19:aefe4c37f131
 function protect_existing_external_sources() e26a9d0f32e1
 function protect_external_source() e5ecc370b4a8
-function sync_command_proposal_tags() 2a501aa5473e
-function sync_parked_delivery_tags() d6efb7a06a9d
+function sync_command_proposal_tags() 165b7e79626d
+function sync_parked_delivery_tags() fd4a0e949eb8
 index access_tokens_pkey on access_tokens
 index blind_tags_pkey on blind_tags
 index blob_bytes_pkey on blob_bytes
