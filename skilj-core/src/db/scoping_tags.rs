@@ -10,8 +10,10 @@ use crate::shared::TagMapping;
 
 /// Version marker embedded in the scoping-tag PL/pgSQL functions so
 /// `ensure_scoping_tags` detects missing or outdated definitions via `pg_proc`
-/// without taking table locks.
-const SCOPING_TAGS_MARKER: &str = "scoping_tags v1";
+/// without taking table locks. Every function embeds both the prior marker
+/// (`scoping_tags v1`) and this one so older `v1` binaries do not overwrite
+/// `v2` definitions during mixed-version rollouts.
+const SCOPING_TAGS_MARKER: &str = "scoping_tags v2";
 
 pub(super) fn plain_tag_mappings_equal(a: &[TagMapping], b: &[TagMapping]) -> bool {
     a.iter()
@@ -43,8 +45,10 @@ pub(super) fn extract_plain_tags_fn_sql(schema: &str) -> String {
              tag_mappings JSONB, \
              payload_text TEXT\
          ) RETURNS JSONB \
-         LANGUAGE plpgsql IMMUTABLE AS $extract$
-         -- {SCOPING_TAGS_MARKER}
+         LANGUAGE plpgsql IMMUTABLE \
+         SET extra_float_digits = 1 \
+         AS $extract$
+         -- scoping_tags v1, {SCOPING_TAGS_MARKER}
          DECLARE
              payload_json JSON;
              mapping JSONB;
@@ -297,7 +301,7 @@ pub(super) fn sync_command_proposal_tags_fn_sql(schema: &str) -> String {
     format!(
         "CREATE OR REPLACE FUNCTION {schema}.sync_command_proposal_tags() RETURNS trigger \
          LANGUAGE plpgsql AS $sync$
-         -- {SCOPING_TAGS_MARKER}
+         -- scoping_tags v1, {SCOPING_TAGS_MARKER}
          BEGIN
              IF TG_OP = 'DELETE' THEN
                  DELETE FROM {schema}.command_proposal_tags WHERE proposal_id = OLD.id;
@@ -338,7 +342,7 @@ pub(super) fn sync_parked_delivery_tags_fn_sql(schema: &str) -> String {
     format!(
         "CREATE OR REPLACE FUNCTION {schema}.sync_parked_delivery_tags() RETURNS trigger \
          LANGUAGE plpgsql AS $sync$
-         -- {SCOPING_TAGS_MARKER}
+         -- scoping_tags v1, {SCOPING_TAGS_MARKER}
          BEGIN
              IF TG_OP = 'DELETE' THEN
                  DELETE FROM {schema}.parked_delivery_tags WHERE delivery_id = OLD.id;
@@ -350,10 +354,16 @@ pub(super) fn sync_parked_delivery_tags_fn_sql(schema: &str) -> String {
                     AND NEW.target_bounded_context IS NOT DISTINCT FROM OLD.target_bounded_context
                     AND NEW.target_command_type IS NOT DISTINCT FROM OLD.target_command_type
                     AND NEW.access_token_id IS NOT DISTINCT FROM OLD.access_token_id
-                    AND NEW.first_failed_at IS NOT DISTINCT FROM OLD.first_failed_at THEN
+                    AND NEW.first_failed_at IS NOT DISTINCT FROM OLD.first_failed_at
+                    AND NEW.id IS NOT DISTINCT FROM OLD.id
+                    AND (NEW.request_json ? 'payload') IS NOT DISTINCT FROM (OLD.request_json ? 'payload') THEN
                      RETURN NEW;
                  END IF;
                  DELETE FROM {schema}.parked_delivery_tags WHERE delivery_id = OLD.id;
+             END IF;
+             IF NEW.kind IN ('external_event', 'command_trigger')
+                AND NOT (NEW.request_json ? 'payload') THEN
+                 RETURN NEW;
              END IF;
              INSERT INTO {schema}.parked_delivery_tags
                  (tag_key, tag_value, kind, target_bounded_context, target_command_type, access_token_id, first_failed_at, delivery_id)
@@ -477,228 +487,273 @@ pub(super) async fn provision_scoping_tags(
     Ok(())
 }
 
+const PARKED_HYDRATION_PREDICATE: &str =
+    "(p.kind IN ('cross_context_route', 'deadline') OR (p.request_json ? 'payload'))";
+
+fn parked_delivery_valid_parent_exists_sql(schema: &str) -> String {
+    format!(
+        "EXISTS (
+             SELECT 1
+               FROM {schema}.parked_deliveries p
+              WHERE p.id = t.delivery_id
+                AND {PARKED_HYDRATION_PREDICATE}
+         )"
+    )
+}
+
+fn command_proposal_expected_tags_expr(schema: &str) -> String {
+    format!(
+        "COALESCE(
+            (SELECT {schema}.extract_plain_tags(ct.tag_mappings, p.payload)
+               FROM {schema}.command_types ct
+              WHERE ct.name = p.command_type_name),
+            '[]'::jsonb
+        )"
+    )
+}
+
+fn parked_delivery_expected_tags_expr(schema: &str, this_bc_literal: &str) -> String {
+    format!(
+        "COALESCE(
+            CASE
+                WHEN p.kind IN ('cross_context_route', 'deadline')
+                     AND p.target_bounded_context = {this_bc_literal} THEN
+                    (SELECT {schema}.extract_plain_tags(ct.tag_mappings, p.request_json::text)
+                       FROM {schema}.command_types ct
+                      WHERE ct.name = p.target_command_type)
+                WHEN p.kind = 'external_event'
+                     AND p.access_token_id IS NOT NULL
+                     AND (p.request_json ? 'payload') THEN
+                    (SELECT {schema}.extract_plain_tags(et.tag_mappings, (p.request_json->'payload')::text)
+                       FROM {schema}.access_tokens tok
+                       JOIN {schema}.event_types et ON et.name = tok.event_type_name
+                      WHERE tok.id = p.access_token_id
+                        AND tok.kind = 'external_event')
+                WHEN p.kind = 'command_trigger'
+                     AND p.access_token_id IS NOT NULL
+                     AND (p.request_json ? 'payload') THEN
+                    (SELECT {schema}.extract_plain_tags(ct.tag_mappings, (p.request_json->'payload')::text)
+                       FROM {schema}.access_tokens tok
+                       JOIN {schema}.command_types ct ON ct.name = tok.command_type_name
+                      WHERE tok.id = p.access_token_id
+                        AND tok.kind = 'command')
+                ELSE '[]'::jsonb
+            END,
+            '[]'::jsonb
+        )"
+    )
+}
+
 /// Idempotently installs functions, adds `tags` columns, creates child tables,
-/// backfills existing pre-0.5 rows under `SHARE ROW EXCLUSIVE`, and attaches
-/// sync triggers. Never creates the 10 `MANAGED_INDEXES` (which
-/// `build_concurrent_indexes` builds concurrently outside a transaction).
+/// backfills existing pre-0.5 rows (or repairs drifted rows / cleans up
+/// stray child rows after a function upgrade or `proconfig` drift) under
+/// `SHARE ROW EXCLUSIVE`, and attaches sync triggers — all in one transaction
+/// so healing `extract_plain_tags` and repairing both tables is atomic. Never
+/// creates the 10 `MANAGED_INDEXES` (which `build_concurrent_indexes` builds
+/// concurrently outside a transaction).
 pub(super) async fn ensure_scoping_tags(
     pool: &Pool,
     bounded_context: &str,
 ) -> crate::error::Result<()> {
-    ensure_command_proposal_scoping_tags(pool, bounded_context).await?;
-    ensure_parked_delivery_scoping_tags(pool, bounded_context).await?;
-    Ok(())
-}
-
-async fn ensure_command_proposal_scoping_tags(
-    pool: &Pool,
-    bounded_context: &str,
-) -> crate::error::Result<()> {
     let schema = schema_ident(bounded_context);
-    let lock_key = format!("skilj_cp_scoping_tags:{schema}");
+    let cp_lock_key = format!("skilj_cp_scoping_tags:{schema}");
+    let pd_lock_key = format!("skilj_pd_scoping_tags:{schema}");
     let mut tx = pool.begin().await?;
+    // Acquire advisory locks in canonical `cp` -> `pd` order (matching older
+    // `v1` binaries' sequential `cp` then `pd` transactions).
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
-        .bind(&lock_key)
+        .bind(&cp_lock_key)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+        .bind(&pd_lock_key)
         .execute(&mut *tx)
         .await?;
 
-    let (fn_extract_ok, fn_sync_ok, parent_ok, table_ok, col_ok, trig_ok): (
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-    ) = sqlx::query_as(
+    let (
+        fn_extract_ok,
+        fn_sync_cp_ok,
+        fn_sync_pd_ok,
+        cp_parent_ok,
+        cp_objects_ok,
+        pd_parent_ok,
+        pd_objects_ok,
+    ): (bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
         "SELECT
-            COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false),
-            COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false),
-            to_regclass($4) IS NOT NULL,
+            COALESCE((
+                SELECT p.prosrc LIKE $1
+                   AND p.proconfig IS NOT DISTINCT FROM ARRAY['extra_float_digits=1']
+                  FROM pg_proc p
+                 WHERE p.oid = to_regprocedure($2)
+            ), false),
+            COALESCE((
+                SELECT p.prosrc LIKE $1
+                   AND p.proconfig IS NULL
+                  FROM pg_proc p
+                 WHERE p.oid = to_regprocedure($3)
+            ), false),
+            COALESCE((
+                SELECT p.prosrc LIKE $1
+                   AND p.proconfig IS NULL
+                  FROM pg_proc p
+                 WHERE p.oid = to_regprocedure($4)
+            ), false),
             to_regclass($5) IS NOT NULL,
-            EXISTS (
-                SELECT 1 FROM pg_attribute a
-                 WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped
-            ),
-            EXISTS (
-                SELECT 1 FROM pg_trigger t
-                 WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'command_proposals_sync_tags'
-                   AND NOT t.tgisinternal
-            )",
+            to_regclass($6) IS NOT NULL
+                AND EXISTS (
+                    SELECT 1 FROM pg_attribute a
+                     WHERE a.attrelid = to_regclass($5) AND a.attname = 'tags' AND NOT a.attisdropped
+                )
+                AND EXISTS (
+                    SELECT 1 FROM pg_trigger t
+                     WHERE t.tgrelid = to_regclass($5) AND t.tgname = 'command_proposals_sync_tags'
+                       AND NOT t.tgisinternal
+                ),
+            to_regclass($7) IS NOT NULL,
+            to_regclass($8) IS NOT NULL
+                AND EXISTS (
+                    SELECT 1 FROM pg_attribute a
+                     WHERE a.attrelid = to_regclass($7) AND a.attname = 'tags' AND NOT a.attisdropped
+                )
+                AND EXISTS (
+                    SELECT 1 FROM pg_trigger t
+                     WHERE t.tgrelid = to_regclass($7) AND t.tgname = 'parked_deliveries_sync_tags'
+                       AND NOT t.tgisinternal
+                )",
     )
     .bind(format!("%{SCOPING_TAGS_MARKER}%"))
     .bind(format!("{schema}.extract_plain_tags(jsonb, text)"))
     .bind(format!("{schema}.sync_command_proposal_tags()"))
+    .bind(format!("{schema}.sync_parked_delivery_tags()"))
     .bind(format!("{schema}.command_proposals"))
     .bind(format!("{schema}.command_proposal_tags"))
+    .bind(format!("{schema}.parked_deliveries"))
+    .bind(format!("{schema}.parked_delivery_tags"))
     .fetch_one(&mut *tx)
     .await?;
 
-    if fn_extract_ok && fn_sync_ok && parent_ok && table_ok && col_ok && trig_ok {
+    let cp_needs_backfill = cp_parent_ok && !cp_objects_ok;
+    let cp_needs_repair = cp_parent_ok && cp_objects_ok && !fn_extract_ok;
+    let pd_needs_backfill = pd_parent_ok && !pd_objects_ok;
+    let pd_needs_repair = pd_parent_ok && pd_objects_ok && (!fn_extract_ok || !fn_sync_pd_ok);
+
+    if fn_extract_ok
+        && fn_sync_cp_ok
+        && fn_sync_pd_ok
+        && !cp_needs_backfill
+        && !cp_needs_repair
+        && !pd_needs_backfill
+        && !pd_needs_repair
+    {
         crate::db::commit(tx).await?;
         return Ok(());
     }
+
     if !fn_extract_ok {
         sqlx::raw_sql(sqlx::AssertSqlSafe(extract_plain_tags_fn_sql(&schema)))
             .execute(&mut *tx)
             .await?;
     }
-    if !fn_sync_ok {
+    if !fn_sync_cp_ok {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sync_command_proposal_tags_fn_sql(
             &schema,
         )))
         .execute(&mut *tx)
         .await?;
     }
-    if !parent_ok || (table_ok && col_ok && trig_ok) {
-        crate::db::commit(tx).await?;
-        return Ok(());
-    }
-
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "LOCK TABLE {schema}.command_proposals IN SHARE ROW EXCLUSIVE MODE;
-         ALTER TABLE {schema}.command_proposals
-             ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb;
-         {};
-         UPDATE {schema}.command_proposals p
-            SET tags = COALESCE(
-                (SELECT {schema}.extract_plain_tags(ct.tag_mappings, p.payload)
-                   FROM {schema}.command_types ct
-                  WHERE ct.name = p.command_type_name),
-                '[]'::jsonb
-            );
-         DELETE FROM {schema}.command_proposal_tags;
-         INSERT INTO {schema}.command_proposal_tags
-             (tag_key, tag_value, command_type_name, status, created_at, proposal_id)
-         SELECT DISTINCT t->>'key', t->>'value', p.command_type_name, p.status, p.created_at, p.id
-           FROM {schema}.command_proposals p,
-                jsonb_array_elements(p.tags) AS t
-          WHERE jsonb_typeof(t->'value') = 'string'
-            AND t->>'key' IS NOT NULL
-         ON CONFLICT (tag_key, tag_value, proposal_id) DO NOTHING;
-         {}",
-        command_proposal_tags_table_ddl(&schema),
-        command_proposal_trigger_ddl(&schema),
-    )))
-    .execute(&mut *tx)
-    .await?;
-
-    crate::db::commit(tx).await
-}
-
-async fn ensure_parked_delivery_scoping_tags(
-    pool: &Pool,
-    bounded_context: &str,
-) -> crate::error::Result<()> {
-    let schema = schema_ident(bounded_context);
-    let lock_key = format!("skilj_pd_scoping_tags:{schema}");
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
-        .bind(&lock_key)
-        .execute(&mut *tx)
-        .await?;
-
-    let (fn_extract_ok, fn_sync_ok, parent_ok, table_ok, col_ok, trig_ok): (
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-        bool,
-    ) = sqlx::query_as(
-        "SELECT
-            COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($2)), false),
-            COALESCE((SELECT p.prosrc LIKE $1 FROM pg_proc p WHERE p.oid = to_regprocedure($3)), false),
-            to_regclass($4) IS NOT NULL,
-            to_regclass($5) IS NOT NULL,
-            EXISTS (
-                SELECT 1 FROM pg_attribute a
-                 WHERE a.attrelid = to_regclass($4) AND a.attname = 'tags' AND NOT a.attisdropped
-            ),
-            EXISTS (
-                SELECT 1 FROM pg_trigger t
-                 WHERE t.tgrelid = to_regclass($4) AND t.tgname = 'parked_deliveries_sync_tags'
-                   AND NOT t.tgisinternal
-            )",
-    )
-    .bind(format!("%{SCOPING_TAGS_MARKER}%"))
-    .bind(format!("{schema}.extract_plain_tags(jsonb, text)"))
-    .bind(format!("{schema}.sync_parked_delivery_tags()"))
-    .bind(format!("{schema}.parked_deliveries"))
-    .bind(format!("{schema}.parked_delivery_tags"))
-    .fetch_one(&mut *tx)
-    .await?;
-
-    if fn_extract_ok && fn_sync_ok && parent_ok && table_ok && col_ok && trig_ok {
-        crate::db::commit(tx).await?;
-        return Ok(());
-    }
-    if !fn_extract_ok {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(extract_plain_tags_fn_sql(&schema)))
-            .execute(&mut *tx)
-            .await?;
-    }
-    if !fn_sync_ok {
+    if !fn_sync_pd_ok {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sync_parked_delivery_tags_fn_sql(
             &schema,
         )))
         .execute(&mut *tx)
         .await?;
     }
-    if !parent_ok || (table_ok && col_ok && trig_ok) {
-        crate::db::commit(tx).await?;
-        return Ok(());
+
+    let cp_expected = command_proposal_expected_tags_expr(&schema);
+    if cp_needs_backfill {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {schema}.command_proposals IN SHARE ROW EXCLUSIVE MODE;
+             ALTER TABLE {schema}.command_proposals
+                 ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb;
+             {};
+             UPDATE {schema}.command_proposals p
+                SET tags = {cp_expected};
+             DELETE FROM {schema}.command_proposal_tags;
+             INSERT INTO {schema}.command_proposal_tags
+                 (tag_key, tag_value, command_type_name, status, created_at, proposal_id)
+             SELECT DISTINCT t->>'key', t->>'value', p.command_type_name, p.status, p.created_at, p.id
+               FROM {schema}.command_proposals p,
+                    jsonb_array_elements(p.tags) AS t
+              WHERE jsonb_typeof(t->'value') = 'string'
+                AND t->>'key' IS NOT NULL
+             ON CONFLICT (tag_key, tag_value, proposal_id) DO NOTHING;
+             {}",
+            command_proposal_tags_table_ddl(&schema),
+            command_proposal_trigger_ddl(&schema),
+        )))
+        .execute(&mut *tx)
+        .await?;
+    } else if cp_needs_repair {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {schema}.command_proposals IN SHARE ROW EXCLUSIVE MODE;
+             UPDATE {schema}.command_proposals p
+                SET tags = {cp_expected}
+              WHERE p.tags IS DISTINCT FROM {cp_expected};"
+        )))
+        .execute(&mut *tx)
+        .await?;
     }
 
     let this_bc_literal = sql_literal(bounded_context);
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "LOCK TABLE {schema}.parked_deliveries IN SHARE ROW EXCLUSIVE MODE;
-         ALTER TABLE {schema}.parked_deliveries
-             ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb;
-         {};
-         UPDATE {schema}.parked_deliveries p
-            SET tags = COALESCE(
-                CASE
-                    WHEN p.kind IN ('cross_context_route', 'deadline')
-                         AND p.target_bounded_context = {this_bc_literal} THEN
-                        (SELECT {schema}.extract_plain_tags(ct.tag_mappings, p.request_json::text)
-                           FROM {schema}.command_types ct
-                          WHERE ct.name = p.target_command_type)
-                    WHEN p.kind = 'external_event'
-                         AND p.access_token_id IS NOT NULL
-                         AND (p.request_json ? 'payload') THEN
-                        (SELECT {schema}.extract_plain_tags(et.tag_mappings, (p.request_json->'payload')::text)
-                           FROM {schema}.access_tokens tok
-                           JOIN {schema}.event_types et ON et.name = tok.event_type_name
-                          WHERE tok.id = p.access_token_id
-                            AND tok.kind = 'external_event')
-                    WHEN p.kind = 'command_trigger'
-                         AND p.access_token_id IS NOT NULL
-                         AND (p.request_json ? 'payload') THEN
-                        (SELECT {schema}.extract_plain_tags(ct.tag_mappings, (p.request_json->'payload')::text)
-                           FROM {schema}.access_tokens tok
-                           JOIN {schema}.command_types ct ON ct.name = tok.command_type_name
-                          WHERE tok.id = p.access_token_id
-                            AND tok.kind = 'command')
-                    ELSE '[]'::jsonb
-                END,
-                '[]'::jsonb
-            );
-         DELETE FROM {schema}.parked_delivery_tags;
-         INSERT INTO {schema}.parked_delivery_tags
-             (tag_key, tag_value, kind, target_bounded_context, target_command_type, access_token_id, first_failed_at, delivery_id)
-         SELECT DISTINCT t->>'key', t->>'value', p.kind, p.target_bounded_context,
-                         p.target_command_type, p.access_token_id, p.first_failed_at, p.id
-           FROM {schema}.parked_deliveries p,
-                jsonb_array_elements(p.tags) AS t
-          WHERE jsonb_typeof(t->'value') = 'string'
-            AND t->>'key' IS NOT NULL
-         ON CONFLICT (tag_key, tag_value, delivery_id) DO NOTHING;
-         {}",
-        parked_delivery_tags_table_ddl(&schema),
-        parked_delivery_trigger_ddl(&schema),
-    )))
-    .execute(&mut *tx)
-    .await?;
+    let pd_expected = parked_delivery_expected_tags_expr(&schema, &this_bc_literal);
+    if pd_needs_backfill {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {schema}.parked_deliveries IN SHARE ROW EXCLUSIVE MODE;
+             ALTER TABLE {schema}.parked_deliveries
+                 ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb;
+             {};
+             UPDATE {schema}.parked_deliveries p
+                SET tags = {pd_expected};
+             DELETE FROM {schema}.parked_delivery_tags;
+             INSERT INTO {schema}.parked_delivery_tags
+                 (tag_key, tag_value, kind, target_bounded_context, target_command_type, access_token_id, first_failed_at, delivery_id)
+             SELECT DISTINCT t->>'key', t->>'value', p.kind, p.target_bounded_context,
+                             p.target_command_type, p.access_token_id, p.first_failed_at, p.id
+               FROM {schema}.parked_deliveries p,
+                    jsonb_array_elements(p.tags) AS t
+              WHERE jsonb_typeof(t->'value') = 'string'
+                AND t->>'key' IS NOT NULL
+             ON CONFLICT (tag_key, tag_value, delivery_id) DO NOTHING;
+             {}",
+            parked_delivery_tags_table_ddl(&schema),
+            parked_delivery_trigger_ddl(&schema),
+        )))
+        .execute(&mut *tx)
+        .await?;
+    } else if pd_needs_repair {
+        let cleanup_sql = if !fn_sync_pd_ok {
+            format!(
+                "DELETE FROM {schema}.parked_delivery_tags t
+                  WHERE NOT EXISTS (
+                      SELECT 1
+                        FROM {schema}.parked_deliveries p
+                       WHERE p.id = t.delivery_id
+                         AND {PARKED_HYDRATION_PREDICATE}
+                  );"
+            )
+        } else {
+            String::new()
+        };
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {schema}.parked_deliveries IN SHARE ROW EXCLUSIVE MODE;
+             UPDATE {schema}.parked_deliveries p
+                SET tags = {pd_expected}
+              WHERE p.tags IS DISTINCT FROM {pd_expected};
+             {cleanup_sql}"
+        )))
+        .execute(&mut *tx)
+        .await?;
+    }
 
     crate::db::commit(tx).await
 }
@@ -778,6 +833,11 @@ pub fn command_proposals_scoped_sql(
                     WHERE t.tag_key = ct.owner_tag_key
                       AND t.tag_value = $1
                       AND t.command_type_name = ct.name{t_status_filter}{t_cursor_filter}
+                      AND EXISTS (
+                          SELECT 1
+                            FROM {schema}.command_proposals p
+                           WHERE p.id = t.proposal_id
+                      )
                     ORDER BY t.created_at, t.proposal_id
                     LIMIT $2
                ) lat
@@ -812,6 +872,7 @@ fn parked_target_untenanted_arm(schema: &str, kind: &str, p_cursor: &str) -> Str
 }
 
 fn parked_target_tenanted_arm(schema: &str, kind: &str, t_cursor: &str) -> String {
+    let valid_parent = parked_delivery_valid_parent_exists_sql(schema);
     format!(
         "SELECT lat.id, lat.first_failed_at
            FROM (
@@ -827,6 +888,7 @@ fn parked_target_tenanted_arm(schema: &str, kind: &str, t_cursor: &str) -> Strin
                   AND t.kind = '{kind}'
                   AND t.target_bounded_context = $1
                   AND t.target_command_type = ct.name{t_cursor}
+                  AND {valid_parent}
                 ORDER BY t.first_failed_at DESC, t.delivery_id DESC
                 LIMIT $3
            ) lat"
@@ -870,6 +932,7 @@ fn parked_token_tenanted_arm(
     fk_col: &str,
     t_cursor: &str,
 ) -> String {
+    let valid_parent = parked_delivery_valid_parent_exists_sql(schema);
     format!(
         "SELECT lat.id, lat.first_failed_at
            FROM (
@@ -886,6 +949,7 @@ fn parked_token_tenanted_arm(
                   AND t.access_token_id = tok.id
                   AND t.access_token_id IS NOT NULL
                   AND t.kind = '{delivery_kind}'{t_cursor}
+                  AND {valid_parent}
                 ORDER BY t.first_failed_at DESC, t.delivery_id DESC
                 LIMIT $3
            ) lat"
@@ -959,7 +1023,7 @@ pub fn parked_deliveries_scoped_sql(schema: &str, has_after: bool) -> String {
          SELECT {parked_cols_p}
            FROM top_ids
            JOIN {schema}.parked_deliveries p ON p.id = top_ids.id
-          WHERE p.kind IN ('cross_context_route', 'deadline') OR (p.request_json ? 'payload')
+          WHERE {PARKED_HYDRATION_PREDICATE}
           ORDER BY top_ids.first_failed_at DESC, top_ids.id DESC",
         arms.join("\n             UNION ALL\n             ")
     )
