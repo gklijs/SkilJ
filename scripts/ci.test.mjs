@@ -195,7 +195,7 @@ test('Postgres compatibility selects existing whole binaries without brokers or 
   assert.deepEqual(selection('postgres'), { docs: false, args: ['-p', 'skilj', '-p', 'skilj-core',
     '--test', 'startup_bounded_contexts', '--test', 'conformance',
     '--test', 'sync_projections', '--test', 'async_projections',
-    '--test', 'decrypt_on_read', '--test', 'blind_tags', '--test', 'tag_indexed_events'] });
+    '--test', 'decrypt_on_read', '--test', 'blind_tags', '--test', 'tag_indexed_events', '--test', 'scoping_tags_plans'] });
 });
 
 test('compatibility requires an explicit major even for build-only, before probing services', t => {
@@ -220,7 +220,7 @@ test('compatibility proves the actual server major on setup and test runs', t =>
       assert.match(result.stdout, new RegExp(`verified Postgres ${major}`));
     }
   }
-  assert.match(readFileSync(env.CAPTURE, 'utf8'), /test --locked -p skilj -p skilj-core --test startup_bounded_contexts.*--test tag_indexed_events.*--nocapture/);
+  assert.match(readFileSync(env.CAPTURE, 'utf8'), /test --locked -p skilj -p skilj-core --test startup_bounded_contexts.*--test tag_indexed_events.*--test scoping_tags_plans.*--nocapture/);
 });
 
 test('wrong, unreadable or malformed server versions fail before database writes or tests', t => {

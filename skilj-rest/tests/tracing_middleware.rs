@@ -160,7 +160,7 @@ async fn a_request_with_a_traceparent_header_continues_that_trace() {
         .expect("connect_lazy doesn't dial the database, so this can't fail");
 
     let app = skilj_rest::router(
-        pool,
+        pool.clone(),
         std::sync::Arc::new(NoopCommandDispatcher),
         std::sync::Arc::new(NoopProjectionDispatcher),
         std::sync::Arc::new(NoopSnapshotDispatcher),
@@ -170,58 +170,129 @@ async fn a_request_with_a_traceparent_header_continues_that_trace() {
         jiff::SignedDuration::from_mins(5),
         skilj_core::event_store::DEFAULT_MAX_EVENTS_PER_READ,
         CommandBatcher::new(),
-    );
+    )
+    .merge(skilj_rest::blobs::router(skilj_rest::blobs::BlobRoutes {
+        pool: pool.clone(),
+        store: std::sync::Arc::new(skilj_core::db::PostgresBlobStore::new(pool)),
+        max_blob_bytes: 1024,
+        key_service: None,
+        identity: None,
+    }));
 
-    let injected_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
-    let request = Request::builder()
+    let events_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let blobs_trace_id = "7bf92f3577b34da6a3ce929d0e0e4799";
+    let events_request = Request::builder()
         .method("GET")
-        .uri("/v1/events")
+        .uri("/v1/events?subjectKey=customer&subjectValue=alice-secret")
         .header("authorization", "Bearer fake-id.fake-secret")
         .header(
             "traceparent",
-            format!("00-{injected_trace_id}-00f067aa0ba902b7-01"),
+            format!("00-{events_trace_id}-00f067aa0ba902b7-01"),
         )
         .body(Body::empty())
         .unwrap();
+    let blobs_request = Request::builder()
+        .method("GET")
+        .uri("/v1/blobs/bc_test/blob_42?subjectKey=customer&subjectValue=bob-secret")
+        .header("authorization", "Bearer fake-id.fake-secret")
+        .header(
+            "traceparent",
+            format!("00-{blobs_trace_id}-00f067aa0ba902b8-01"),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let unmatched_request = Request::builder()
+        .method("GET")
+        .uri("/v1/nonexistent?leak=super-secret")
+        .body(Body::empty())
+        .unwrap();
 
-    let _ = app.oneshot(request).await.unwrap();
+    let _ = app.clone().oneshot(events_request).await.unwrap();
+    let _ = app.clone().oneshot(blobs_request).await.unwrap();
+    let not_found_resp = app.oneshot(unmatched_request).await.unwrap();
+    assert_eq!(not_found_resp.status(), axum::http::StatusCode::NOT_FOUND);
 
     provider
         .force_flush()
         .expect("the simple exporter's own export is synchronous - nothing to flush should fail");
-    // More than one span exports here - `db::access_token_kind` (inside
-    // `resolve_token`) is `#[tracing::instrument]`d too, and closes (so
-    // exports) before its own parent does - so this finds the *outer*
-    // one, named "request" (`trace_request`'s own span name), by name
-    // rather than assuming the first message off the channel is it.
-    let mut exported_by_name = std::collections::HashMap::new();
+    // Collect every exported outer `"request"` span by order emitted.
+    let mut request_spans = Vec::new();
     while let Ok(span_data) = rx.try_recv() {
-        exported_by_name.insert(span_data.name.clone(), span_data);
+        if span_data.name == "request" {
+            request_spans.push(span_data);
+        }
     }
-    let exported = exported_by_name
-        .remove("request")
-        .expect("trace_request's own \"request\" span should have exported a SpanData");
     assert_eq!(
-        exported.span_context.trace_id().to_string(),
-        injected_trace_id,
-        "the exported span's trace id should be the one injected via the traceparent header, \
-         not a fresh trace root"
-    );
-    assert_ne!(
-        exported.parent_span_id,
-        opentelemetry::trace::SpanId::INVALID,
-        "the exported span should have a real, non-invalid parent (the injected span id)"
+        request_spans.len(),
+        3,
+        "expected three outer \"request\" spans (events, blobs, unmatched 404)"
     );
 
-    // The unreachable pool makes `db::access_token_kind` fail with a real
-    // `Database` error inside `resolve_token` - a genuine 500, not a
-    // business rejection or an auth 4xx - so `trace_request` should have
-    // marked this span's own OTel status as errored (§10b's "a 5xx is the
-    // one status class that's always a genuine, unexpected server-side
-    // failure").
-    assert!(
-        matches!(exported.status, opentelemetry::trace::Status::Error { .. }),
-        "expected the span's status to be Error for a 500 response, got {:?}",
-        exported.status
+    let span_attr = |span: &opentelemetry_sdk::trace::SpanData, key: &str| {
+        span.attributes
+            .iter()
+            .find(|kv| kv.key.as_str() == key)
+            .map(|kv| kv.value.as_str().into_owned())
+    };
+    for span in &request_spans {
+        assert!(
+            span_attr(span, "uri").is_none(),
+            "request span must not log `uri` attribute with query strings: {:?}",
+            span.attributes
+        );
+        for kv in &span.attributes {
+            let val = kv.value.as_str();
+            assert!(
+                !val.contains("alice-secret")
+                    && !val.contains("bob-secret")
+                    && !val.contains("super-secret")
+                    && !val.contains("subjectKey"),
+                "query string leaked into span attribute {}: {val}",
+                kv.key
+            );
+        }
+    }
+
+    let events_span = request_spans
+        .iter()
+        .find(|s| span_attr(s, "path").as_deref() == Some("/v1/events"))
+        .expect("expected request span with path=/v1/events");
+    assert_eq!(
+        events_span.span_context.trace_id().to_string(),
+        events_trace_id
     );
+    assert_ne!(
+        events_span.parent_span_id,
+        opentelemetry::trace::SpanId::INVALID
+    );
+    assert!(matches!(
+        events_span.status,
+        opentelemetry::trace::Status::Error { .. }
+    ));
+
+    let blobs_span = request_spans
+        .iter()
+        .find(|s| span_attr(s, "path").as_deref() == Some("/v1/blobs/bc_test/blob_42"))
+        .expect("expected request span with path=/v1/blobs/bc_test/blob_42");
+    assert_eq!(
+        blobs_span.span_context.trace_id().to_string(),
+        blobs_trace_id
+    );
+    assert_ne!(
+        blobs_span.parent_span_id,
+        opentelemetry::trace::SpanId::INVALID
+    );
+    assert!(
+        matches!(
+            blobs_span.status,
+            opentelemetry::trace::Status::Error { .. }
+        ),
+        "expected Error status for 500 blob route, got {:?}",
+        blobs_span.status
+    );
+
+    request_spans
+        .iter()
+        .find(|s| span_attr(s, "path").as_deref() == Some("/v1/nonexistent"))
+        .expect("expected request span with path=/v1/nonexistent");
 }

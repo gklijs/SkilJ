@@ -480,6 +480,9 @@ pub use preflight::{
     EXPECTED_BOUNDED_CONTEXT_SHAPE,
 };
 
+mod scoping_tags;
+pub use scoping_tags::{command_proposals_scoped_sql, parked_deliveries_scoped_sql};
+
 mod server;
 pub(crate) use preflight::{
     check_schema_compatibility, concurrent_index_work, inspect as inspect_for_preflight,

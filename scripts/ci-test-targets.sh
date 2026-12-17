@@ -22,7 +22,8 @@ ci_test_targets() {
                 --test async_projections
                 --test decrypt_on_read
                 --test blind_tags
-                --test tag_indexed_events)
+                --test tag_indexed_events
+                --test scoping_tags_plans)
             ;;
         app)
             # The full workspace enables skilj/local and skilj/mcp through

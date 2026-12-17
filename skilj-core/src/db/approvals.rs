@@ -436,14 +436,25 @@ async fn write_proposal(
     hold_blobs_for_pin(&mut tx, bounded_context_name, &blob_ids, now).await?;
     check_blob_claims(&mut tx, bounded_context_name, &blob_claims).await?;
 
+    let ct_mappings: Option<(Json<Vec<TagMapping>>,)> = sqlx::query_as(sqlx::AssertSqlSafe(
+        format!("SELECT tag_mappings FROM {schema}.command_types WHERE name = $1 FOR SHARE"),
+    ))
+    .bind(&command_type.name)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((ct_mappings,)) = ct_mappings else {
+        tx.rollback().await?;
+        return Ok(ProposalWrite::Refresh);
+    };
+
     let id = crate::shared::try_generate_token_id()?;
     let expires_at = deadline_seconds.map(|seconds| now + jiff::SignedDuration::from_secs(seconds));
     let inserted: Option<ProposalRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {schema}.command_proposals \
          (id, command_type_name, payload, metadata_version, metadata_client_id, \
           metadata_created_at, metadata_correlation_id, metadata_causation_id, status, \
-          idempotency_key, created_at, expires_at) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$6,$10) \
+          idempotency_key, created_at, expires_at, tags) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$6,$10,{schema}.extract_plain_tags($11, $3)) \
          ON CONFLICT (command_type_name, metadata_client_id, idempotency_key) \
              WHERE {OPEN_PROPOSAL_KEY_PREDICATE} \
          DO NOTHING \
@@ -459,6 +470,7 @@ async fn write_proposal(
     .bind(&authorised.causation_id)
     .bind(idempotency_key)
     .bind(expires_at.map(|t| t.to_sqlx()))
+    .bind(ct_mappings)
     .fetch_optional(&mut *tx)
     .await?;
 
@@ -533,8 +545,8 @@ pub async fn expire_command_proposals(
 }
 
 /// `scope` is the reading admin's own `RoleAccessMapping.scope`: a
-/// proposal outside it is left out, as `fetch_commands` leaves out a
-/// command (`approvals::proposal_owner_scope_satisfied`).
+/// proposal outside it is left out, using persisted `tags` and live
+/// `command_types.owner_tag_key`.
 #[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
 pub async fn list_command_proposals(
     pool: &Pool,
@@ -544,38 +556,24 @@ pub async fn list_command_proposals(
     scope: Option<&str>,
     now: Timestamp,
 ) -> crate::error::Result<Vec<CommandProposal>> {
-    expire_command_proposals(pool, bounded_context, now).await?;
-    let schema = schema_ident(bounded_context);
-    let rows: Vec<ProposalRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {PROPOSAL_COLUMNS} FROM {schema}.command_proposals \
-         WHERE ($1::text IS NULL OR status = $1) \
-           AND ($2::text IS NULL OR command_type_name = $2) \
-         ORDER BY created_at, id"
-    )))
-    .bind(status.map(CommandProposalStatus::as_str))
-    .bind(command_type_name)
-    .fetch_all(pool)
-    .await?;
-    let bc = require_bounded_context(pool, bounded_context).await?;
-    let mut scope_filter = ProposalScopeFilter::default();
-    let mut visible = Vec::new();
-    for proposal in rows.into_iter().map(|row| row.into_domain(bc.clone())) {
-        if scope_filter
-            .in_scope(pool, bounded_context, &proposal, scope)
-            .await?
-        {
-            visible.push(proposal);
-        }
-    }
-    Ok(visible)
+    list_command_proposals_page(
+        pool,
+        bounded_context,
+        status,
+        command_type_name,
+        scope,
+        None,
+        i64::MAX,
+        now,
+    )
+    .await
 }
 
 /// `commandProposals(boundedContext:, after:)`'s own read: at most `limit`
 /// proposals in [`list_command_proposals`]'s order (oldest first, the
-/// order an approval queue is worked in), strictly after `after`. Like
-/// `parkedDeliveries` (docs/architecture.md §86), proposals outside
-/// `scope` are skipped and the page is filled from as many stored pages
-/// as that takes, so a page shorter than `limit` means the end.
+/// order an approval queue is worked in), strictly after `after`.
+/// Scoped reads execute in SQL via `command_proposals_scoped_sql` against
+/// persisted `tags` / `command_proposal_tags` and live `owner_tag_key`.
 #[allow(
     clippy::too_many_arguments,
     reason = "one parameter per value the statement or scan uses"
@@ -594,41 +592,52 @@ pub async fn list_command_proposals_page(
     expire_command_proposals(pool, bounded_context, now).await?;
     let schema = schema_ident(bounded_context);
     let bc = require_bounded_context(pool, bounded_context).await?;
-    let mut scope_filter = ProposalScopeFilter::default();
-    let mut visible = Vec::new();
-    let mut after = after.cloned();
-    loop {
-        let rows: Vec<ProposalRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {PROPOSAL_COLUMNS} FROM {schema}.command_proposals \
+    if limit <= 0 {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<ProposalRow> = match scope {
+        None => {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT {PROPOSAL_COLUMNS} FROM {schema}.command_proposals \
              WHERE ($1::text IS NULL OR status = $1) \
                AND ($2::text IS NULL OR command_type_name = $2) \
                AND ($3::timestamptz IS NULL OR (created_at, id) > ($3, $4)) \
              ORDER BY created_at, id LIMIT $5"
-        )))
-        .bind(status.map(CommandProposalStatus::as_str))
-        .bind(command_type_name)
-        .bind(after.as_ref().map(|c| c.created_at).map(|t| t.to_sqlx()))
-        .bind(after.as_ref().map(|c| c.id.clone()))
-        .bind(limit)
-        .fetch_all(pool)
-        .await?;
-        let exhausted = (rows.len() as i64) < limit;
-        for proposal in rows.into_iter().map(|row| row.into_domain(bc.clone())) {
-            after = Some(CommandProposalCursor::of(&proposal));
-            if scope_filter
-                .in_scope(pool, bounded_context, &proposal, scope)
-                .await?
-            {
-                visible.push(proposal);
-                if visible.len() as i64 == limit {
-                    return Ok(visible);
-                }
+            )))
+            .bind(status.map(CommandProposalStatus::as_str))
+            .bind(command_type_name)
+            .bind(after.map(|c| c.created_at).map(|t| t.to_sqlx()))
+            .bind(after.map(|c| c.id.clone()))
+            .bind(limit)
+            .fetch_all(pool)
+            .await?
+        }
+        Some(scope_str) => {
+            let sql = super::scoping_tags::command_proposals_scoped_sql(
+                &schema,
+                command_type_name.is_some(),
+                status.is_some(),
+                after.is_some(),
+            );
+            let mut query = sqlx::query_as::<_, ProposalRow>(sqlx::AssertSqlSafe(sql))
+                .bind(scope_str)
+                .bind(limit);
+            if let Some(ct) = command_type_name {
+                query = query.bind(ct);
             }
+            if let Some(st) = status {
+                query = query.bind(st.as_str());
+            }
+            if let Some(cursor) = after {
+                query = query.bind(cursor.created_at.to_sqlx()).bind(&cursor.id);
+            }
+            query.fetch_all(pool).await?
         }
-        if exhausted {
-            return Ok(visible);
-        }
-    }
+    };
+    Ok(rows
+        .into_iter()
+        .map(|row| row.into_domain(bc.clone()))
+        .collect())
 }
 
 /// A position in [`list_command_proposals_page`]'s order. Like
@@ -664,44 +673,36 @@ impl CommandProposalCursor {
     }
 }
 
-/// Whether a proposal is inside an admin's owner scope, looking each
-/// command type up once per listing.
-#[derive(Default)]
-pub(super) struct ProposalScopeFilter {
-    pub(super) command_types: std::collections::HashMap<String, Option<CommandType>>,
-}
-
-impl ProposalScopeFilter {
-    pub(super) async fn in_scope(
-        &mut self,
-        pool: &Pool,
-        bounded_context: &str,
-        proposal: &CommandProposal,
-        scope: Option<&str>,
-    ) -> crate::error::Result<bool> {
-        if scope.is_none() {
-            return Ok(true);
-        }
-        if !self.command_types.contains_key(&proposal.command_type_name) {
-            let command_type =
-                get_command_type(pool, bounded_context, &proposal.command_type_name).await?;
-            self.command_types
-                .insert(proposal.command_type_name.clone(), command_type);
-        }
-        // A type that no longer exists has no owner dimension left to
-        // prove the proposal in scope: left out, failing closed.
-        Ok(self.command_types[&proposal.command_type_name]
-            .as_ref()
-            .is_some_and(|command_type| {
-                crate::approvals::proposal_owner_scope_satisfied(command_type, proposal, scope)
-            }))
-    }
-}
-
 pub(super) const PROPOSAL_COLUMNS: &str = "id, command_type_name, payload, metadata_version, \
     metadata_client_id, metadata_created_at, metadata_correlation_id, metadata_causation_id, \
     status, idempotency_key, created_at, expires_at, decided_at, decided_by_role_id, \
     rejection_reason, rejection_kind, command_external_id";
+
+#[derive(sqlx::FromRow)]
+struct ProposalWithTagsRow {
+    #[sqlx(flatten)]
+    proposal: ProposalRow,
+    tags: Json<Vec<Tag>>,
+}
+
+async fn get_command_proposal_with_tags(
+    pool: &Pool,
+    bounded_context: &str,
+    id: &str,
+) -> crate::error::Result<Option<(CommandProposal, Vec<Tag>)>> {
+    let schema = schema_ident(bounded_context);
+    let row: Option<ProposalWithTagsRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {PROPOSAL_COLUMNS}, tags FROM {schema}.command_proposals WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let bc = require_bounded_context(pool, bounded_context).await?;
+    Ok(Some((row.proposal.into_domain(bc), row.tags.0)))
+}
 
 #[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
 pub async fn get_command_proposal(
@@ -824,7 +825,7 @@ pub async fn claim_command_proposal(
     }
     expire_command_proposals(pool, bounded_context, now).await?;
     let not_found = || crate::approvals::Error::ProposalNotFound { id: id.to_string() };
-    let proposal = get_command_proposal(pool, bounded_context, id)
+    let (proposal, tags) = get_command_proposal_with_tags(pool, bounded_context, id)
         .await?
         .ok_or_else(not_found)?;
     // Outside the approver's owner scope reads as not found, the same
@@ -833,9 +834,9 @@ pub async fn claim_command_proposal(
         || get_command_type(pool, bounded_context, &proposal.command_type_name)
             .await?
             .is_some_and(|command_type| {
-                crate::approvals::proposal_owner_scope_satisfied(
-                    &command_type,
-                    &proposal,
+                crate::event_store::tag_owner_scope_satisfied(
+                    &tags,
+                    command_type.owner_tag_key.as_deref(),
                     approver.scope.as_deref(),
                 )
             });

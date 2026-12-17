@@ -467,7 +467,8 @@ impl BoundedContextReport {
 #[non_exhaustive]
 pub struct Rewrite {
     /// Which: `tag_dictionary`, `source_content_scrub`,
-    /// `parked_delivery_dedupe` or `idempotency_key_rescope`.
+    /// `parked_delivery_dedupe`, `idempotency_key_rescope`,
+    /// `command_proposal_scoping_tags` or `parked_delivery_scoping_tags`.
     pub name: String,
     /// The table it works through.
     pub table: String,

@@ -49,6 +49,12 @@ column command_approval_policies.command_type_name text not null
 column command_approval_policies.deadline_seconds bigint null
 column command_encryption_keys.command_id bigint not null
 column command_encryption_keys.encryption_key_id bigint not null
+column command_proposal_tags.command_type_name text not null
+column command_proposal_tags.created_at timestamp with time zone not null
+column command_proposal_tags.proposal_id text not null
+column command_proposal_tags.status text not null
+column command_proposal_tags.tag_key text not null
+column command_proposal_tags.tag_value text not null
 column command_proposals.command_external_id text null
 column command_proposals.command_type_name text not null
 column command_proposals.created_at timestamp with time zone not null
@@ -66,6 +72,7 @@ column command_proposals.payload text not null
 column command_proposals.rejection_kind text null
 column command_proposals.rejection_reason text null
 column command_proposals.status text not null
+column command_proposals.tags jsonb not null
 column command_types.blob_fields jsonb not null
 column command_types.name text not null
 column command_types.owner_tag_key text null
@@ -200,8 +207,17 @@ column parked_deliveries.kind text not null
 column parked_deliveries.last_failed_at timestamp with time zone not null
 column parked_deliveries.request_json jsonb not null
 column parked_deliveries.source text not null
+column parked_deliveries.tags jsonb not null
 column parked_deliveries.target_bounded_context text null
 column parked_deliveries.target_command_type text null
+column parked_delivery_tags.access_token_id text null
+column parked_delivery_tags.delivery_id text not null
+column parked_delivery_tags.first_failed_at timestamp with time zone not null
+column parked_delivery_tags.kind text not null
+column parked_delivery_tags.tag_key text not null
+column parked_delivery_tags.tag_value text not null
+column parked_delivery_tags.target_bounded_context text null
+column parked_delivery_tags.target_command_type text null
 column private_field_grants.command_id bigint null
 column private_field_grants.created_at timestamp with time zone not null
 column private_field_grants.event_sequence bigint null
@@ -314,6 +330,7 @@ constraint command_approval_policies_pkey on command_approval_policies (p)
 constraint command_encryption_keys_command_id_fkey on command_encryption_keys (f)
 constraint command_encryption_keys_encryption_key_id_fkey on command_encryption_keys (f)
 constraint command_encryption_keys_pkey on command_encryption_keys (p)
+constraint command_proposal_tags_pkey on command_proposal_tags (p)
 constraint command_proposals_command_external_id_fkey on command_proposals (f)
 constraint command_proposals_command_type_name_fkey on command_proposals (f)
 constraint command_proposals_decided_by_role_id_fkey on command_proposals (f)
@@ -345,6 +362,7 @@ constraint external_message_cursors_pkey on external_message_cursors (p)
 constraint external_message_keys_pkey on external_message_keys (p)
 constraint idempotency_keys_pkey on idempotency_keys (p)
 constraint parked_deliveries_pkey on parked_deliveries (p)
+constraint parked_delivery_tags_pkey on parked_delivery_tags (p)
 constraint private_field_grants_check on private_field_grants (c)
 constraint private_field_grants_command_id_fkey on private_field_grants (f)
 constraint private_field_grants_event_sequence_fkey on private_field_grants (f)
@@ -390,9 +408,12 @@ constraint snapshots_pkey on snapshots (p)
 function bump_registrations_generation() ea6d2d056472
 function change_event_tag() 9dc62e79b110
 function event_tag_id(text, text) ff4e4c37cf5e
+function extract_plain_tags(tag_mappings jsonb, payload_text text) 46edc45f36ed
 function index_event_tags() fa539b837bd6 19:aefe4c37f131
 function protect_existing_external_sources() e26a9d0f32e1
 function protect_external_source() e5ecc370b4a8
+function sync_command_proposal_tags() 2a501aa5473e
+function sync_parked_delivery_tags() d6efb7a06a9d
 index access_tokens_pkey on access_tokens
 index blind_tags_pkey on blind_tags
 index blob_bytes_pkey on blob_bytes
@@ -405,7 +426,13 @@ index blobs_pkey on blobs
 index blobs_to_remove on blobs
 index command_approval_policies_pkey on command_approval_policies
 index command_encryption_keys_pkey on command_encryption_keys
+index command_proposal_tags_by_proposal on command_proposal_tags
+index command_proposal_tags_by_type_order on command_proposal_tags
+index command_proposal_tags_by_type_status_order on command_proposal_tags
+index command_proposal_tags_pkey on command_proposal_tags
 index command_proposals_by_status on command_proposals
+index command_proposals_by_type_order on command_proposals
+index command_proposals_by_type_status_order on command_proposals
 index command_proposals_open_idempotency on command_proposals
 index command_proposals_page_order on command_proposals
 index command_proposals_pkey on command_proposals
@@ -436,9 +463,15 @@ index external_message_keys_created_at on external_message_keys
 index external_message_keys_pkey on external_message_keys
 index idempotency_keys_created_at on idempotency_keys
 index idempotency_keys_pkey on idempotency_keys
+index parked_deliveries_by_target_order on parked_deliveries
+index parked_deliveries_by_token_order on parked_deliveries
 index parked_deliveries_occurrence_key on parked_deliveries
 index parked_deliveries_page_order on parked_deliveries
 index parked_deliveries_pkey on parked_deliveries
+index parked_delivery_tags_by_delivery on parked_delivery_tags
+index parked_delivery_tags_by_target_order on parked_delivery_tags
+index parked_delivery_tags_by_token_order on parked_delivery_tags
+index parked_delivery_tags_pkey on parked_delivery_tags
 index private_field_grants_by_grantee on private_field_grants
 index private_field_grants_pkey on private_field_grants
 index projection_consumed_event_types_pkey on projection_consumed_event_types
@@ -469,6 +502,7 @@ table blob_references
 table blobs
 table command_approval_policies
 table command_encryption_keys
+table command_proposal_tags
 table command_proposals
 table command_types
 table commands
@@ -485,6 +519,7 @@ table external_message_cursors
 table external_message_keys
 table idempotency_keys
 table parked_deliveries
+table parked_delivery_tags
 table private_field_grants
 table projection_consumed_event_types
 table projection_partition_progress
@@ -501,12 +536,14 @@ table sequence
 table snapshot_partition_progress
 table snapshot_progress
 table snapshots
+trigger command_proposals_sync_tags on command_proposals
 trigger command_types_bump_registrations_generation on command_types
 trigger command_types_change_bumps_registrations_generation on command_types
 trigger event_tags_change on event_tags
 trigger event_types_bump_registrations_generation on event_types
 trigger event_types_change_bumps_registrations_generation on event_types
 trigger events_index_tags on events
+trigger parked_deliveries_sync_tags on parked_deliveries
 trigger protect_existing_external_sources on event_types
 trigger protect_external_source on events
 view event_tags

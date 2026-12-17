@@ -30,6 +30,7 @@ The focused suite reuses whole integration-test binaries:
 | `async_projections` | A REST command eventually updates a background asynchronous projection |
 | `decrypt_on_read` | Sensitive event reads with grants and subject ownership, and reads with no encryption needed |
 | `blind_tags` | Blind-tag uniqueness, concurrent conflicts, erasure, retention, key rotation, startup validation and authorized plaintext lookup |
+| `scoping_tags_plans` | SQL scoping-tag extraction vs Rust `serde_json` parity, skewed `EXPLAIN (ANALYZE)` index plans (including `command_trigger`), pre-0.5 rewrite reporting and concurrent `MANAGED_INDEXES`, disjoint owner keys, fail-closed parking, live re-registration concurrency, and in-memory visibility differential parity |
 
 And one in `skilj-core/tests/`:
 

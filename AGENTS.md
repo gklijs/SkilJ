@@ -138,7 +138,7 @@ Run `node --test scripts/ci.test.mjs scripts/cga/check.test.mjs scripts/agent-gu
 The CI regression suite checks that sharding covers every integration target exactly once,
 preserves doctests and `skilj/local`, and still fails when a service-dependent test skips.
 The required `test` check also includes focused PostgreSQL 15/18/19 compatibility jobs;
-the full suite stays on 17. `CI_TEST_GROUP=postgres` selects their seven integration
+the full suite stays on 17. `CI_TEST_GROUP=postgres` selects their eight integration
 binaries and requires `CI_POSTGRES_MAJOR`. These runs verify the server major and
 refuse fallback servers; see docs/postgres-compatibility.md for local reproduction.
 `CI_TEST_GROUP` defaults to `all` locally. `--build-only` needs no database and records timings.

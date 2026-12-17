@@ -60,6 +60,7 @@ pub fn router(routes: BlobRoutes) -> Router {
     Router::new()
         .route("/v1/blobs/{bounded_context}", post(upload))
         .route("/v1/blobs/{bounded_context}/{id}", get(download))
+        .layer(axum::middleware::from_fn(crate::routes::trace_request))
         .with_state(routes)
 }
 

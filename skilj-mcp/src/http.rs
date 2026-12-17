@@ -37,7 +37,65 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+static REQUEST_DURATION: LazyLock<opentelemetry::metrics::Histogram<f64>> = LazyLock::new(|| {
+    opentelemetry::global::meter("skilj-mcp")
+        .f64_histogram("http.server.request.duration")
+        .with_unit("s")
+        .with_description("Duration of HTTP requests served by skilj-mcp.")
+        .build()
+});
+
+async fn trace_request(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    use tracing::Instrument;
+    use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+    let parent_cx = opentelemetry::global::get_text_map_propagator(|propagator| {
+        propagator.extract(&opentelemetry_http::HeaderExtractor(request.headers()))
+    });
+    let method = request.method().to_string();
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|matched| matched.as_str().to_owned());
+    let span = tracing::info_span!(
+        "request",
+        method = %request.method(),
+        path = %request.uri().path(),
+        status = tracing::field::Empty,
+        otel.status_description = tracing::field::Empty,
+    );
+    let _ = span.set_parent(parent_cx);
+
+    async move {
+        let start = std::time::Instant::now();
+        let response = next.run(request).await;
+        let status = response.status();
+        let span = tracing::Span::current();
+        span.record("status", status.as_u16());
+        if status.is_server_error() {
+            span.record("otel.status_description", status.to_string());
+            tracing::error!(
+                status = status.as_u16(),
+                "request failed with a server error"
+            );
+        }
+        let has_route = route.is_some();
+        let attrs = [
+            opentelemetry::KeyValue::new("http.request.method", method),
+            opentelemetry::KeyValue::new("http.response.status_code", status.as_u16() as i64),
+            opentelemetry::KeyValue::new("http.route", route.unwrap_or_default()),
+        ];
+        REQUEST_DURATION.record(
+            start.elapsed().as_secs_f64(),
+            if has_route { &attrs } else { &attrs[..2] },
+        );
+        response
+    }
+    .instrument(span)
+    .await
+}
 
 /// Why a request wasn't served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,7 +249,7 @@ pub fn router<B: Backend>(
             }),
         );
     }
-    router
+    router.layer(axum::middleware::from_fn(trace_request))
 }
 
 async fn method_not_allowed() -> Response {

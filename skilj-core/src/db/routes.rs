@@ -314,7 +314,8 @@ pub async fn ensure_parked_deliveries_table<'e>(
             error TEXT NOT NULL,
             attempt_count INT NOT NULL,
             first_failed_at TIMESTAMPTZ NOT NULL,
-            last_failed_at TIMESTAMPTZ NOT NULL
+            last_failed_at TIMESTAMPTZ NOT NULL,
+            tags JSONB NOT NULL DEFAULT '[]'::jsonb
         );
         {index}"
     )))
@@ -468,19 +469,9 @@ pub async fn insert_parked_delivery<'e>(
 ) -> crate::error::Result<ParkedDelivery> {
     let schema = schema_ident(bounded_context);
     let id = crate::shared::try_generate_token_id()?;
-    let row: ParkedDeliveryRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {schema}.parked_deliveries \
-         (id, source, kind, identifier, access_token_id, target_bounded_context, \
-          target_command_type, request_json, error, attempt_count, first_failed_at, \
-          last_failed_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
-         ON CONFLICT (source, kind, identifier, (COALESCE(access_token_id, ''))) DO UPDATE SET \
-         request_json = EXCLUDED.request_json, \
-         error = EXCLUDED.error, \
-         attempt_count = EXCLUDED.attempt_count, \
-         last_failed_at = EXCLUDED.last_failed_at \
-         RETURNING {PARKED_DELIVERY_COLUMNS}"
-    )))
+    let row: ParkedDeliveryRow = sqlx::query_as(sqlx::AssertSqlSafe(
+        super::scoping_tags::insert_parked_delivery_sql(&schema),
+    ))
     .bind(&id)
     .bind(source)
     .bind(kind.as_str())
@@ -493,6 +484,7 @@ pub async fn insert_parked_delivery<'e>(
     .bind(attempt_count)
     .bind(first_failed_at.to_sqlx())
     .bind(last_failed_at.to_sqlx())
+    .bind(bounded_context)
     .fetch_one(executor)
     .await?;
     Ok(row.into())
@@ -630,6 +622,62 @@ pub async fn list_parked_deliveries_page(
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(ParkedDelivery::from).collect())
+}
+
+/// Scoped counterpart of [`list_parked_deliveries_page`]: when `scope` is
+/// `None`, delegates to [`list_parked_deliveries_page`]; when `Some`, runs
+/// the 8-arm rule-discriminated SQL query over persisted tags and live
+/// in-schema `owner_tag_key`.
+pub async fn list_parked_deliveries_page_scoped(
+    pool: &Pool,
+    bounded_context: &str,
+    scope: Option<&str>,
+    after: Option<&ParkedDeliveryCursor>,
+    limit: i64,
+) -> crate::error::Result<Vec<ParkedDelivery>> {
+    let Some(scope) = scope else {
+        return list_parked_deliveries_page(pool, bounded_context, after, limit).await;
+    };
+    if limit <= 0 {
+        return Ok(Vec::new());
+    }
+    let schema = schema_ident(bounded_context);
+    let sql = super::scoping_tags::parked_deliveries_scoped_sql(&schema, after.is_some());
+    let mut query = sqlx::query_as::<_, ParkedDeliveryRow>(sqlx::AssertSqlSafe(sql))
+        .bind(bounded_context)
+        .bind(scope)
+        .bind(limit);
+    if let Some(cursor) = after {
+        query = query
+            .bind(cursor.first_failed_at.to_sqlx())
+            .bind(&cursor.id);
+    }
+    let rows = query.fetch_all(pool).await?;
+    Ok(rows.into_iter().map(ParkedDelivery::from).collect())
+}
+
+/// Checks persisted `parked_deliveries.tags` against live in-schema
+/// `owner_tag_key` and payload presence for acting surfaces
+/// (`retryParkedDelivery`, `discardParkedDelivery`).
+pub async fn parked_delivery_in_scope(
+    pool: &Pool,
+    bounded_context: &str,
+    delivery: &ParkedDelivery,
+    access_mapping: &RoleAccessMapping,
+) -> crate::error::Result<bool> {
+    if access_mapping.scope.is_none() {
+        return Ok(true);
+    }
+    if parked_delivery_payload(delivery).is_none() {
+        return Ok(false);
+    }
+    super::scoping_tags::parked_delivery_in_scope_db(
+        pool,
+        bounded_context,
+        &delivery.id,
+        access_mapping.scope.as_deref(),
+    )
+    .await
 }
 
 /// A position in [`list_parked_deliveries_page`]'s order. It carries the
@@ -1093,13 +1141,19 @@ pub fn parked_delivery_payload(delivery: &ParkedDelivery) -> Option<&serde_json:
     }
 }
 
-/// Whether `access_mapping` may see and handle `delivery`
-/// (docs/architecture.md §119): always for an unscoped grant; for a
-/// scoped one, only when the payload's owner - its owner tag, derived as
-/// a stored record's would be - is the grant's scope. A type declaring no
-/// owner tag is unowned and visible, as its events are to `queryEvents`.
-/// A row whose type can't be resolved (`rules` is `None`) or whose payload
-/// is missing fails closed.
+/// In-memory owner-scope helper for `ParkedDelivery`
+/// (docs/architecture.md §119). Retained for public semver compatibility;
+/// superseded on live GraphQL listing and acting paths by the authoritative SQL
+/// queries in [`list_parked_deliveries_page_scoped`] and
+/// [`parked_delivery_in_scope`] (docs/architecture.md §275), which evaluate
+/// persisted `parked_deliveries.tags` / `parked_delivery_tags` joined against
+/// the live in-schema owning rule.
+///
+/// Always `true` for an unscoped grant; for a scoped one, only when the
+/// payload's owner - its owner tag, derived as a stored record's would be - is
+/// the grant's scope. A type declaring no owner tag is unowned and visible, as
+/// its events are to `queryEvents`. A row whose type can't be resolved
+/// (`rules` is `None`) or whose payload is missing fails closed.
 pub fn parked_delivery_visible_to(
     delivery: &ParkedDelivery,
     rules: Option<&ParkedPayloadRules>,

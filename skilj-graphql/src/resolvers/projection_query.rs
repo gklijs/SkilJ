@@ -380,6 +380,16 @@ pub fn entity_resolver(ctx: async_graphql::dynamic::ResolverContext<'_>) -> Fiel
     FieldFuture::new(async move {
         let state = ctx.data::<GraphqlState>()?;
         let representations = ctx.args.try_get("representations")?.list()?;
+        let max_representations = state.max_events_per_read.max(1);
+        if representations.len() > max_representations {
+            return Err(crate::error::coded(
+                "query_too_expensive",
+                format!(
+                    "_entities requests {} representations; at most {max_representations} are allowed",
+                    representations.len()
+                ),
+            ));
+        }
         // A router sends a page of instances at once, mostly of one type:
         // each projection's grant, registration and capability check are read
         // once, and its instances' rows in one statement
@@ -407,16 +417,23 @@ pub fn entity_resolver(ctx: async_graphql::dynamic::ResolverContext<'_>) -> Fiel
             (String, String, String),
             (crate::projection_types::ProjectionInstance, String),
         > = std::collections::HashMap::new();
+        let mut group_indices: std::collections::HashMap<(String, String), usize> =
+            std::collections::HashMap::new();
+        let mut group_seen_keys: Vec<std::collections::HashSet<String>> = Vec::new();
         let mut groups: Vec<((String, String), Vec<String>)> = Vec::new();
         for (bounded_context_name, name, key) in &wanted {
             let group = (bounded_context_name.clone(), name.clone());
-            match groups.iter_mut().find(|(g, _)| *g == group) {
-                Some((_, keys)) => {
-                    if !keys.contains(key) {
-                        keys.push(key.clone());
-                    }
-                }
-                None => groups.push((group, vec![key.clone()])),
+            let idx = if let Some(&idx) = group_indices.get(&group) {
+                idx
+            } else {
+                let idx = groups.len();
+                group_indices.insert(group.clone(), idx);
+                groups.push((group, Vec::new()));
+                group_seen_keys.push(std::collections::HashSet::new());
+                idx
+            };
+            if group_seen_keys[idx].insert(key.clone()) {
+                groups[idx].1.push(key.clone());
             }
         }
         for ((bounded_context_name, name), keys) in groups {

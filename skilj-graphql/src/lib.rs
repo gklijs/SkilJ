@@ -217,15 +217,15 @@ async fn trace_request(
     let parent_cx = opentelemetry::global::get_text_map_propagator(|propagator| {
         propagator.extract(&opentelemetry_http::HeaderExtractor(request.headers()))
     });
-    // Captured as owned values before `request` moves into `next.run(...)`
-    // below - see `skilj-rest::routes::trace_request`'s own doc comment
-    // on why `http.route` is the bare path.
     let method = request.method().to_string();
-    let route = request.uri().path().to_string();
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|matched| matched.as_str().to_owned());
     let span = tracing::info_span!(
         "request",
         method = %request.method(),
-        uri = %request.uri(),
+        path = %request.uri().path(),
         status = tracing::field::Empty,
         // See `skilj-rest::routes::trace_request`'s own doc comment for
         // why this well-known field name, not `OpenTelemetrySpanExt::set_status`
@@ -256,13 +256,15 @@ async fn trace_request(
                 "request failed with a server error"
             );
         }
+        let has_route = route.is_some();
+        let attrs = [
+            opentelemetry::KeyValue::new("http.request.method", method),
+            opentelemetry::KeyValue::new("http.response.status_code", status.as_u16() as i64),
+            opentelemetry::KeyValue::new("http.route", route.unwrap_or_default()),
+        ];
         REQUEST_DURATION.record(
             start.elapsed().as_secs_f64(),
-            &[
-                opentelemetry::KeyValue::new("http.request.method", method),
-                opentelemetry::KeyValue::new("http.route", route),
-                opentelemetry::KeyValue::new("http.response.status_code", status.as_u16() as i64),
-            ],
+            if has_route { &attrs } else { &attrs[..2] },
         );
         response
     }
