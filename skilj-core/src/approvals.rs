@@ -151,13 +151,15 @@ impl CommandProposal {
     }
 }
 
-/// Whether `proposal` falls inside an admin's owner `scope` - the same
-/// check `fetch_commands` applies to a real command
-/// (`event_store::command_owner_scope_satisfied`), so an admin confined
-/// to one owner can neither list nor decide another owner's proposals.
-/// The tags are derived from the stored payload: a tag mapping may not
-/// name a sensitive field, so encryption at rest leaves every field a
-/// plain mapping reads untouched.
+/// Whether `proposal` falls inside an admin's owner `scope` (same plain owner
+/// check `fetch_commands` applies to a real command,
+/// `event_store::command_owner_scope_satisfied`).
+///
+/// Retained as an in-memory helper for public semver compatibility; superseded
+/// on live listing and approval/rejection paths by SQL filtering over
+/// persisted `command_proposals.tags` / `command_proposal_tags` and live
+/// `command_types.owner_tag_key` in `db::list_command_proposals_page` and
+/// `db::claim_command_proposal` (docs/architecture.md §275).
 pub fn proposal_owner_scope_satisfied(
     command_type: &crate::event_store::CommandType,
     proposal: &CommandProposal,

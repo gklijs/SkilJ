@@ -120,9 +120,9 @@ when the table exists.
 | B8 | `ensure_correlation_causation_columns`, `ensure_cross_context_route_retry_columns` | catalog columns and indexes on `events` and the route cursors; a missing `events_by_correlation_id` is built with a plain `CREATE INDEX`, which blocks event writes while it builds (kept for older schemas; a new index on a traffic table goes in B13, §256) | no rows changed; `SHARE` on `events` while a missing index builds |
 | B9 | `ensure_parked_deliveries_table`, then `migrate_parked_deliveries_dedup_and_unique_index` (§56, §64) | advisory lock; `pg_indexes` check | **deletes** duplicate parked deliveries, keeping the newest, then adds a unique index |
 | B10 | `ensure_registrations_generation` (§189) | advisory lock; counter table, trigger | inserts the counter row |
-| B11 | `make_bounded_context_current` (§200, §204): owner tag key column, `ensure_consistency_query_column`, `ensure_event_tags_index`, `ensure_blind_tags_table`, `ensure_encryption_key_provider_columns`, `ensure_payload_limit_columns`, `ensure_blob_tables`, `ensure_blob_field_columns`, `ensure_private_field_columns`, `ensure_source_content_protection`, `drop_events_by_tags_index` | mixed, below | see below |
+| B11 | `make_bounded_context_current` (§200, §204): owner tag key column, `ensure_consistency_query_column`, `ensure_event_tags_index`, `ensure_blind_tags_table`, `ensure_encryption_key_provider_columns`, `ensure_payload_limit_columns`, `ensure_blob_tables`, `ensure_blob_field_columns`, `ensure_private_field_columns`, `ensure_source_content_protection`, `ensure_scoping_tags`, `drop_events_by_tags_index` | mixed, below | see below |
 | B12 | `EventCache::warm` | none (reads) | no |
-| B13 | `build_concurrent_indexes` (§256, §273), after B1-B12 for every bounded context, one at a time, default mode only; in both modes also the `concurrent_indexes` background task | `CREATE INDEX CONCURRENTLY` installs the required open-proposal index, the deadline index, and `encryption_keys_by_subject` on `encryption_keys`. Each old index is dropped concurrently after its replacement is valid. Preflight checks duplicate open groups and the required predicate | no row rewrites; `SHARE UPDATE EXCLUSIVE` on `command_proposals`, `deadlines`, and `encryption_keys`; waits for older transactions database-wide |
+| B13 | `build_concurrent_indexes` (§256, §273, §275), after B1-B12 for every bounded context, one at a time, default mode only; in both modes also the `concurrent_indexes` background task | `CREATE INDEX CONCURRENTLY` installs the required open-proposal index, the deadline index, `encryption_keys_by_subject` on `encryption_keys`, and the 10 scoping-tag indexes on `command_proposals`, `command_proposal_tags`, `parked_deliveries`, and `parked_delivery_tags`. Each old index is dropped concurrently after its replacement is valid. Preflight checks duplicate open groups and the required predicate | no row rewrites; `SHARE UPDATE EXCLUSIVE` on `command_proposals`, `command_proposal_tags`, `parked_deliveries`, `parked_delivery_tags`, `deadlines`, and `encryption_keys`; waits for older transactions database-wide |
 
 The heavy ones in B11:
 
@@ -138,6 +138,12 @@ The heavy ones in B11:
   installs two triggers and **rewrites** `origin_source_content` to
   `[redacted]` on the external events of protected types. Permanent;
   backups keep the old values.
+- `ensure_scoping_tags` (§275, not yet released): under per-table advisory
+  locks and `SHARE ROW EXCLUSIVE` on `command_proposals` and `parked_deliveries`,
+  installs `{schema}.extract_plain_tags` and row sync triggers, adds `tags`
+  columns, creates `{schema}.command_proposal_tags` and
+  `{schema}.parked_delivery_tags`, and backfills existing pre-0.5 rows in
+  single SQL statements (noop once installed).
 - `drop_events_by_tags_index` (§210): `DROP INDEX CONCURRENTLY` of the old
   GIN index. Writes go on. An older release still running loses the index it
   read tags through (§210 moved reads to `event_tags`), which only matters

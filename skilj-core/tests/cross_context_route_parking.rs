@@ -804,9 +804,11 @@ fn legacy_parked_delivery_index_migrates_to_the_token_scoped_one() {
         assert_eq!(
             indexes,
             vec![
+                "parked_deliveries_by_target_order",
+                "parked_deliveries_by_token_order",
                 "parked_deliveries_occurrence_key",
-                // docs/architecture.md §86 - from provisioning, untouched
-                // by this migration.
+                // docs/architecture.md §86 and §275 - from provisioning,
+                // untouched by this migration.
                 "parked_deliveries_page_order",
                 "parked_deliveries_pkey"
             ]

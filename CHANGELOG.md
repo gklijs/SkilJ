@@ -12,6 +12,34 @@ README.md, "Status and stability").
 
 ### Upgrading from 0.4
 
+- Remaining audit `54e1cf9` security & performance fixes (docs/architecture.md
+  §275):
+  - **GraphQL `ExpensiveFieldBudget` & `_entities` bounds:** `ExpensiveFieldBudget`
+    now accounts for `FederationOptions::prefix` via `Naming` and counts
+    unprefixed `_entities`; `_entities` rejects `representations.len() >
+    max_events_per_read.max(1)` with `query_too_expensive` before allocating
+    and deduplicates/groups keys in `O(N)` while preserving deterministic order.
+  - **SQL-indexed owner scoping on `command_proposals` and `parked_deliveries`:**
+    Both tables persist SQL-maintained plain `tags` with child lookup tables
+    (`command_proposal_tags`, `parked_delivery_tags`), row sync triggers, 10
+    concurrently built `MANAGED_INDEXES` (`build_concurrent_indexes`), and a
+    one-time `SHARE ROW EXCLUSIVE` SQL backfill on pre-0.5 contexts (reported
+    by `skilj::preflight::inspect` as `command_proposal_scoping_tags` and
+    `parked_delivery_scoping_tags`). Scoped `commandProposals` and
+    `parkedDeliveries` queries execute directly in SQL without cross-tenant or
+    full-history scans, and `approveCommand`/`rejectCommand`/
+    `retryParkedDelivery`/`discardParkedDelivery` evaluate live `owner_tag_key`
+    against persisted tags using `serde_json`-aligned scalar formatting.
+  - **Atomic key-file writes:** `KeyFileProvider::write` now writes to a
+    CSPRNG-suffixed sibling temp file created via `OpenOptions::create_new(true)`
+    (mode `0o600` on Unix), fsyncs, and atomically renames, cleaning up on error.
+  - **Path-only HTTP telemetry & OTel parity:** `trace_request` across
+    `skilj-graphql`, `skilj-rest`, `skilj_rest::blobs::router`, and
+    `skilj_mcp::http::router` (behind `skilj-mcp`'s `http` feature) logs
+    `path` instead of `uri` (omitting query strings), uses `MatchedPath` for
+    bounded `http.route` metrics, extracts W3C `traceparent`, and records
+    `http.server.request.duration`.
+
 - Blob download, blob upload, and bounded-context archival authorization were
   hardened (#271, docs/architecture.md §274):
   - `GET /v1/blobs/{boundedContext}/{id}` (`skilj_core::db::blob_access_for_mapping`)

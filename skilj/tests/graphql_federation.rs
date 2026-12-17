@@ -247,6 +247,7 @@ fn sign_jwt(subject: &str) -> String {
 struct Deployment {
     database_url: String,
     jwks_url: String,
+    admin_subject: String,
     // Kept alive for their background tasks while the routers are used.
     services: Vec<(&'static str, Skilj, axum::Router)>,
     /// Read access to [`PUBLISHED`] only.
@@ -346,6 +347,7 @@ async fn deploy() -> Option<Deployment> {
     Some(Deployment {
         database_url,
         jwks_url,
+        admin_subject,
         services,
         reader_jwt: sign_jwt(&reader.external_subject),
         writer_jwt: sign_jwt(&writer.external_subject),
@@ -665,5 +667,217 @@ fn an_invalid_prefix_is_refused() {
         .err()
         .expect("an invalid prefix must be refused");
         assert!(refused.to_string().contains("led-ger"), "{refused}");
+    });
+}
+
+#[test]
+fn federated_expensive_fields_and_entities_cap_are_enforced() {
+    runtime().block_on(async {
+        let Some(deployment) = deployment().await else {
+            return;
+        };
+        let (_, shared_router) = deployment.service("ledger");
+        let acct1 = unique_name("cap_acct");
+        let acct2 = unique_name("cap_acct");
+        let acct3 = unique_name("cap_acct");
+        for (account, amount) in [(&acct1, 10), (&acct2, 20), (&acct3, 30)] {
+            let response = graphql(
+                shared_router,
+                Some(&deployment.writer_jwt),
+                "mutation($bc: String!, $payload: String!) { \
+                     ledgerSubmitCommand(boundedContext: $bc, commandTypeName: \"DepositMoney\", \
+                                         payload: $payload) { accepted } }",
+                json!({
+                    "bc": PUBLISHED,
+                    "payload": json!({ "account": account, "amount": amount }).to_string(),
+                }),
+            )
+            .await;
+            assert_eq!(
+                response["data"]["ledgerSubmitCommand"]["accepted"],
+                json!(true),
+                "{response}"
+            );
+        }
+
+        // O(N) grouping/dedup preserves deterministic output order across repeated keys.
+        let type_name = format!("Ledger{PUBLISHED}_AccountBalance");
+        let entities_query = format!(
+            "query($representations: [_Any!]!) {{ _entities(representations: $representations) \
+             {{ __typename ... on {type_name} {{ projectionKey total }} }} }}"
+        );
+        let unknown = unique_name("cap_missing");
+        let batch_resp = graphql(
+            shared_router,
+            Some(&deployment.reader_jwt),
+            &entities_query,
+            json!({
+                "representations": [
+                    { "__typename": type_name, "projectionKey": acct2 },
+                    { "__typename": type_name, "projectionKey": acct1 },
+                    { "__typename": type_name, "projectionKey": acct3 },
+                    { "__typename": type_name, "projectionKey": acct2 },
+                    { "__typename": type_name, "projectionKey": unknown },
+                    { "__typename": type_name, "projectionKey": acct1 },
+                    { "__typename": type_name, "projectionKey": acct3 },
+                    { "__typename": type_name, "projectionKey": unknown },
+                ]
+            }),
+        )
+        .await;
+        assert!(batch_resp.get("errors").is_none(), "{batch_resp}");
+        assert_eq!(
+            batch_resp["data"]["_entities"],
+            json!([
+                { "__typename": type_name, "projectionKey": acct2, "total": 20 },
+                { "__typename": type_name, "projectionKey": acct1, "total": 10 },
+                { "__typename": type_name, "projectionKey": acct3, "total": 30 },
+                { "__typename": type_name, "projectionKey": acct2, "total": 20 },
+                { "__typename": type_name, "projectionKey": unknown, "total": 0 },
+                { "__typename": type_name, "projectionKey": acct1, "total": 10 },
+                { "__typename": type_name, "projectionKey": acct3, "total": 30 },
+                { "__typename": type_name, "projectionKey": unknown, "total": 0 },
+            ])
+        );
+
+        let limits = skilj_graphql::limits::GraphqlLimits {
+            max_expensive_fields: 1,
+            ..Default::default()
+        };
+        let (limited, _) = builder(
+            &deployment.database_url,
+            &deployment.jwks_url,
+            &deployment.admin_subject,
+        )
+        .graphql_federation(FederationOptions::new().prefix("ledger").publish(PUBLISHED))
+        .graphql_limits(limits)
+        .max_events_per_read(2)
+        .build()
+        .await
+        .unwrap();
+        let router = limited.graphql_router().await.unwrap();
+
+        // Prefixed Read-tier (`ledgerProjection`) and Admin-tier (`ledgerCountEvents`)
+        // root fields both match Naming under ExpensiveFieldBudget.
+        let one_prefixed = graphql(
+            &router,
+            Some(&deployment.reader_jwt),
+            "query($bc: String!, $key: String!) { ledgerProjection(boundedContext: $bc, name: \"AccountBalance\", key: $key) { __typename } }",
+            json!({ "bc": PUBLISHED, "key": acct1 }),
+        )
+        .await;
+        assert!(one_prefixed.get("errors").is_none(), "{one_prefixed}");
+
+        let two_prefixed = graphql(
+            &router,
+            Some(&deployment.reader_jwt),
+            "query($bc: String!, $key: String!) { \
+                 a: ledgerProjection(boundedContext: $bc, name: \"AccountBalance\", key: $key) { __typename } \
+                 b: ledgerProjection(boundedContext: $bc, name: \"AccountBalance\", key: $key) { __typename } \
+             }",
+            json!({ "bc": PUBLISHED, "key": acct1 }),
+        )
+        .await;
+        assert_eq!(
+            two_prefixed["errors"][0]["extensions"]["code"],
+            json!("query_too_expensive"),
+            "{two_prefixed}"
+        );
+
+        let admin_jwt = sign_jwt(&deployment.admin_subject);
+        let two_admin_prefixed = graphql(
+            &router,
+            Some(&admin_jwt),
+            "query($bc: String!) { \
+                 a: ledgerCountEvents(boundedContext: $bc, eventTypes: []) \
+                 b: ledgerCountEvents(boundedContext: $bc, eventTypes: []) \
+             }",
+            json!({ "bc": PUBLISHED }),
+        )
+        .await;
+        assert_eq!(
+            two_admin_prefixed["errors"][0]["extensions"]["code"],
+            json!("query_too_expensive"),
+            "{two_admin_prefixed}"
+        );
+
+        // Unprefixed `_entities` counts toward `max_expensive_fields`.
+        let two_entities = graphql(
+            &router,
+            Some(&deployment.reader_jwt),
+            &format!(
+                "query($representations: [_Any!]!) {{ \
+                     a: _entities(representations: $representations) {{ __typename ... on {type_name} {{ projectionKey total }} }} \
+                     b: _entities(representations: $representations) {{ __typename ... on {type_name} {{ projectionKey total }} }} \
+                 }}"
+            ),
+            json!({
+                "representations": [{ "__typename": type_name, "projectionKey": acct1 }]
+            }),
+        )
+        .await;
+        assert_eq!(
+            two_entities["errors"][0]["extensions"]["code"],
+            json!("query_too_expensive"),
+            "{two_entities}"
+        );
+
+        let mixed_prefixed_and_entities = graphql(
+            &router,
+            Some(&deployment.reader_jwt),
+            &format!(
+                "query($bc: String!, $key: String!, $representations: [_Any!]!) {{ \
+                     ledgerProjection(boundedContext: $bc, name: \"AccountBalance\", key: $key) {{ __typename }} \
+                     _entities(representations: $representations) {{ __typename ... on {type_name} {{ projectionKey total }} }} \
+                 }}"
+            ),
+            json!({
+                "bc": PUBLISHED,
+                "key": acct1,
+                "representations": [{ "__typename": type_name, "projectionKey": acct1 }]
+            }),
+        )
+        .await;
+        assert_eq!(
+            mixed_prefixed_and_entities["errors"][0]["extensions"]["code"],
+            json!("query_too_expensive"),
+            "{mixed_prefixed_and_entities}"
+        );
+
+        // `_entities` caps `representations.len()` at `state.max_events_per_read.max(1)` (2 here).
+        let at_cap = graphql(
+            &router,
+            Some(&deployment.reader_jwt),
+            &entities_query,
+            json!({
+                "representations": [
+                    { "__typename": type_name, "projectionKey": acct1 },
+                    { "__typename": type_name, "projectionKey": acct2 },
+                ]
+            }),
+        )
+        .await;
+        assert!(at_cap.get("errors").is_none(), "{at_cap}");
+        assert_eq!(at_cap["data"]["_entities"].as_array().unwrap().len(), 2);
+
+        let over_cap = graphql(
+            &router,
+            Some(&deployment.reader_jwt),
+            &entities_query,
+            json!({
+                "representations": [
+                    { "__typename": type_name, "projectionKey": acct1 },
+                    { "__typename": type_name, "projectionKey": acct2 },
+                    { "__typename": type_name, "projectionKey": acct3 },
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(over_cap["data"], json!(null), "{over_cap}");
+        assert_eq!(
+            over_cap["errors"][0]["extensions"]["code"],
+            json!("query_too_expensive"),
+            "{over_cap}"
+        );
     });
 }

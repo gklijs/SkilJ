@@ -122,21 +122,23 @@ struct AppState {
 /// internally with no hook to set the parent first - the two don't
 /// compose safely. Here, the span is built and its parent set before
 /// `.instrument()` ever polls (thus enters) it for the first time.
-async fn trace_request(request: Request, next: Next) -> Response {
+pub(crate) async fn trace_request(request: Request, next: Next) -> Response {
     let parent_cx = global::get_text_map_propagator(|propagator| {
         propagator.extract(&HeaderExtractor(request.headers()))
     });
     // Captured as owned values before `request` moves into `next.run(...)`
-    // below - `http.route` deliberately the bare path, not the full URI
-    // with query string: every route in this crate is a fixed string
-    // (§7.2), so the path alone is already low-cardinality, which a raw
-    // query string wouldn't be.
+    // below - `http.route` uses axum's `MatchedPath` template (omitted on
+    // unmatched 404s) so parameterized routes like
+    // `/v1/blobs/{bounded_context}/{id}` stay low-cardinality.
     let method = request.method().to_string();
-    let route = request.uri().path().to_string();
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|matched| matched.as_str().to_owned());
     let span = tracing::info_span!(
         "request",
         method = %request.method(),
-        uri = %request.uri(),
+        path = %request.uri().path(),
         status = tracing::field::Empty,
         // `tracing-opentelemetry`'s own well-known field name
         // (`SPAN_STATUS_DESCRIPTION_FIELD`) - recording it is what sets
@@ -177,13 +179,15 @@ async fn trace_request(request: Request, next: Next) -> Response {
                 "request failed with a server error"
             );
         }
+        let has_route = route.is_some();
+        let attrs = [
+            KeyValue::new("http.request.method", method),
+            KeyValue::new("http.response.status_code", status.as_u16() as i64),
+            KeyValue::new("http.route", route.unwrap_or_default()),
+        ];
         REQUEST_DURATION.record(
             start.elapsed().as_secs_f64(),
-            &[
-                KeyValue::new("http.request.method", method),
-                KeyValue::new("http.route", route),
-                KeyValue::new("http.response.status_code", status.as_u16() as i64),
-            ],
+            if has_route { &attrs } else { &attrs[..2] },
         );
         response
     }

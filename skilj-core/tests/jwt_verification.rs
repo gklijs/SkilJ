@@ -655,9 +655,11 @@ fn maintenance_uses_the_authenticated_admin_and_preserves_owner_scope() {
              VALUES ('Transfer', '{}', 1, true, 'owner', '[{"key":"owner","field":"owner","blind":false}]');
              INSERT INTO bc_recovery_test.command_proposals
                 (id, command_type_name, payload, metadata_version, metadata_client_id,
-                 metadata_created_at, status, created_at)
-             VALUES ('scope-a', 'Transfer', '{"owner":"A"}', 1, 'client', now(), 'pending', now()),
-                    ('scope-b', 'Transfer', '{"owner":"B"}', 1, 'client', now(), 'pending', now())"#
+                 metadata_created_at, status, created_at, tags)
+             VALUES ('scope-a', 'Transfer', '{"owner":"A"}', 1, 'client', now(), 'pending', now(),
+                     '[{"key":"owner","value":"A"}]'),
+                    ('scope-b', 'Transfer', '{"owner":"B"}', 1, 'client', now(), 'pending', now(),
+                     '[{"key":"owner","value":"B"}]')"#
         ).execute(&pool).await.unwrap();
         db::set_command_approval_policy(
             &pool, &context.name, "Transfer",

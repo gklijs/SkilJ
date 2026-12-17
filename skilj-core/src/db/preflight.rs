@@ -665,6 +665,27 @@ async fn rewrites(
         }
         // Dropping the legacy index alone, once the current one exists, is
         // an index drop like any other: listed under `unexpected`.
+        if !tables.contains("parked_delivery_tags") {
+            rewrites.push(Rewrite {
+                name: "parked_delivery_scoping_tags".into(),
+                table: "parked_deliveries".into(),
+                lock: "SHARE ROW EXCLUSIVE".into(),
+                blocks: "parked-delivery writes, while existing parked deliveries' scoping tags are backfilled and indexed".into(),
+                rows: row_count(conn, bounded_context, "parked_deliveries", exact).await?,
+            });
+        }
+    }
+
+    if tables.contains("command_proposals") && !tables.contains("command_proposal_tags") {
+        rewrites.push(Rewrite {
+            name: "command_proposal_scoping_tags".into(),
+            table: "command_proposals".into(),
+            lock: "SHARE ROW EXCLUSIVE".into(),
+            blocks:
+                "proposal writes, while existing proposals' scoping tags are backfilled and indexed"
+                    .into(),
+            rows: row_count(conn, bounded_context, "command_proposals", exact).await?,
+        });
     }
 
     if tables.contains("idempotency_keys") {

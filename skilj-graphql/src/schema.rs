@@ -811,9 +811,10 @@ async fn build(
     builder = builder
         .limit_depth(state.limits.max_depth)
         .limit_complexity(state.limits.max_complexity)
-        .extension(crate::limits::ExpensiveFieldBudget {
-            max: state.limits.max_expensive_fields,
-        });
+        .extension(crate::limits::ExpensiveFieldBudget::new(
+            state.limits.max_expensive_fields,
+            &state.naming,
+        ));
 
     Ok(builder.data(state).finish().expect(
         "every type registered above this point is fixed at compile time; every one \

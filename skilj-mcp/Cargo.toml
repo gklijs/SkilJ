@@ -15,7 +15,12 @@ default = []
 # docs/architecture.md §263: the Streamable HTTP transport (`http`), which
 # skilj's `mcp` feature enables for its agent endpoint. skilj-inspector,
 # which serves only the read-only stdio server, doesn't.
-http = ["dep:axum"]
+http = [
+    "dep:axum",
+    "dep:opentelemetry",
+    "dep:opentelemetry-http",
+    "dep:tracing-opentelemetry",
+]
 
 [dependencies]
 skilj-core.workspace = true
@@ -27,6 +32,9 @@ serde_json.workspace = true
 tracing.workspace = true
 jiff.workspace = true
 axum = { workspace = true, optional = true }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry-http = { workspace = true, optional = true }
+tracing-opentelemetry = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Only to make a database error for the agent tools' error mapping test.
@@ -34,6 +42,10 @@ sqlx.workspace = true
 # The Streamable HTTP transport's tests drive its router in process.
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+tracing-subscriber.workspace = true
+# `testing` feature only, for the in-process span and metric exporters
+# (`opentelemetry_sdk::testing`) used by the tracing/metrics middleware tests.
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

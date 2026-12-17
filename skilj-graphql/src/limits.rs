@@ -75,6 +75,7 @@ pub const EXPENSIVE_FIELDS: &[&str] = &[
     "projection",
     "parkedDeliveries",
     "commandProposals",
+    "_entities",
 ];
 
 /// A hard bound on fragment-expanded work before async-graphql's own
@@ -87,16 +88,40 @@ const MAX_RECURSIVE_DEPTH: usize = 32;
 /// recursive parse/validation passes. Installed on every served schema.
 pub(crate) struct ExpensiveFieldBudget {
     pub(crate) max: usize,
+    pub(crate) names: Arc<[String]>,
+}
+
+impl ExpensiveFieldBudget {
+    /// Builds an expensive-field budget matching root fields under `naming`
+    /// plus unprefixed `_entities` (which Apollo Federation never prefixes).
+    pub(crate) fn new(max: usize, naming: &crate::naming::Naming) -> Self {
+        let names = EXPENSIVE_FIELDS
+            .iter()
+            .map(|&field| {
+                if field == "_entities" {
+                    field.to_string()
+                } else {
+                    naming.root(field)
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        Self { max, names }
+    }
 }
 
 impl ExtensionFactory for ExpensiveFieldBudget {
     fn create(&self) -> Arc<dyn Extension> {
-        Arc::new(ExpensiveFieldBudgetExtension { max: self.max })
+        Arc::new(ExpensiveFieldBudgetExtension {
+            max: self.max,
+            names: Arc::clone(&self.names),
+        })
     }
 }
 
 struct ExpensiveFieldBudgetExtension {
     max: usize,
+    names: Arc<[String]>,
 }
 
 #[async_graphql::async_trait::async_trait]
@@ -113,8 +138,12 @@ impl Extension for ExpensiveFieldBudgetExtension {
         let document = request.parsed_query()?;
         let mut remaining = MAX_EXPANDED_SELECTIONS;
         for (_, operation) in document.operations.iter() {
-            let count =
-                count_expensive(document, &operation.node.selection_set.node, &mut remaining)?;
+            let count = count_expensive(
+                document,
+                &operation.node.selection_set.node,
+                &self.names,
+                &mut remaining,
+            )?;
             if count > self.max {
                 return Err(budget_error("query_too_expensive", format!(
                     "this query selects {count} expensive fields; at most {} are allowed per request",
@@ -124,7 +153,12 @@ impl Extension for ExpensiveFieldBudgetExtension {
         }
         // Validation also visits definitions that no operation selects.
         for fragment in document.fragments.values() {
-            count_expensive(document, &fragment.node.selection_set.node, &mut remaining)?;
+            count_expensive(
+                document,
+                &fragment.node.selection_set.node,
+                &self.names,
+                &mut remaining,
+            )?;
         }
         next.run(ctx, request).await
     }
@@ -151,6 +185,7 @@ fn budget_error(code: &str, message: String) -> ServerError {
 fn count_expensive(
     document: &ExecutableDocument,
     selection_set: &SelectionSet,
+    expensive_names: &[String],
     remaining: &mut usize,
 ) -> ServerResult<usize> {
     let mut count = 0;
@@ -171,7 +206,8 @@ fn count_expensive(
             })?;
             match &selection.node {
                 Selection::Field(field) => {
-                    count += usize::from(EXPENSIVE_FIELDS.contains(&field.node.name.node.as_str()));
+                    let name = field.node.name.node.as_str();
+                    count += usize::from(expensive_names.iter().any(|n| n == name));
                     if !field.node.selection_set.node.items.is_empty() {
                         stack.push((&field.node.selection_set.node, depth + 1));
                     }
@@ -278,17 +314,50 @@ pub(crate) async fn limit_request_body(
 mod tests {
     use super::*;
 
-    fn worst(query: &str) -> usize {
+    fn worst_with(naming: &crate::naming::Naming, query: &str) -> usize {
+        let budget = ExpensiveFieldBudget::new(10, naming);
         let document = async_graphql::parser::parse_query(query).unwrap();
         document
             .operations
             .iter()
             .map(|(_, op)| {
                 let mut remaining = MAX_EXPANDED_SELECTIONS;
-                count_expensive(&document, &op.node.selection_set.node, &mut remaining).unwrap()
+                count_expensive(
+                    &document,
+                    &op.node.selection_set.node,
+                    &budget.names,
+                    &mut remaining,
+                )
+                .unwrap()
             })
             .max()
             .unwrap_or(0)
+    }
+
+    fn worst(query: &str) -> usize {
+        worst_with(&crate::naming::Naming::default(), query)
+    }
+
+    #[test]
+    fn prefixed_root_fields_and_unprefixed_entities_count() {
+        let prefixed = crate::naming::Naming::new("ledger").unwrap();
+        assert_eq!(
+            worst_with(
+                &prefixed,
+                "{ a: ledgerQueryEvents b: ledgerCountEvents c: _entities }"
+            ),
+            3
+        );
+        assert_eq!(
+            worst_with(
+                &prefixed,
+                "{ a: ledgerCommandProposals b: ledgerParkedDeliveries }"
+            ),
+            2
+        );
+        // Unprefixed root fields do not count when a prefix is active,
+        // while _entities is never prefixed by Federation.
+        assert_eq!(worst_with(&prefixed, "{ queryEvents _entities }"), 1);
     }
 
     #[test]
@@ -319,10 +388,12 @@ mod tests {
         )
         .unwrap();
         let operation = document.operations.iter().next().unwrap().1;
+        let budget = ExpensiveFieldBudget::new(10, &crate::naming::Naming::default());
         let mut remaining = MAX_EXPANDED_SELECTIONS;
         assert!(count_expensive(
             &document,
             &operation.node.selection_set.node,
+            &budget.names,
             &mut remaining
         )
         .is_err());
@@ -371,7 +442,10 @@ mod tests {
             .register(subscription)
             .limit_depth(24)
             .limit_complexity(2000)
-            .extension(ExpensiveFieldBudget { max: 10 })
+            .extension(ExpensiveFieldBudget::new(
+                10,
+                &crate::naming::Naming::default(),
+            ))
             .finish()
             .unwrap();
         // A regular scalar, an expensive field, an unknown field, an

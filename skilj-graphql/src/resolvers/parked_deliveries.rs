@@ -399,48 +399,30 @@ pub fn parked_deliveries_field(n: &Naming) -> Field {
                     None => None,
                 };
                 let limit = i64::try_from(state.max_events_per_read.max(1)).unwrap_or(i64::MAX);
-                // Only the rows this grant may see, each masked for it
-                // (docs/architecture.md §119). Rows a scoped grant can't
-                // see are skipped, so the page is filled from as many
-                // stored pages as that takes - a short page still means
-                // the end.
-                let mut deliveries = Vec::new();
-                let mut after = after;
-                // A scoped grant can walk many rows to fill one page; each
-                // row's rules come from its target type or token, shared
-                // by the rows one bridge or route parks (§153).
+                let page = db::list_parked_deliveries_page_scoped(
+                    &state.pool,
+                    &bounded_context_name,
+                    access_mapping.scope.as_deref(),
+                    after.as_ref(),
+                    limit,
+                )
+                .await
+                .map_err(to_graphql_error)?;
+                // Hydrate rules only for the surviving page rows so
+                // `render_parked_delivery` masks sensitive/private fields
+                // and `sourceContent`.
                 let mut rules_cache = db::ParkedPayloadRulesCache::default();
-                'pages: loop {
-                    let page = db::list_parked_deliveries_page(
-                        &state.pool,
-                        &bounded_context_name,
-                        after.as_ref(),
-                        limit,
-                    )
-                    .await
-                    .map_err(to_graphql_error)?;
-                    let exhausted = (page.len() as i64) < limit;
-                    for delivery in &page {
-                        after = Some(db::ParkedDeliveryCursor::of(delivery));
-                        let rules = rules_cache
-                            .get(&state.pool, delivery)
-                            .await
-                            .map_err(to_graphql_error)?;
-                        if db::parked_delivery_visible_to(delivery, rules.as_ref(), &access_mapping)
-                        {
-                            deliveries.push(db::render_parked_delivery(
-                                delivery,
-                                rules.as_ref(),
-                                &access_mapping,
-                            ));
-                            if deliveries.len() as i64 == limit {
-                                break 'pages;
-                            }
-                        }
-                    }
-                    if exhausted {
-                        break;
-                    }
+                let mut deliveries = Vec::with_capacity(page.len());
+                for delivery in &page {
+                    let rules = rules_cache
+                        .get(&state.pool, delivery)
+                        .await
+                        .map_err(to_graphql_error)?;
+                    deliveries.push(db::render_parked_delivery(
+                        delivery,
+                        rules.as_ref(),
+                        &access_mapping,
+                    ));
                 }
 
                 Ok(Some(FieldValue::list(
@@ -502,12 +484,20 @@ pub fn retry_parked_delivery_field(n: &Naming) -> Field {
                     .ok_or_else(|| not_found("ParkedDelivery", &id))?;
                 // A row outside a scoped grant's owner is as absent to it
                 // as a missing one (docs/architecture.md §119).
+                if !db::parked_delivery_in_scope(
+                    &state.pool,
+                    &bounded_context_name,
+                    &delivery,
+                    &access_mapping,
+                )
+                .await
+                .map_err(to_graphql_error)?
+                {
+                    return Err(not_found("ParkedDelivery", &id));
+                }
                 let rules = db::parked_delivery_payload_rules(&state.pool, &delivery)
                     .await
                     .map_err(to_graphql_error)?;
-                if !db::parked_delivery_visible_to(&delivery, rules.as_ref(), &access_mapping) {
-                    return Err(not_found("ParkedDelivery", &id));
-                }
 
                 match redrive_parked_delivery(state, &delivery).await {
                     Ok(()) => {
@@ -568,12 +558,20 @@ pub fn discard_parked_delivery_field(n: &Naming) -> Field {
                     .await
                     .map_err(to_graphql_error)?
                     .ok_or_else(|| not_found("ParkedDelivery", &id))?;
+                if !db::parked_delivery_in_scope(
+                    &state.pool,
+                    &bounded_context_name,
+                    &delivery,
+                    &access_mapping,
+                )
+                .await
+                .map_err(to_graphql_error)?
+                {
+                    return Err(not_found("ParkedDelivery", &id));
+                }
                 let rules = db::parked_delivery_payload_rules(&state.pool, &delivery)
                     .await
                     .map_err(to_graphql_error)?;
-                if !db::parked_delivery_visible_to(&delivery, rules.as_ref(), &access_mapping) {
-                    return Err(not_found("ParkedDelivery", &id));
-                }
                 let discarded = db::delete_parked_delivery(&state.pool, &bounded_context_name, &id)
                     .await
                     .map_err(to_graphql_error)?

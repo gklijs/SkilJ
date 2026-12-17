@@ -324,7 +324,10 @@ pub fn service_schema(sdl: std::sync::Arc<String>) -> Schema {
         .register(query)
         .limit_depth(SERVICE_MAX_DEPTH)
         .limit_complexity(SERVICE_MAX_COMPLEXITY)
-        .extension(crate::limits::ExpensiveFieldBudget { max: 0 })
+        .extension(crate::limits::ExpensiveFieldBudget::new(
+            0,
+            &crate::naming::Naming::default(),
+        ))
         .finish()
         .expect("a fixed two-type schema")
 }

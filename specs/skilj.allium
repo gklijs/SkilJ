@@ -180,7 +180,10 @@ value Filter {
 -- entirely, in the same register as the external IdP's trust
 -- configuration and the event cache's warm-up count: runtime/library
 -- configuration a deploying team wires up around this library, never
--- something this spec models (see the scope header's exclusions). A trace
+-- something this spec models (see the scope header's exclusions); when HTTP
+-- request tracing is enabled around REST, blob, GraphQL, and MCP routers,
+-- spans record path only and omit query strings so subject query parameters
+-- never reach telemetry (docs/architecture.md §275). A trace
 -- id is ephemeral, sampled, and gone once the span it belongs to has been
 -- exported or dropped; these two are written into the stored record
 -- alongside its payload, kept for as long as the event or command is kept,
@@ -5434,7 +5437,17 @@ rule ListCommandProposals {
         CommandProposals where bounded_context = access_mapping.bounded_context
             and (command_type = null or this.command_type = command_type)
             and (status = null or this.status = status)
+            and (access_mapping.scope = null or proposal_owner_scope_satisfied(this, access_mapping.scope))
     ensures: CommandProposalsListed(proposals: page_after(matched, after, config.max_events_per_read))
+
+    @guidance
+        -- Owner-scope filtering reads persisted plain tags against the live
+        -- CommandType's owner_tag_key in SQL so scoped admins do not scan
+        -- other owners' rows or historical statuses (docs/architecture.md §275).
+        -- Un-tenanted types (owner_tag_key = null) stay visible; re-registering
+        -- owner_tag_key takes effect immediately on stored proposals, and JSON
+        -- numeric scalars follow serde_json formatting (e.g. 1e2 -> "100.0",
+        -- matching event derivation and write-time check_plain_owner_scope).
 }
 
 rule ExpireCommandProposals {
@@ -5687,12 +5700,18 @@ rule ListParkedDeliveries {
     let matched =
         ParkedDeliveries where bounded_context = access_mapping.bounded_context
             and (kind = null or this.kind = kind)
+            and (access_mapping.scope = null
+                or parked_delivery_owner_scope_satisfied(this, access_mapping.scope))
     ensures: ParkedDeliveriesListed(deliveries: page_after(matched, after, config.max_events_per_read))
 
     @guidance
         -- Parked requests are stored unencrypted, so rendering masks
         -- sensitive fields unless granted and always masks private fields.
-        -- ExternalEvent sourceContent is defensively overwritten with
+        -- Scoped admins filter in SQL by rule kind against persisted plain
+        -- tags and the live in-schema owning rule's owner_tag_key, failing
+        -- closed when a delivery lacks a payload or its rule cannot be
+        -- resolved in-schema (docs/architecture.md §275). ExternalEvent
+        -- sourceContent is defensively overwritten with
         -- "[redacted]" when rules are absent or protect source content
         -- (sensitive_fields, private_fields, or subject-encrypted blob_fields),
         -- even for sensitive-granted callers. Non-object request_json on
@@ -5764,13 +5783,19 @@ rule RetryParkedDelivery {
     requires: access_mapping.status = active
     requires: access_mapping.level = admin
     requires: access_mapping.bounded_context = delivery.bounded_context
+    requires:
+        access_mapping.scope = null
+        or parked_delivery_owner_scope_satisfied(delivery, access_mapping.scope)
 
     ensures:
         RedriveRequested(delivery: delivery)
         ParkedDelivery.removed(delivery: delivery)
 
     @guidance
-        -- The redrive runs under the row's own identity: the original
+        -- Owner scope checks persisted plain tags against the live in-schema
+        -- owning rule's owner_tag_key and fails closed if the rule is
+        -- unresolvable or the payload is absent (out-of-scope answers as
+        -- missing). The redrive runs under the row's own identity: the original
         -- token for a bridge, and the original idempotency key where one
         -- was recorded. For all four delivery kinds (CrossContextRoute,
         -- Deadline, ExternalEvent, and CommandTrigger), if any subject named
@@ -5787,6 +5812,9 @@ rule DiscardParkedDelivery {
     requires: access_mapping.status = active
     requires: access_mapping.level = admin
     requires: access_mapping.bounded_context = delivery.bounded_context
+    requires:
+        access_mapping.scope = null
+        or parked_delivery_owner_scope_satisfied(delivery, access_mapping.scope)
     ensures:
         ParkedDelivery.removed(delivery: delivery)
 }
@@ -12655,6 +12683,12 @@ surface FederatedSubgraph {
         -- up by, how the surfaces left out are hidden from the router -
         -- stays deferred with the rest of the GraphQL wire contract (see
         -- the scope header's exclusions, and docs/architecture.md §194).
+        -- When Federation prefixing is configured, per-request expensive-field
+        -- budgets match prefixed root fields alongside unprefixed `_entities`,
+        -- `_entities` rejects `representations.len() > config.max_events_per_read`
+        -- (at least 1) with `query_too_expensive` before allocation, and entity
+        -- batch resolution groups/deduplicates keys while preserving order
+        -- (docs/architecture.md §72, §275).
         --
         -- Tenants are left out on purpose, not forgotten: how a
         -- supergraph should reach them is the subject of the open

@@ -116,7 +116,15 @@ pub(super) const EVENT_TYPE_COLUMNS: &str =
 pub async fn upsert_event_type(pool: &Pool, et: &EventType) -> crate::error::Result<()> {
     check_blind_tag_mappings(pool, &et.bounded_context.name, &et.tag_mappings).await?;
     let schema = schema_ident(&et.bounded_context.name);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let mut tx = pool.begin().await?;
+    let existing: Option<(Json<Vec<TagMapping>>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT tag_mappings FROM {schema}.event_types WHERE name = $1 FOR UPDATE"
+    )))
+    .bind(&et.name)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (was_conflict,): (bool,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {schema}.event_types ({EVENT_TYPE_COLUMNS}) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) \
          ON CONFLICT (name) DO UPDATE SET \
@@ -135,7 +143,8 @@ pub async fn upsert_event_type(pool: &Pool, et: &EventType) -> crate::error::Res
                 ELSE {schema}.event_types.schedule_position END, \
             event_read_allowed = EXCLUDED.event_read_allowed, \
             private_fields = EXCLUDED.private_fields, \
-            blob_fields = EXCLUDED.blob_fields"
+            blob_fields = EXCLUDED.blob_fields \
+         RETURNING (xmax::text <> '0')"
     )))
     .bind(&et.name)
     .bind(&et.schema)
@@ -156,8 +165,37 @@ pub async fn upsert_event_type(pool: &Pool, et: &EventType) -> crate::error::Res
     .bind(et.event_read_allowed)
     .bind(Json(&et.private_fields))
     .bind(Json(&et.blob_fields))
-    .execute(pool)
+    .fetch_one(&mut *tx)
     .await?;
+
+    let needs_rederive = match &existing {
+        Some((prev,)) => !super::scoping_tags::plain_tag_mappings_equal(&prev.0, &et.tag_mappings),
+        None => was_conflict || super::scoping_tags::has_plain_tag_mappings(&et.tag_mappings),
+    };
+    if needs_rederive {
+        let (_, has_pd_tags) =
+            super::scoping_tags::scoping_tables_present(&mut tx, &schema).await?;
+        if has_pd_tags {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {schema}.parked_deliveries p \
+                    SET tags = {schema}.extract_plain_tags($2, (p.request_json->'payload')::text) \
+                  WHERE p.kind = 'external_event' \
+                    AND (p.request_json ? 'payload') \
+                    AND EXISTS ( \
+                        SELECT 1 FROM {schema}.access_tokens tok \
+                         WHERE tok.id = p.access_token_id \
+                           AND tok.kind = 'external_event' \
+                           AND tok.event_type_name = $1 \
+                    ) \
+                    AND p.tags IS DISTINCT FROM {schema}.extract_plain_tags($2, (p.request_json->'payload')::text)"
+            )))
+            .bind(&et.name)
+            .bind(Json(&et.tag_mappings))
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    crate::db::commit(tx).await?;
     notify_registration_changed(pool).await;
     Ok(())
 }

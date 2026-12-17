@@ -85,6 +85,145 @@ pub(crate) const ENCRYPTION_KEYS_BY_SUBJECT: IndexSpec = IndexSpec {
     predicate: None,
 };
 
+/// Scoped & unscoped `commandProposals` lookup by `(command_type_name, status, created_at, id)`.
+pub(crate) const COMMAND_PROPOSALS_BY_TYPE_STATUS_ORDER: IndexSpec = IndexSpec {
+    table: "command_proposals",
+    name: "command_proposals_by_type_status_order",
+    key_columns: &["command_type_name", "status", "created_at", "id"],
+    unique: false,
+    predicate: None,
+};
+
+/// Scoped & unscoped `commandProposals` lookup without status filter by `(command_type_name, created_at, id)`.
+pub(crate) const COMMAND_PROPOSALS_BY_TYPE_ORDER: IndexSpec = IndexSpec {
+    table: "command_proposals",
+    name: "command_proposals_by_type_order",
+    key_columns: &["command_type_name", "created_at", "id"],
+    unique: false,
+    predicate: None,
+};
+
+/// Scoped `commandProposals` tag lookup with status filter.
+pub(crate) const COMMAND_PROPOSAL_TAGS_BY_TYPE_STATUS_ORDER: IndexSpec = IndexSpec {
+    table: "command_proposal_tags",
+    name: "command_proposal_tags_by_type_status_order",
+    key_columns: &[
+        "tag_key",
+        "tag_value",
+        "command_type_name",
+        "status",
+        "created_at",
+        "proposal_id",
+    ],
+    unique: false,
+    predicate: None,
+};
+
+/// Scoped `commandProposals` tag lookup without status filter.
+pub(crate) const COMMAND_PROPOSAL_TAGS_BY_TYPE_ORDER: IndexSpec = IndexSpec {
+    table: "command_proposal_tags",
+    name: "command_proposal_tags_by_type_order",
+    key_columns: &[
+        "tag_key",
+        "tag_value",
+        "command_type_name",
+        "created_at",
+        "proposal_id",
+    ],
+    unique: false,
+    predicate: None,
+};
+
+/// Trigger maintenance index for `command_proposal_tags` deletes/status updates by `proposal_id`.
+pub(crate) const COMMAND_PROPOSAL_TAGS_BY_PROPOSAL: IndexSpec = IndexSpec {
+    table: "command_proposal_tags",
+    name: "command_proposal_tags_by_proposal",
+    key_columns: &["proposal_id"],
+    unique: false,
+    predicate: None,
+};
+
+/// Un-tenanted `CrossContextRoute` / `Deadline` `parkedDeliveries` backward scan index.
+pub(crate) const PARKED_DELIVERIES_BY_TARGET_ORDER: IndexSpec = IndexSpec {
+    table: "parked_deliveries",
+    name: "parked_deliveries_by_target_order",
+    key_columns: &[
+        "kind",
+        "target_bounded_context",
+        "target_command_type",
+        "first_failed_at",
+        "id",
+    ],
+    unique: false,
+    predicate: Some("kind IN ('cross_context_route', 'deadline')"),
+};
+
+/// Un-tenanted `ExternalEvent` / `CommandTrigger` `parkedDeliveries` backward scan index.
+pub(crate) const PARKED_DELIVERIES_BY_TOKEN_ORDER: IndexSpec = IndexSpec {
+    table: "parked_deliveries",
+    name: "parked_deliveries_by_token_order",
+    key_columns: &["access_token_id", "kind", "first_failed_at", "id"],
+    unique: false,
+    predicate: Some("access_token_id IS NOT NULL AND (request_json ? 'payload')"),
+};
+
+/// Tenanted `CrossContextRoute` / `Deadline` `parked_delivery_tags` backward index-only scan index.
+pub(crate) const PARKED_DELIVERY_TAGS_BY_TARGET_ORDER: IndexSpec = IndexSpec {
+    table: "parked_delivery_tags",
+    name: "parked_delivery_tags_by_target_order",
+    key_columns: &[
+        "tag_key",
+        "tag_value",
+        "kind",
+        "target_bounded_context",
+        "target_command_type",
+        "first_failed_at",
+        "delivery_id",
+    ],
+    unique: false,
+    predicate: Some("kind IN ('cross_context_route', 'deadline')"),
+};
+
+/// Tenanted `ExternalEvent` / `CommandTrigger` `parked_delivery_tags` backward index-only scan index.
+pub(crate) const PARKED_DELIVERY_TAGS_BY_TOKEN_ORDER: IndexSpec = IndexSpec {
+    table: "parked_delivery_tags",
+    name: "parked_delivery_tags_by_token_order",
+    key_columns: &[
+        "tag_key",
+        "tag_value",
+        "access_token_id",
+        "kind",
+        "first_failed_at",
+        "delivery_id",
+    ],
+    unique: false,
+    predicate: Some("access_token_id IS NOT NULL"),
+};
+
+/// Trigger maintenance index for `parked_delivery_tags` deletes by `delivery_id`.
+pub(crate) const PARKED_DELIVERY_TAGS_BY_DELIVERY: IndexSpec = IndexSpec {
+    table: "parked_delivery_tags",
+    name: "parked_delivery_tags_by_delivery",
+    key_columns: &["delivery_id"],
+    unique: false,
+    predicate: None,
+};
+
+/// The 10 scoping-tag lookup and trigger-maintenance indexes created plainly
+/// at provisioning and built concurrently on pre-0.5 bounded contexts.
+pub(super) const SCOPING_TAG_INDEXES: &[IndexSpec] = &[
+    COMMAND_PROPOSALS_BY_TYPE_STATUS_ORDER,
+    COMMAND_PROPOSALS_BY_TYPE_ORDER,
+    COMMAND_PROPOSAL_TAGS_BY_TYPE_STATUS_ORDER,
+    COMMAND_PROPOSAL_TAGS_BY_TYPE_ORDER,
+    COMMAND_PROPOSAL_TAGS_BY_PROPOSAL,
+    PARKED_DELIVERIES_BY_TARGET_ORDER,
+    PARKED_DELIVERIES_BY_TOKEN_ORDER,
+    PARKED_DELIVERY_TAGS_BY_TARGET_ORDER,
+    PARKED_DELIVERY_TAGS_BY_TOKEN_ORDER,
+    PARKED_DELIVERY_TAGS_BY_DELIVERY,
+];
+
 /// PostgreSQL's expression deparse for the predicate we provision, checked
 /// on the supported server majors.
 const OPEN_PROPOSAL_INDEX_EXPRESSION: &str =
@@ -98,6 +237,16 @@ pub(crate) const MANAGED_INDEXES: &[(IndexSpec, Option<IndexSpec>)] = &[
     (OPEN_PROPOSAL_INDEX, Some(PENDING_PROPOSAL_INDEX)),
     (DEADLINES_CLAIMABLE, Some(DEADLINES_DUE)),
     (ENCRYPTION_KEYS_BY_SUBJECT, None),
+    (COMMAND_PROPOSALS_BY_TYPE_STATUS_ORDER, None),
+    (COMMAND_PROPOSALS_BY_TYPE_ORDER, None),
+    (COMMAND_PROPOSAL_TAGS_BY_TYPE_STATUS_ORDER, None),
+    (COMMAND_PROPOSAL_TAGS_BY_TYPE_ORDER, None),
+    (COMMAND_PROPOSAL_TAGS_BY_PROPOSAL, None),
+    (PARKED_DELIVERIES_BY_TARGET_ORDER, None),
+    (PARKED_DELIVERIES_BY_TOKEN_ORDER, None),
+    (PARKED_DELIVERY_TAGS_BY_TARGET_ORDER, None),
+    (PARKED_DELIVERY_TAGS_BY_TOKEN_ORDER, None),
+    (PARKED_DELIVERY_TAGS_BY_DELIVERY, None),
 ];
 
 impl IndexSpec {

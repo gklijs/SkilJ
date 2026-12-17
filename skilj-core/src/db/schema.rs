@@ -864,9 +864,11 @@ pub(super) async fn provision_bounded_context_schema(
     )))
     .execute(&mut **tx)
     .await?;
-    sqlx::query(sqlx::AssertSqlSafe(command_proposals_table_ddl(&schema)))
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(
+        super::scoping_tags::command_proposals_table_ddl(&schema),
+    ))
+    .execute(&mut **tx)
+    .await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE INDEX command_proposals_by_status \
          ON {schema}.command_proposals (status, created_at)"
@@ -890,6 +892,7 @@ pub(super) async fn provision_bounded_context_schema(
     ensure_registrations_generation(&mut **tx, bounded_context).await?;
     ensure_event_tags_index(&mut **tx, bounded_context).await?;
     ensure_blind_tags_table(&mut **tx, bounded_context).await?;
+    super::scoping_tags::provision_scoping_tags(tx, bounded_context).await?;
     Ok(())
 }
 
@@ -976,38 +979,9 @@ pub(super) fn command_approval_policies_table_ddl(schema: &str) -> String {
     )
 }
 
-/// `entity CommandProposal`. `payload` is encrypted at rest exactly as
-/// `commands.payload` is; `metadata_*` mirror the `commands` table's own
-/// columns so approval can run the ordinary submission pipeline with the
-/// original submitter's `client_id`, correlation and causation ids.
-/// `status = 'approving'` is the claim an approver takes before running
-/// that pipeline; `command_external_id` is `commands.external_id` once
-/// approval produced one.
-pub(super) fn command_proposals_table_ddl(schema: &str) -> String {
-    format!(
-        "CREATE TABLE IF NOT EXISTS {schema}.command_proposals (
-            id TEXT PRIMARY KEY,
-            command_type_name TEXT NOT NULL REFERENCES {schema}.command_types (name),
-            payload TEXT NOT NULL,
-            metadata_version BIGINT NOT NULL,
-            metadata_client_id TEXT NOT NULL,
-            metadata_created_at TIMESTAMPTZ NOT NULL,
-            metadata_correlation_id TEXT,
-            metadata_causation_id TEXT,
-            status TEXT NOT NULL CHECK (status IN \
-                ('pending', 'approving', 'approved', 'rejected', 'expired', 'forgotten')),
-            idempotency_key TEXT,
-            created_at TIMESTAMPTZ NOT NULL,
-            expires_at TIMESTAMPTZ,
-            decided_at TIMESTAMPTZ,
-            decided_by_role_id TEXT REFERENCES public.roles (id),
-            rejection_reason TEXT,
-            rejection_kind TEXT,
-            command_external_id TEXT REFERENCES {schema}.commands (external_id)
-        )"
-    )
-}
-
+/// Creates `command_approval_policies` and `command_proposals` (plus the
+/// initial `command_proposals_by_status` index) for contexts provisioned before
+/// command approvals existed.
 pub async fn ensure_command_approval_tables(
     pool: &Pool,
     bounded_context: &str,
@@ -1041,7 +1015,7 @@ pub async fn ensure_command_approval_tables(
     sqlx::query(sqlx::AssertSqlSafe(create_table_patch(
         &schema,
         "command_proposals",
-        command_proposals_table_ddl(&schema),
+        super::scoping_tags::command_proposals_table_ddl(&schema),
     )))
     .execute(pool)
     .await?;
@@ -2878,6 +2852,7 @@ pub async fn make_bounded_context_current(
     ensure_blob_field_columns(pool, &bounded_context.name).await?;
     ensure_private_field_columns(pool, &bounded_context.name).await?;
     ensure_source_content_protection(pool, &bounded_context.name).await?;
+    super::scoping_tags::ensure_scoping_tags(pool, &bounded_context.name).await?;
     drop_events_by_tags_index(pool, &bounded_context.name).await?;
     current_bounded_contexts()
         .lock()

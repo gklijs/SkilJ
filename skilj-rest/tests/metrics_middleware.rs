@@ -142,7 +142,7 @@ async fn a_request_records_the_http_server_request_duration_histogram() {
         .expect("connect_lazy doesn't dial the database, so this can't fail");
 
     let app = skilj_rest::router(
-        pool,
+        pool.clone(),
         std::sync::Arc::new(NoopCommandDispatcher),
         std::sync::Arc::new(NoopProjectionDispatcher),
         std::sync::Arc::new(NoopSnapshotDispatcher),
@@ -152,16 +152,36 @@ async fn a_request_records_the_http_server_request_duration_histogram() {
         jiff::SignedDuration::from_mins(5),
         skilj_core::event_store::DEFAULT_MAX_EVENTS_PER_READ,
         CommandBatcher::new(),
-    );
+    )
+    .merge(skilj_rest::blobs::router(skilj_rest::blobs::BlobRoutes {
+        pool: pool.clone(),
+        store: std::sync::Arc::new(skilj_core::db::PostgresBlobStore::new(pool)),
+        max_blob_bytes: 1024,
+        key_service: None,
+        identity: None,
+    }));
 
-    let request = Request::builder()
+    let events_request = Request::builder()
         .method("GET")
-        .uri("/v1/events")
+        .uri("/v1/events?subjectKey=k&subjectValue=v")
         .header("authorization", "Bearer fake-id.fake-secret")
         .body(Body::empty())
         .unwrap();
+    let blobs_request = Request::builder()
+        .method("GET")
+        .uri("/v1/blobs/bc_test/blob_42?secret=leak")
+        .header("authorization", "Bearer fake-id.fake-secret")
+        .body(Body::empty())
+        .unwrap();
+    let unmatched_request = Request::builder()
+        .method("GET")
+        .uri("/v1/nonexistent?secret=leak")
+        .body(Body::empty())
+        .unwrap();
 
-    let _ = app.oneshot(request).await.unwrap();
+    let _ = app.clone().oneshot(events_request).await.unwrap();
+    let _ = app.clone().oneshot(blobs_request).await.unwrap();
+    let _ = app.oneshot(unmatched_request).await.unwrap();
 
     meter_provider
         .force_flush()
@@ -170,7 +190,38 @@ async fn a_request_records_the_http_server_request_duration_histogram() {
     let finished = exporter
         .get_finished_metrics()
         .expect("get_finished_metrics shouldn't fail");
-    let data_point_matches = finished
+    let has_route = |route: &str| {
+        finished
+            .iter()
+            .flat_map(|rm| rm.scope_metrics())
+            .flat_map(|sm| sm.metrics())
+            .filter(|m| m.name() == "http.server.request.duration")
+            .any(|m| {
+                let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = m.data() else {
+                    return false;
+                };
+                histogram.data_points().any(|dp| {
+                    dp.count() >= 1
+                        && dp.attributes().any(|kv| {
+                            kv.key.as_str() == "http.request.method"
+                                && kv.value.as_str().as_ref() == "GET"
+                        })
+                        && dp.attributes().any(|kv| {
+                            kv.key.as_str() == "http.route" && kv.value.as_str().as_ref() == route
+                        })
+                })
+            })
+    };
+
+    assert!(
+        has_route("/v1/events"),
+        "expected http.server.request.duration data point for GET /v1/events"
+    );
+    assert!(
+        has_route("/v1/blobs/{bounded_context}/{id}"),
+        "expected low-cardinality MatchedPath http.route=/v1/blobs/{{bounded_context}}/{{id}}"
+    );
+    let has_unbounded_404_route = finished
         .iter()
         .flat_map(|rm| rm.scope_metrics())
         .flat_map(|sm| sm.metrics())
@@ -180,20 +231,14 @@ async fn a_request_records_the_http_server_request_duration_histogram() {
                 return false;
             };
             histogram.data_points().any(|dp| {
-                dp.count() >= 1
-                    && dp.attributes().any(|kv| {
-                        kv.key.as_str() == "http.request.method"
-                            && kv.value.as_str().as_ref() == "GET"
-                    })
-                    && dp.attributes().any(|kv| {
-                        kv.key.as_str() == "http.route"
-                            && kv.value.as_str().as_ref() == "/v1/events"
-                    })
+                dp.attributes().any(|kv| {
+                    kv.key.as_str() == "http.response.status_code"
+                        && matches!(kv.value, opentelemetry::Value::I64(404))
+                }) && dp.attributes().any(|kv| kv.key.as_str() == "http.route")
             })
         });
-
     assert!(
-        data_point_matches,
-        "expected an http.server.request.duration data point for GET /v1/events"
+        !has_unbounded_404_route,
+        "unmatched 404 responses must omit http.route"
     );
 }

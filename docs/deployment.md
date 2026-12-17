@@ -157,11 +157,16 @@ synchronous projection refuses writes with `live_fold_paused`.
 
 ### Upgrading from 0.4 to 0.5
 
-0.5 builds the open-proposal uniqueness index, the deadline polling index, and
-the `encryption_keys` subject-lookup index (`encryption_keys_by_subject`)
-concurrently. It also installs replica identity and database checks for
-deadline statuses, blob states and blob pin kinds. These changes ship together
-at schema level 2, which requires 0.5.
+0.5 builds the open-proposal uniqueness index, the deadline polling index,
+the `encryption_keys` subject-lookup index (`encryption_keys_by_subject`), and
+the 10 scoping-tag lookup/maintenance indexes on `command_proposals`,
+`command_proposal_tags`, `parked_deliveries`, and `parked_delivery_tags`
+concurrently. It also installs replica identity, database checks for
+deadline statuses, blob states and blob pin kinds, and SQL-maintained scoping
+tag backfills on `command_proposals` and `parked_deliveries` (reported by
+`skilj::preflight::inspect` as `command_proposal_scoping_tags` and
+`parked_delivery_scoping_tags` under `SHARE ROW EXCLUSIVE`, one-time per bounded
+context). These changes ship together at schema level 2, which requires 0.5.
 Stop every 0.4 instance before upgrading. Keep a backup from the
 quiesced database for a rollback to 0.4.
 

@@ -643,20 +643,38 @@ impl KeyFileProvider {
             return Ok(());
         }
         let text = serde_json::to_string_pretty(keyring).expect("a keyring always serialises");
-        let temporary = self.path.with_extension("tmp");
+        let file_name = self
+            .path
+            .file_name()
+            .ok_or_else(|| self.io_error("key file path has no file name"))?;
+        let suffix = to_hex(&random_bytes::<16>()?);
+        let mut temp_name = file_name.to_os_string();
+        temp_name.push(".tmp.");
+        temp_name.push(suffix);
+        let temporary = match self.path.parent() {
+            Some(parent) => parent.join(temp_name),
+            None => PathBuf::from(temp_name),
+        };
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
         {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&temporary).map_err(|e| self.io_error(e))?;
-            std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| self.io_error(e))?;
-            file.sync_all().map_err(|e| self.io_error(e))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        std::fs::rename(&temporary, &self.path).map_err(|e| self.io_error(e))
+        let mut file = options.open(&temporary).map_err(|e| self.io_error(e))?;
+        let outcome = (|| -> std::io::Result<()> {
+            std::io::Write::write_all(&mut file, text.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, &self.path)?;
+            Ok(())
+        })();
+        if let Err(err) = outcome {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(self.io_error(err));
+        }
+        Ok(())
     }
 
     fn change<T>(&self, f: impl FnOnce(&mut Keyring) -> Result<T, Error>) -> Result<T, Error> {
@@ -1094,6 +1112,74 @@ mod tests {
                 assert_eq!(mode & 0o777, 0o600);
             }
             std::fs::remove_file(&path).unwrap();
+        });
+    }
+
+    #[test]
+    fn key_file_write_uses_csprng_create_new_and_cleans_up_on_rename_failure() {
+        block_on(async {
+            let dir = std::env::temp_dir().join(format!(
+                "skilj-key-atomic-{}",
+                crate::shared::generate_token_id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("keys.json");
+            let static_tmp = path.with_extension("tmp");
+            std::fs::write(&static_tmp, b"sentinel").unwrap();
+
+            let provider = KeyFileProvider::open(&path).unwrap();
+            provider.rotate().await.unwrap();
+            assert_eq!(
+                std::fs::read(&static_tmp).unwrap(),
+                b"sentinel",
+                "KeyFileProvider::write must never touch a static .tmp sibling"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+            let leftover_tmps: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+                .collect();
+            assert!(
+                leftover_tmps.is_empty(),
+                "leftover temp files after success"
+            );
+
+            // Missing file_name() refuses cleanly inside write().
+            let no_name = KeyFileProvider {
+                path: PathBuf::from("/"),
+                lock: Mutex::new(()),
+                name: "file".into(),
+                memory: None,
+            };
+            assert!(matches!(
+                no_name.write(&Keyring::new([4u8; 32])),
+                Err(Error::ProviderUnavailable { .. })
+            ));
+
+            // Failure during rename removes the CSPRNG temporary sibling.
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let write_err = provider.write(&Keyring::new([4u8; 32]));
+            assert!(matches!(write_err, Err(Error::ProviderUnavailable { .. })));
+            let leftover_after_err: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+                .collect();
+            assert!(
+                leftover_after_err.is_empty(),
+                "leftover temp files after rename failure: {leftover_after_err:?}"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
         });
     }
 }
