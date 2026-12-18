@@ -640,9 +640,16 @@ pub struct ProjectionAccessScope<'a> {
 /// and a query must satisfy both, the same way `sensitive_fields` and
 /// `scope` already coexist without one subsuming the other. See
 /// specs/skilj.allium's `QueryProjection` capability check.
-pub fn query_projection(
+/// Context-name sibling of [`query_projection`] for callers holding a
+/// [`ProjectionHeader`](crate::db::ProjectionHeader) rather than a full
+/// [`Projection`] (so `consumed_event_types` need not be loaded on read paths).
+///
+/// Enforces grant status, bounded-context match, owner scope, required
+/// capability, and the `wait_for_sequence` catch-up check identically to
+/// [`query_projection`].
+pub fn query_projection_for_context(
     access_mapping: &RoleAccessMapping,
-    projection: &Projection,
+    bounded_context: &str,
     _key: &str,
     wait_for_sequence: Option<i64>,
     caught_up: bool,
@@ -652,10 +659,7 @@ pub fn query_projection(
     if access_mapping.status != RoleStatus::Active {
         return Err(crate::access_control::Error::GrantNotActive.into());
     }
-    if !access_mapping
-        .bounded_context
-        .same_as(&projection.bounded_context)
-    {
+    if access_mapping.bounded_context.name != bounded_context {
         return Err(crate::access_control::Error::GrantBoundedContextMismatch.into());
     }
     if access.declares_owner {
@@ -668,7 +672,7 @@ pub fn query_projection(
     // Whole-instance capability gate (`Projection::REQUIRES_CAPABILITY`,
     // formerly issue #17's `Role.name` team gate) - independent from the owner-scope check
     // just above, not a replacement for it: a projection may declare
-    // both, and both must hold. See this function's own doc comment.
+    // both, and both must hold. See `query_projection`'s own doc comment.
     if !crate::access_control::mapping_holds_capability(access_mapping, access.requires_capability)
     {
         return Err(crate::access_control::Error::CapabilityNotHeld.into());
@@ -678,4 +682,27 @@ pub fn query_projection(
     }
 
     Ok(read_projection_result)
+}
+
+/// Evaluates projection query authorization and `wait_for_sequence` catch-up
+/// checks against a full [`Projection`], delegating to
+/// [`query_projection_for_context`].
+pub fn query_projection(
+    access_mapping: &RoleAccessMapping,
+    projection: &Projection,
+    key: &str,
+    wait_for_sequence: Option<i64>,
+    caught_up: bool,
+    access: ProjectionAccessScope<'_>,
+    read_projection_result: String,
+) -> crate::error::Result<String> {
+    query_projection_for_context(
+        access_mapping,
+        &projection.bounded_context.name,
+        key,
+        wait_for_sequence,
+        caught_up,
+        access,
+        read_projection_result,
+    )
 }

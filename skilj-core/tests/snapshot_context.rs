@@ -1134,3 +1134,637 @@ fn the_earliest_of_two_failing_events_bounds_the_committed_progress() {
         assert_eq!(balance(a.clone()).await, (2 + 4, sequences[3]));
     });
 }
+
+async fn one_conn_pool(pool: &Pool) -> Pool {
+    db::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap()
+}
+
+async fn table_stats(pool: &Pool, bc_name: &str, table: &str) -> (i64, i64, i64) {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .unwrap();
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT COALESCE(seq_scan, 0)::bigint + COALESCE(idx_scan, 0)::bigint, \
+         COALESCE(n_tup_ins, 0)::bigint, COALESCE(n_tup_upd, 0)::bigint \
+         FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2",
+    )
+    .bind(format!("bc_{bc_name}"))
+    .bind(table)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    row.unwrap_or((0, 0, 0))
+}
+
+#[test]
+fn partitioned_snapshot_idle_fast_path_and_convergence() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = one_conn_pool(&pool).await;
+        let bc = seed_bounded_context(&pool1).await;
+        let deposited = seed_event_type(&pool1, &bc, "Deposited", "account").await;
+        let dispatcher = PartitionedTestSnapshotDispatcher {
+            inner: TestSnapshotDispatcher {
+                tag_key: "account",
+                version: 1,
+            },
+            partition_count: 4,
+        };
+
+        // 1. Empty context: 0 scans/writes on snapshot_partition_progress and 0 writes on snapshot_progress.
+        let before_part = table_stats(&pool1, &bc.name, "snapshot_partition_progress").await;
+        let before_prog = table_stats(&pool1, &bc.name, "snapshot_progress").await;
+        for _ in 0..3 {
+            db::catch_up_snapshots(&pool1, &bc.name, &dispatcher)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            table_stats(&pool1, &bc.name, "snapshot_partition_progress").await,
+            before_part
+        );
+        let after_prog = table_stats(&pool1, &bc.name, "snapshot_progress").await;
+        assert_eq!((after_prog.1, after_prog.2), (before_prog.1, before_prog.2));
+        assert!(after_prog.0 - before_prog.0 <= 3);
+
+        // 2. Fold an event, then idle ticks skip cleanly.
+        let account = unique_name("account");
+        let first_seq = insert_money_event(&pool1, &bc, &deposited, "account", &account, 10).await;
+        db::catch_up_snapshots(&pool1, &bc.name, &dispatcher)
+            .await
+            .unwrap();
+        let schema = format!("\"bc_{}\"", bc.name);
+        let prog_seq: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT caught_up_to FROM {schema}.snapshot_progress WHERE snapshot_name = 'Balance'"
+        )))
+        .fetch_one(&pool1)
+        .await
+        .unwrap();
+        assert_eq!(prog_seq, first_seq);
+
+        let before_part = table_stats(&pool1, &bc.name, "snapshot_partition_progress").await;
+        let before_prog = table_stats(&pool1, &bc.name, "snapshot_progress").await;
+        for _ in 0..3 {
+            db::catch_up_snapshots(&pool1, &bc.name, &dispatcher)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            table_stats(&pool1, &bc.name, "snapshot_partition_progress").await,
+            before_part
+        );
+        let after_prog = table_stats(&pool1, &bc.name, "snapshot_progress").await;
+        assert_eq!((after_prog.1, after_prog.2), (before_prog.1, before_prog.2));
+        assert!(after_prog.0 - before_prog.0 <= 3);
+
+        // 3. Lagging parent rollup converges when partition progress already equals latest.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.snapshot_progress SET caught_up_to = -1 WHERE snapshot_name = 'Balance'"
+        )))
+        .execute(&pool1)
+        .await
+        .unwrap();
+        db::catch_up_snapshots(&pool1, &bc.name, &dispatcher)
+            .await
+            .unwrap();
+        let prog_seq: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT caught_up_to FROM {schema}.snapshot_progress WHERE snapshot_name = 'Balance'"
+        )))
+        .fetch_one(&pool1)
+        .await
+        .unwrap();
+        assert_eq!(prog_seq, first_seq);
+
+        // 4. Raising PARTITION_COUNT from 1 to 4: idle skips, active seeds missing partitions at parent_caught_up.
+        let bc2 = seed_bounded_context(&pool1).await;
+        let dep2 = seed_event_type(&pool1, &bc2, "Deposited", "account").await;
+        let acc2 = unique_name("account");
+        insert_money_event(&pool1, &bc2, &dep2, "account", &acc2, 40).await;
+        let prev = insert_money_event(&pool1, &bc2, &dep2, "account", &acc2, 60).await;
+        let single = PartitionedTestSnapshotDispatcher {
+            inner: TestSnapshotDispatcher {
+                tag_key: "account",
+                version: 1,
+            },
+            partition_count: 1,
+        };
+        db::catch_up_snapshots(&pool1, &bc2.name, &single)
+            .await
+            .unwrap();
+        let before_part2 = table_stats(&pool1, &bc2.name, "snapshot_partition_progress").await;
+        db::catch_up_snapshots(&pool1, &bc2.name, &dispatcher)
+            .await
+            .unwrap();
+        assert_eq!(
+            table_stats(&pool1, &bc2.name, "snapshot_partition_progress").await,
+            before_part2
+        );
+
+        let next = insert_money_event(&pool1, &bc2, &dep2, "account", &acc2, 7).await;
+        db::catch_up_snapshots(&pool1, &bc2.name, &dispatcher)
+            .await
+            .unwrap();
+        let resolved = db::resolve_snapshot_context(
+            &pool1,
+            &bc2.name,
+            &dispatcher,
+            "Balance",
+            &[tag("account", &acc2)],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let state: BalanceState = serde_json::from_str(&resolved.state_json).unwrap();
+        assert_eq!(state.balance, 107);
+        assert_eq!(resolved.as_of_sequence, next);
+        let schema2 = format!("\"bc_{}\"", bc2.name);
+        let part_seqs: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT caught_up_to FROM {schema2}.snapshot_partition_progress \
+             WHERE snapshot_name = 'Balance' ORDER BY partition_index"
+        )))
+        .fetch_all(&pool1)
+        .await
+        .unwrap();
+        assert_eq!(part_seqs, vec![next; 4]);
+        let _ = prev;
+    });
+}
+
+struct OwnerSnapshotDispatcher {
+    version: u64,
+    owner_tag_key: Option<&'static str>,
+}
+
+impl SnapshotDispatcher for OwnerSnapshotDispatcher {
+    fn snapshot_names(&self, _bounded_context: &str) -> Vec<&'static str> {
+        vec!["Balance"]
+    }
+
+    fn tag_key(&self, _bounded_context: &str, snapshot_name: &str) -> Option<&'static str> {
+        (snapshot_name == "Balance").then_some("account")
+    }
+
+    fn owner_tag_key(
+        &self,
+        _bounded_context: &str,
+        snapshot_name: &str,
+    ) -> Option<Option<&'static str>> {
+        (snapshot_name == "Balance").then_some(self.owner_tag_key)
+    }
+
+    fn version(&self, _bounded_context: &str, snapshot_name: &str) -> Option<u64> {
+        (snapshot_name == "Balance").then_some(self.version)
+    }
+
+    fn fold(
+        &self,
+        bounded_context: &str,
+        snapshot_name: &str,
+        state_json: &str,
+        event: &Event,
+    ) -> Option<skilj_core::error::Result<String>> {
+        TestSnapshotDispatcher {
+            tag_key: "account",
+            version: self.version,
+        }
+        .fold(bounded_context, snapshot_name, state_json, event)
+    }
+
+    fn default_state(&self, _bounded_context: &str, snapshot_name: &str) -> Option<String> {
+        (snapshot_name == "Balance")
+            .then(|| serde_json::to_string(&BalanceState::default()).unwrap())
+    }
+}
+
+#[test]
+fn snapshot_folds_are_single_write_and_enforce_option_b_version_and_sequence_guards() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = one_conn_pool(&pool).await;
+
+        for partitioned in [false, true] {
+            let bc = seed_bounded_context(&pool1).await;
+            let deposited = seed_event_type(&pool1, &bc, "Deposited", "account").await;
+            let doubted = seed_event_type(
+                &pool1,
+                &bc,
+                skilj_core::retraction::DOUBTED_EVENT_TYPE,
+                "account",
+            )
+            .await;
+            let account = unique_name("account");
+            let schema = format!("\"bc_{}\"", bc.name);
+            let make_disp = |version: u64| -> Box<dyn SnapshotDispatcher> {
+                if partitioned {
+                    Box::new(PartitionedTestSnapshotDispatcher {
+                        inner: TestSnapshotDispatcher {
+                            tag_key: "account",
+                            version,
+                        },
+                        partition_count: 4,
+                    })
+                } else {
+                    Box::new(TestSnapshotDispatcher {
+                        tag_key: "account",
+                        version,
+                    })
+                }
+            };
+
+            // New key -> (1 ins, 0 upd)
+            insert_money_event(&pool1, &bc, &deposited, "account", &account, 100).await;
+            let before = table_stats(&pool1, &bc.name, "snapshots").await;
+            db::catch_up_snapshots(&pool1, &bc.name, &*make_disp(1))
+                .await
+                .unwrap();
+            let after = table_stats(&pool1, &bc.name, "snapshots").await;
+            assert_eq!((after.1 - before.1, after.2 - before.2), (1, 0), "partitioned={partitioned}");
+
+            // Existing key -> (0 ins, 1 upd) and ctid advances by 1 slot
+            let ctid1: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT ctid::text FROM {schema}.snapshots WHERE snapshot_name = 'Balance' AND tag_value = $1"
+            )))
+            .bind(&account)
+            .fetch_one(&pool1)
+            .await
+            .unwrap();
+            let seq1 = insert_money_event(&pool1, &bc, &deposited, "account", &account, 50).await;
+            let before = table_stats(&pool1, &bc.name, "snapshots").await;
+            db::catch_up_snapshots(&pool1, &bc.name, &*make_disp(1))
+                .await
+                .unwrap();
+            let after = table_stats(&pool1, &bc.name, "snapshots").await;
+            assert_eq!((after.1 - before.1, after.2 - before.2), (0, 1), "partitioned={partitioned}");
+            let ctid2: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT ctid::text FROM {schema}.snapshots WHERE snapshot_name = 'Balance' AND tag_value = $1"
+            )))
+            .bind(&account)
+            .fetch_one(&pool1)
+            .await
+            .unwrap();
+            assert_ne!(ctid1, ctid2);
+
+            // Already-folded key (progress behind snapshots.as_of_sequence) -> (0 ins, 0 upd)
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {schema}.snapshot_progress SET caught_up_to = $1 WHERE snapshot_name = 'Balance'"
+            )))
+            .bind(seq1 - 1)
+            .execute(&pool1)
+            .await
+            .unwrap();
+            if partitioned {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE {schema}.snapshot_partition_progress SET caught_up_to = $1 WHERE snapshot_name = 'Balance'"
+                )))
+                .bind(seq1 - 1)
+                .execute(&pool1)
+                .await
+                .unwrap();
+            }
+            let before = table_stats(&pool1, &bc.name, "snapshots").await;
+            db::catch_up_snapshots(&pool1, &bc.name, &*make_disp(1))
+                .await
+                .unwrap();
+            let after = table_stats(&pool1, &bc.name, "snapshots").await;
+            assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0), "partitioned={partitioned}");
+            let ctid3: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT ctid::text FROM {schema}.snapshots WHERE snapshot_name = 'Balance' AND tag_value = $1"
+            )))
+            .bind(&account)
+            .fetch_one(&pool1)
+            .await
+            .unwrap();
+            assert_eq!(ctid2, ctid3);
+
+            // Doubt event advances as_of_sequence in (0 ins, 1 upd) without changing balance
+            let doubt_seq = insert_tagged_event(
+                &pool1,
+                &bc,
+                &doubted,
+                vec![tag("account", &account)],
+                999,
+            )
+            .await;
+            let before = table_stats(&pool1, &bc.name, "snapshots").await;
+            db::catch_up_snapshots(&pool1, &bc.name, &*make_disp(1))
+                .await
+                .unwrap();
+            let after = table_stats(&pool1, &bc.name, "snapshots").await;
+            assert_eq!((after.1 - before.1, after.2 - before.2), (0, 1), "doubt write");
+            let resolved_doubt = db::resolve_snapshot_context(
+                &pool1,
+                &bc.name,
+                &*make_disp(1),
+                "Balance",
+                &[tag("account", &account)],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let state_doubt: BalanceState = serde_json::from_str(&resolved_doubt.state_json).unwrap();
+            assert_eq!(state_doubt.balance, 150);
+            assert_eq!(resolved_doubt.as_of_sequence, doubt_seq);
+
+            // Version bump 1 -> 2 refolds in (0 ins, 1 upd)
+            insert_money_event(&pool1, &bc, &deposited, "account", &account, 25).await;
+            let before = table_stats(&pool1, &bc.name, "snapshots").await;
+            db::catch_up_snapshots(&pool1, &bc.name, &*make_disp(2))
+                .await
+                .unwrap();
+            let after = table_stats(&pool1, &bc.name, "snapshots").await;
+            assert_eq!((after.1 - before.1, after.2 - before.2), (0, 1), "v1->v2 bump");
+            let resolved_v2 = db::resolve_snapshot_context(
+                &pool1,
+                &bc.name,
+                &*make_disp(2),
+                "Balance",
+                &[tag("account", &account)],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let state_v2: BalanceState = serde_json::from_str(&resolved_v2.state_json).unwrap();
+            assert_eq!(state_v2.balance, 175);
+
+            // Option B permanent rollback 2 -> 1 resets and persists at version 1 in (0 ins, 1 upd), no loop when idle
+            let seq_rb = insert_money_event(&pool1, &bc, &deposited, "account", &account, 5).await;
+            let before = table_stats(&pool1, &bc.name, "snapshots").await;
+            db::catch_up_snapshots(&pool1, &bc.name, &*make_disp(1))
+                .await
+                .unwrap();
+            let after = table_stats(&pool1, &bc.name, "snapshots").await;
+            assert_eq!((after.1 - before.1, after.2 - before.2), (0, 1), "v2->v1 rollback");
+            let resolved_rb = db::resolve_snapshot_context(
+                &pool1,
+                &bc.name,
+                &*make_disp(1),
+                "Balance",
+                &[tag("account", &account)],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let state_rb: BalanceState = serde_json::from_str(&resolved_rb.state_json).unwrap();
+            assert_eq!(state_rb.balance, 180);
+            assert_eq!(resolved_rb.as_of_sequence, seq_rb);
+
+            let before = table_stats(&pool1, &bc.name, "snapshots").await;
+            db::catch_up_snapshots(&pool1, &bc.name, &*make_disp(1))
+                .await
+                .unwrap();
+            let after = table_stats(&pool1, &bc.name, "snapshots").await;
+            assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0), "post-rollback idle tick");
+        }
+
+        // Owner preservation on version bump and clear when OWNER_TAG_KEY removed
+        let bc_own = seed_bounded_context(&pool1).await;
+        let dep_own = seed_event_type(&pool1, &bc_own, "Deposited", "account").await;
+        let acc_own = unique_name("account");
+        insert_tagged_event(
+            &pool1,
+            &bc_own,
+            &dep_own,
+            vec![tag("account", &acc_own), tag("company", "acme")],
+            10,
+        )
+        .await;
+        insert_tagged_event(&pool1, &bc_own, &dep_own, vec![tag("account", &acc_own)], 5).await;
+        db::catch_up_snapshots(
+            &pool1,
+            &bc_own.name,
+            &OwnerSnapshotDispatcher {
+                version: 1,
+                owner_tag_key: Some("company"),
+            },
+        )
+        .await
+        .unwrap();
+        let (_, owner1) = db::get_snapshot_state_and_owner(
+            &pool1,
+            &bc_own.name,
+            "Balance",
+            "account",
+            &acc_own,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(owner1.as_deref(), Some("acme"));
+
+        // Version bump with non-owner event still re-derives "acme" from history.
+        insert_tagged_event(&pool1, &bc_own, &dep_own, vec![tag("account", &acc_own)], 3).await;
+        db::catch_up_snapshots(
+            &pool1,
+            &bc_own.name,
+            &OwnerSnapshotDispatcher {
+                version: 2,
+                owner_tag_key: Some("company"),
+            },
+        )
+        .await
+        .unwrap();
+        let ((ver2, _, _, _), owner2) = db::get_snapshot_state_and_owner(
+            &pool1,
+            &bc_own.name,
+            "Balance",
+            "account",
+            &acc_own,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(ver2, 2);
+        assert_eq!(owner2.as_deref(), Some("acme"));
+
+        // Version bump removing owner_tag_key clears owner cleanly.
+        insert_tagged_event(&pool1, &bc_own, &dep_own, vec![tag("account", &acc_own)], 2).await;
+        db::catch_up_snapshots(
+            &pool1,
+            &bc_own.name,
+            &OwnerSnapshotDispatcher {
+                version: 3,
+                owner_tag_key: None,
+            },
+        )
+        .await
+        .unwrap();
+        let ((ver3, _, _, _), owner3) = db::get_snapshot_state_and_owner(
+            &pool1,
+            &bc_own.name,
+            "Balance",
+            "account",
+            &acc_own,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(ver3, 3);
+        assert_eq!(owner3, None);
+    });
+}
+
+struct BlockingSnapshotDispatcher {
+    armed: std::sync::atomic::AtomicBool,
+    arrived: (std::sync::Mutex<bool>, std::sync::Condvar),
+    release: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
+
+impl BlockingSnapshotDispatcher {
+    fn new() -> Self {
+        Self {
+            armed: std::sync::atomic::AtomicBool::new(true),
+            arrived: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+            release: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+        }
+    }
+
+    fn wait_until_arrived(&self) {
+        let (lock, cvar) = &self.arrived;
+        let guard = lock.lock().unwrap();
+        let (guard, timeout) = cvar
+            .wait_timeout_while(guard, std::time::Duration::from_secs(10), |a| !*a)
+            .unwrap();
+        assert!(
+            !timeout.timed_out() && *guard,
+            "snapshot fold never entered fold()"
+        );
+    }
+
+    fn release(&self) {
+        let (lock, cvar) = &self.release;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+}
+
+impl SnapshotDispatcher for BlockingSnapshotDispatcher {
+    fn snapshot_names(&self, _bounded_context: &str) -> Vec<&'static str> {
+        vec!["Balance"]
+    }
+
+    fn tag_key(&self, _bounded_context: &str, snapshot_name: &str) -> Option<&'static str> {
+        (snapshot_name == "Balance").then_some("account")
+    }
+
+    fn owner_tag_key(
+        &self,
+        _bounded_context: &str,
+        snapshot_name: &str,
+    ) -> Option<Option<&'static str>> {
+        (snapshot_name == "Balance").then_some(None)
+    }
+
+    fn version(&self, _bounded_context: &str, snapshot_name: &str) -> Option<u64> {
+        (snapshot_name == "Balance").then_some(1)
+    }
+
+    fn fold(
+        &self,
+        bounded_context: &str,
+        snapshot_name: &str,
+        state_json: &str,
+        event: &Event,
+    ) -> Option<skilj_core::error::Result<String>> {
+        if snapshot_name == "Balance" && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            {
+                let (lock, cvar) = &self.arrived;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+            }
+            tokio::task::block_in_place(|| {
+                let (lock, cvar) = &self.release;
+                let guard = lock.lock().unwrap();
+                let (_guard, timeout) = cvar
+                    .wait_timeout_while(guard, std::time::Duration::from_secs(15), |released| {
+                        !*released
+                    })
+                    .unwrap();
+                assert!(!timeout.timed_out(), "timed out waiting for release");
+            });
+        }
+        TestSnapshotDispatcher {
+            tag_key: "account",
+            version: 1,
+        }
+        .fold(bounded_context, snapshot_name, state_json, event)
+    }
+
+    fn default_state(&self, _bounded_context: &str, snapshot_name: &str) -> Option<String> {
+        (snapshot_name == "Balance")
+            .then(|| serde_json::to_string(&BalanceState::default()).unwrap())
+    }
+}
+
+#[test]
+fn concurrent_stale_snapshot_insert_never_overwrites_higher_as_of_sequence() {
+    let Some(shared_pool) = runtime().block_on(test_pool()) else {
+        return;
+    };
+    let dedicated_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    dedicated_rt.block_on(async {
+        let pool = db::PgPoolOptions::new()
+            .max_connections(8)
+            .connect_with((*shared_pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let bc = seed_bounded_context(&pool).await;
+        let deposited = seed_event_type(&pool, &bc, "Deposited", "account").await;
+        let account = unique_name("account");
+        insert_money_event(&pool, &bc, &deposited, "account", &account, 100).await;
+
+        let blocker = std::sync::Arc::new(BlockingSnapshotDispatcher::new());
+        let stale_task = tokio::spawn({
+            let pool = pool.clone();
+            let bc_name = bc.name.clone();
+            let blocker = blocker.clone();
+            async move { db::catch_up_snapshots(&pool, &bc_name, &*blocker).await }
+        });
+
+        tokio::task::spawn_blocking({
+            let blocker = blocker.clone();
+            move || blocker.wait_until_arrived()
+        })
+        .await
+        .unwrap();
+
+        let seq1 = insert_money_event(&pool, &bc, &deposited, "account", &account, 50).await;
+        let current_disp = TestSnapshotDispatcher {
+            tag_key: "account",
+            version: 1,
+        };
+        db::catch_up_snapshots(&pool, &bc.name, &current_disp)
+            .await
+            .unwrap();
+
+        blocker.release();
+        stale_task.await.unwrap().unwrap();
+
+        let resolved = db::resolve_snapshot_context(
+            &pool,
+            &bc.name,
+            &current_disp,
+            "Balance",
+            &[tag("account", &account)],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let state: BalanceState = serde_json::from_str(&resolved.state_json).unwrap();
+        assert_eq!(state.balance, 150, "stale write overwrote newer snapshot");
+        assert_eq!(resolved.as_of_sequence, seq1);
+    });
+}

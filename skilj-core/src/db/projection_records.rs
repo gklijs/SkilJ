@@ -4,6 +4,27 @@ use super::*;
 
 // --- Projection / ProjectionRebuild ---
 
+/// Projection registration metadata without loading `consumed_event_types`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectionHeader {
+    /// The bounded context the projection is registered in.
+    pub bounded_context_name: String,
+    /// The projection's name, unique within its bounded context.
+    pub name: String,
+    /// The JSON Schema describing the projection's state.
+    pub schema: String,
+    /// The schema version.
+    pub schema_version: i64,
+    /// Whether live writes update this projection inline in their commit transaction.
+    pub sync: bool,
+    /// The highest event sequence folded into this projection, or `None` if untouched.
+    pub caught_up_to: Option<i64>,
+    /// Optional owner tag key for per-instance scope checks.
+    pub owner_tag_key: Option<String>,
+    /// Optional capability required to read this projection.
+    pub requires_capability: Option<String>,
+}
+
 #[derive(sqlx::FromRow)]
 pub(super) struct ProjectionRow {
     pub(super) name: String,
@@ -15,34 +36,114 @@ pub(super) struct ProjectionRow {
     pub(super) owner_tag_key: Option<String>,
 }
 
-/// Every `EventType` a `projection_consumed_event_types`-style join table
-/// names for one projection - shared by `Projection.consumed_event_types`
-/// and `ProjectionRebuild`'s own field of the same name, which read from
-/// the two structurally identical join tables `join_table` names.
-pub(super) async fn consumed_event_types(
-    pool: &Pool,
-    bounded_context: &str,
-    join_table: &str,
-    projection_name: &str,
-) -> crate::error::Result<Vec<EventType>> {
-    let schema = schema_ident(bounded_context);
-    let names: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT event_type_name FROM {schema}.{join_table} WHERE projection_name = $1"
-    )))
-    .bind(projection_name)
-    .fetch_all(pool)
-    .await?;
-
-    let mut event_types = Vec::with_capacity(names.len());
-    for (event_type_name,) in names {
-        // `require_event_type`, not `.expect()`: a concurrent
-        // `hard_delete_bounded_context` committing between the join
-        // query above and this lookup makes `get_event_type` come back
-        // `None` (its own `get_bounded_context` misses), not a real
-        // dangling join row - see `require_bounded_context`.
-        event_types.push(require_event_type(pool, bounded_context, &event_type_name).await?);
+impl ProjectionRow {
+    pub(super) fn into_header(self, bounded_context_name: &str) -> ProjectionHeader {
+        ProjectionHeader {
+            bounded_context_name: bounded_context_name.to_owned(),
+            name: self.name,
+            schema: self.schema,
+            schema_version: self.schema_version,
+            sync: self.sync,
+            caught_up_to: self.caught_up_to,
+            owner_tag_key: self.owner_tag_key,
+            requires_capability: self.requires_capability,
+        }
     }
-    Ok(event_types)
+
+    fn into_projection(
+        self,
+        bounded_context: BoundedContext,
+        consumed_event_types: Vec<EventType>,
+    ) -> Projection {
+        Projection {
+            bounded_context,
+            name: self.name,
+            schema: self.schema,
+            schema_version: self.schema_version,
+            consumed_event_types,
+            sync: self.sync,
+            caught_up_to: self.caught_up_to,
+            owner_tag_key: self.owner_tag_key,
+            requires_capability: self.requires_capability,
+        }
+    }
+}
+
+struct ProjectionEventTypeRow {
+    projection_name: String,
+    event_type: super::event_types::EventTypeRow,
+}
+
+impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for ProjectionEventTypeRow {
+    fn from_row(row: &'r sqlx::postgres::PgRow) -> std::result::Result<Self, sqlx::Error> {
+        use sqlx::Row as _;
+        Ok(Self {
+            projection_name: row.try_get("projection_name")?,
+            event_type: super::event_types::EventTypeRow::from_row(row)?,
+        })
+    }
+}
+
+fn aliased_event_type_columns(alias: &str) -> String {
+    super::event_types::EVENT_TYPE_COLUMNS
+        .split(", ")
+        .map(|col| format!("{alias}.{}", col.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Loads `consumed_event_types` for one projection (`projection_name = Some`)
+/// or every projection (`None`) in `bc` using one `JOIN {schema}.event_types`
+/// query, grouped by projection name and sorted by event type name.
+///
+/// `event_types` is named before the junction table: Postgres locks a
+/// statement's relations in the order it names them, and
+/// `DROP SCHEMA ... CASCADE` locks `event_types` first, so the other order
+/// deadlocks with deleting the bounded context (docs/architecture.md §251,
+/// §276).
+async fn load_consumed_event_types(
+    pool: &Pool,
+    bc: &BoundedContext,
+    projection_name: Option<&str>,
+) -> crate::error::Result<std::collections::HashMap<String, Vec<EventType>>> {
+    let schema = schema_ident(&bc.name);
+    let et_cols = aliased_event_type_columns("et");
+    let rows: Vec<ProjectionEventTypeRow> = match projection_name {
+        Some(name) => {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT j.projection_name, {et_cols} \
+             FROM {schema}.event_types et \
+             JOIN {schema}.projection_consumed_event_types j ON j.event_type_name = et.name \
+             WHERE j.projection_name = $1 \
+             ORDER BY j.projection_name, et.name"
+            )))
+            .bind(name)
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT j.projection_name, {et_cols} \
+             FROM {schema}.event_types et \
+             JOIN {schema}.projection_consumed_event_types j ON j.event_type_name = et.name \
+             ORDER BY j.projection_name, et.name"
+            )))
+            .fetch_all(pool)
+            .await?
+        }
+    };
+    let mut grouped: std::collections::HashMap<String, Vec<EventType>> =
+        std::collections::HashMap::new();
+    for row in rows {
+        grouped
+            .entry(row.projection_name)
+            .or_default()
+            .push(row.event_type.into_domain(bc.clone()));
+    }
+    for event_types in grouped.values_mut() {
+        event_types.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    Ok(grouped)
 }
 
 pub(super) async fn replace_consumed_event_types(
@@ -137,126 +238,233 @@ pub(super) async fn upsert_projection_in_tx(
     .await
 }
 
-/// Get-or-create-with-lock for one projection instance's own
-/// `projection_state` row, keyed by `(projection_name, key)` - the
-/// insert-or-update `insert_event_and_update_sync_projections`/
-/// `catch_up_bounded_context` both need now that instances are created
-/// lazily, on first touch, rather than pre-seeded at registration
-/// ([§9](../../../docs/architecture.md#next-steps)'s "keyed / multi-row Projections" pass). `ON CONFLICT ... DO
-/// UPDATE SET state = {schema}.projection_state.state` is a no-op write
-/// on the already-exists path - it exists purely so Postgres still
-/// acquires the row lock there too (the identical guarantee a plain
-/// `SELECT ... FOR UPDATE` gave the old always-pre-seeded schema),
-/// without ever overwriting real accumulated state with
-/// `default_state_json`. Generic over `impl sqlx::PgExecutor<'_>` (the
-/// same generalisation `insert_event` itself already has) so both
-/// callers can run this inside their own already-open transaction.
-///
-/// Also returns the row's own `as_of_sequence` (issue #25's
-/// investigation finding - see `apply_projection_fold_update`'s own doc
-/// comment) - every caller needs it immediately after to decide whether
-/// this specific row has already folded the event it's about to fold,
-/// the same shape `fold_snapshot_chunk_in_tx`'s own row lock returns for
-/// `Snapshot`.
-pub(super) async fn get_or_create_projection_state_for_update(
-    executor: impl sqlx::PgExecutor<'_>,
-    schema: &str,
-    projection_name: &str,
-    key: &str,
-    default_state_json: &str,
-) -> crate::error::Result<(i64, String)> {
-    let (as_of_sequence, state): (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \
-         VALUES ($1, $2, $3, now()) \
-         ON CONFLICT (projection_name, key) DO UPDATE SET state = {schema}.projection_state.state \
-         RETURNING as_of_sequence, state"
-    )))
-    .bind(projection_name)
-    .bind(key)
-    .bind(default_state_json)
-    .fetch_one(executor)
-    .await?;
-    Ok((as_of_sequence, state))
+/// Per-key state accumulated while folding a chunk or event in memory: locked
+/// before folding via [`lock_projection_states`] and persisted once via
+/// [`write_projection_states`].
+pub(super) struct ProjectionFoldState {
+    pub(super) as_of_sequence: i64,
+    pub(super) state: String,
+    pub(super) owner: Option<String>,
+    pub(super) folded: bool,
 }
 
-/// Applies one projection fold's `UPDATE ... SET state = ...` - shared by
-/// every "fold one event, persist the new state" call site
-/// (`insert_event_and_update_sync_projections_in_tx`, the partitioned
-/// catch-up, and `fold_history_into_new_sync_projection`). The
-/// unpartitioned catch-up folds a chunk of events at once and writes each
-/// key back in one statement of its own (docs/architecture.md §182).
-/// `table` is `"projection_state"` or `"projection_rebuild_state"`;
-/// `extra_where` is appended to the `WHERE` clause verbatim - `""` for the
-/// live table, `" AND status = 'building'"` for the rebuild one.
+/// Locks existing rows for `keys` in `projection_state` (or `projection_rebuild_state`
+/// when `rebuild` is true) in sorted `key` order via `SELECT ... FOR NO KEY UPDATE`,
+/// and initializes any absent keys in memory with `default_state_json` at
+/// `as_of_sequence = -1`.
 ///
-/// Also derives and persists this instance's own `owner` column
-/// alongside `state` - cross-tenant projection read fix
-/// (docs/architecture.md's own write-up of this pass). When
-/// `owner_tag_key` is `Some` and `event.tags` carries a tag with that
-/// key *and* a non-null value, that value becomes this row's own
-/// `owner`; otherwise `owner` is left exactly as already stored - an
-/// event lacking the tag (or carrying it with a null value, the "mapped
-/// field was absent" case - see `Tag.value` in the spec) never clears an
-/// already-established owner. See `plugin::Projection::OWNER_TAG_KEY`'s
-/// own doc comment for the full contract.
-///
-/// Also advances `as_of_sequence` to `event.sequence` (issue
-/// #25's investigation finding) - every call site's own `event.sequence`
-/// only ever increases within its own walk, so a plain unconditional
-/// `SET` is correct here without needing a `GREATEST(...)` guard; what
-/// actually makes this safe under two instances racing the same row is
-/// each call site's own new pre-fold check against the value
-/// `get_or_create_projection_state_for_update` just returned, *before* `dispatcher.project()` is ever called - by the
-/// time this function runs, the caller has already decided this event
-/// genuinely hasn't been folded into this row yet.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one parameter per value the statement or scan uses"
-)]
-pub(super) async fn apply_projection_fold_update(
-    executor: impl sqlx::PgExecutor<'_>,
+/// Replaces dummy `INSERT ... ON CONFLICT DO UPDATE SET state = table.state`
+/// locking so folding an existing key performs one heap write and one WAL record
+/// instead of two (docs/architecture.md §276).
+pub(super) async fn lock_projection_states(
+    conn: &mut sqlx::PgConnection,
     schema: &str,
-    table: &str,
-    extra_where: &str,
+    rebuild: bool,
     projection_name: &str,
-    key: &str,
-    new_state: &str,
-    owner_tag_key: Option<&str>,
+    keys: &[String],
+    default_state_json: &str,
+) -> crate::error::Result<std::collections::HashMap<String, ProjectionFoldState>> {
+    if keys.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<(String, i64, String)> = if rebuild {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT key, as_of_sequence, state FROM {schema}.projection_rebuild_state \
+             WHERE projection_name = $1 AND status = 'building' AND key = ANY($2) \
+             ORDER BY key FOR NO KEY UPDATE"
+        )))
+    } else {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT key, as_of_sequence, state FROM {schema}.projection_state \
+             WHERE projection_name = $1 AND key = ANY($2) \
+             ORDER BY key FOR NO KEY UPDATE"
+        )))
+    }
+    .bind(projection_name)
+    .bind(keys)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut states: std::collections::HashMap<String, ProjectionFoldState> =
+        std::collections::HashMap::with_capacity(keys.len());
+    for (key, as_of_sequence, state) in rows {
+        states.insert(
+            key,
+            ProjectionFoldState {
+                as_of_sequence,
+                state,
+                owner: None,
+                folded: false,
+            },
+        );
+    }
+    for key in keys {
+        states
+            .entry(key.clone())
+            .or_insert_with(|| ProjectionFoldState {
+                as_of_sequence: -1,
+                state: default_state_json.to_owned(),
+                owner: None,
+                folded: false,
+            });
+    }
+    Ok(states)
+}
+
+/// Folds `event` into each key's state in `states`, respecting the
+/// `as_of_sequence >= event.sequence` guard so already-folded rows are left
+/// unmodified (`folded` remains `false`).
+pub(super) fn fold_into_projection_states(
+    dispatcher: &dyn crate::plugin::ProjectionDispatcher,
+    bounded_context: &str,
+    projection_name: &str,
+    states: &mut std::collections::HashMap<String, ProjectionFoldState>,
+    keys: &[String],
     event: &Event,
+    owner: &Option<String>,
 ) -> crate::error::Result<()> {
-    match event_owner(owner_tag_key, event) {
-        Some(owner) => {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE {schema}.{table} SET state = $1, owner = $2, as_of_sequence = $3, \
-                 updated_at = now() WHERE projection_name = $4 AND key = $5{extra_where}"
-            )))
-            .bind(new_state)
-            .bind(owner)
-            .bind(event.sequence)
-            .bind(projection_name)
-            .bind(key)
-            .execute(executor)
-            .await?;
+    for key in keys {
+        let entry = states
+            .get_mut(key)
+            .expect("every planned key's row was initialized in lock_projection_states");
+        if entry.as_of_sequence >= event.sequence {
+            continue;
         }
-        None => {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE {schema}.{table} SET state = $1, as_of_sequence = $2, updated_at = now() \
-                 WHERE projection_name = $3 AND key = $4{extra_where}"
-            )))
-            .bind(new_state)
-            .bind(event.sequence)
-            .bind(projection_name)
-            .bind(key)
-            .execute(executor)
-            .await?;
+        if let Some(result) =
+            dispatcher.project(bounded_context, projection_name, &entry.state, event, key)
+        {
+            entry.state = result?;
         }
+        entry.as_of_sequence = event.sequence;
+        if owner.is_some() {
+            entry.owner.clone_from(owner);
+        }
+        entry.folded = true;
     }
     Ok(())
 }
 
+/// Persists every folded entry in `states` in one key-sorted
+/// `INSERT ... ON CONFLICT DO UPDATE` statement guarded by
+/// `as_of_sequence < EXCLUDED.as_of_sequence`. Rows with `folded == false`
+/// are skipped; when no key was folded, no SQL statement runs.
+pub(super) async fn write_projection_states(
+    conn: &mut sqlx::PgConnection,
+    schema: &str,
+    rebuild: bool,
+    projection_name: &str,
+    states: &std::collections::HashMap<String, ProjectionFoldState>,
+) -> crate::error::Result<()> {
+    let mut folded: Vec<(&str, &ProjectionFoldState)> = states
+        .iter()
+        .filter(|(_, s)| s.folded)
+        .map(|(key, s)| (key.as_str(), s))
+        .collect();
+    if folded.is_empty() {
+        return Ok(());
+    }
+    folded.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+    let mut keys = Vec::with_capacity(folded.len());
+    let mut folded_states = Vec::with_capacity(folded.len());
+    let mut owners = Vec::with_capacity(folded.len());
+    let mut as_of_sequences = Vec::with_capacity(folded.len());
+    for (key, state) in folded {
+        keys.push(key);
+        folded_states.push(state.state.as_str());
+        owners.push(state.owner.as_deref());
+        as_of_sequences.push(state.as_of_sequence);
+    }
+
+    let query = if rebuild {
+        format!(
+            "INSERT INTO {schema}.projection_rebuild_state \
+             (projection_name, status, key, state, owner, as_of_sequence, updated_at) \
+             SELECT $1, 'building', u.key, u.state, u.owner, u.as_of_sequence, now() \
+             FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \
+             AS u(key, state, owner, as_of_sequence) \
+             ON CONFLICT (projection_name, status, key) DO UPDATE SET \
+                 state = EXCLUDED.state, \
+                 owner = COALESCE(EXCLUDED.owner, {schema}.projection_rebuild_state.owner), \
+                 as_of_sequence = EXCLUDED.as_of_sequence, \
+                 updated_at = now() \
+             WHERE {schema}.projection_rebuild_state.as_of_sequence < EXCLUDED.as_of_sequence"
+        )
+    } else {
+        format!(
+            "INSERT INTO {schema}.projection_state \
+             (projection_name, key, state, owner, as_of_sequence, updated_at) \
+             SELECT $1, u.key, u.state, u.owner, u.as_of_sequence, now() \
+             FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \
+             AS u(key, state, owner, as_of_sequence) \
+             ON CONFLICT (projection_name, key) DO UPDATE SET \
+                 state = EXCLUDED.state, \
+                 owner = COALESCE(EXCLUDED.owner, {schema}.projection_state.owner), \
+                 as_of_sequence = EXCLUDED.as_of_sequence, \
+                 updated_at = now() \
+             WHERE {schema}.projection_state.as_of_sequence < EXCLUDED.as_of_sequence"
+        )
+    };
+    sqlx::query(sqlx::AssertSqlSafe(query))
+        .bind(projection_name)
+        .bind(&keys)
+        .bind(&folded_states)
+        .bind(&owners)
+        .bind(&as_of_sequences)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Folds one `event` into `keys` of `projection_name` in a single sorted
+/// `SELECT ... FOR NO KEY UPDATE` lock + in-memory fold + single key-sorted
+/// `INSERT ... ON CONFLICT DO UPDATE` write.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared single-event fold helper across sync writes and history backfills"
+)]
+pub(super) async fn fold_single_event_into_projection_states(
+    conn: &mut sqlx::PgConnection,
+    schema: &str,
+    bounded_context: &str,
+    projection_name: &str,
+    dispatcher: &dyn crate::plugin::ProjectionDispatcher,
+    default_state_json: &str,
+    owner_tag_key: Option<&str>,
+    keys: &[String],
+    event: &Event,
+) -> crate::error::Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let mut lock_keys = keys.to_vec();
+    lock_keys.sort_unstable();
+    lock_keys.dedup();
+    let mut states = lock_projection_states(
+        conn,
+        schema,
+        false,
+        projection_name,
+        &lock_keys,
+        default_state_json,
+    )
+    .await?;
+    let owner = event_owner(owner_tag_key, event);
+    fold_into_projection_states(
+        dispatcher,
+        bounded_context,
+        projection_name,
+        &mut states,
+        keys,
+        event,
+        &owner,
+    )?;
+    write_projection_states(conn, schema, false, projection_name, &states).await
+}
+
 /// The owner `event` gives a projection row: the value of its tag keyed
 /// `owner_tag_key`, when it has one with a non-null value - see
-/// [`apply_projection_fold_update`]. Shared with `catch_up_bounded_context`'s
+/// [`write_projection_states`]. Shared with `catch_up_bounded_context`'s
 /// chunked fold (docs/architecture.md §182).
 pub(super) fn event_owner(owner_tag_key: Option<&str>, event: &Event) -> Option<String> {
     owner_tag_key.and_then(|owner_tag_key| {
@@ -713,6 +921,77 @@ pub async fn projection_caught_up_to(
     Ok(row.map(|(caught_up_to,)| caught_up_to))
 }
 
+/// Reads one projection's header metadata without loading `consumed_event_types`.
+/// Runs 1 SQL query on an existing bounded context (falling back on missing
+/// schema/table errors to check whether the context exists, so missing or
+/// hard-deleted contexts return `Ok(None)` without swallowing real SQL errors).
+#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
+pub async fn get_projection_header(
+    pool: &Pool,
+    bounded_context: &str,
+    name: &str,
+) -> crate::error::Result<Option<ProjectionHeader>> {
+    let schema = schema_ident(bounded_context);
+    let row: Option<ProjectionRow> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {PROJECTION_COLUMNS} FROM {schema}.projections WHERE name = $1"
+    )))
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            let err: crate::error::Error = err.into();
+            if is_missing_schema(&err)
+                && get_bounded_context(pool, bounded_context).await?.is_none()
+            {
+                return Ok(None);
+            }
+            return Err(err);
+        }
+    };
+    Ok(row.map(|r| r.into_header(bounded_context)))
+}
+
+/// Reads every projection's header metadata in `bounded_context`, sorted by
+/// `name` (Rust `str::cmp`), without loading `consumed_event_types`. Runs
+/// 1 SQL query on an existing bounded context (falling back on missing
+/// schema/table errors to check whether the context exists, so missing or
+/// hard-deleted contexts return `Ok(Vec::new())` without swallowing real SQL
+/// errors).
+#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
+pub async fn list_projection_headers(
+    pool: &Pool,
+    bounded_context: &str,
+) -> crate::error::Result<Vec<ProjectionHeader>> {
+    let schema = schema_ident(bounded_context);
+    let rows: Vec<ProjectionRow> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {PROJECTION_COLUMNS} FROM {schema}.projections"
+    )))
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            let err: crate::error::Error = err.into();
+            if is_missing_schema(&err)
+                && get_bounded_context(pool, bounded_context).await?.is_none()
+            {
+                return Ok(Vec::new());
+            }
+            return Err(err);
+        }
+    };
+    let mut headers: Vec<ProjectionHeader> = rows
+        .into_iter()
+        .map(|row| row.into_header(bounded_context))
+        .collect();
+    headers.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(headers)
+}
+
+/// Reads one `Projection` with its `consumed_event_types` loaded in a single
+/// `JOIN {schema}.event_types` query.
 pub async fn get_projection(
     pool: &Pool,
     bounded_context: &str,
@@ -731,31 +1010,16 @@ pub async fn get_projection(
     else {
         return Ok(None);
     };
-    let consumed = consumed_event_types(
-        pool,
-        bounded_context,
-        "projection_consumed_event_types",
-        name,
-    )
-    .await?;
-    Ok(Some(Projection {
-        bounded_context: bc,
-        name: row.name,
-        schema: row.schema,
-        schema_version: row.schema_version,
-        consumed_event_types: consumed,
-        sync: row.sync,
-        caught_up_to: row.caught_up_to,
-        owner_tag_key: row.owner_tag_key,
-        requires_capability: row.requires_capability,
-    }))
+    let mut grouped = load_consumed_event_types(pool, &bc, Some(name)).await?;
+    let consumed = grouped.remove(name).unwrap_or_default();
+    Ok(Some(row.into_projection(bc, consumed)))
 }
 
 /// Every `Projection` registered in one bounded context - backs
 /// `TypeRegistration`'s own `exposes: for projection in
-/// bounded_context.projections`. Same per-row `consumed_event_types`
-/// resolution `get_projection` does, just for every row in the context's
-/// own `projections` table rather than one name.
+/// bounded_context.projections`. Loads all `consumed_event_types` in one
+/// `JOIN {schema}.event_types` query instead of per-projection or
+/// per-event-type loops.
 #[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
 pub async fn list_projections_for_bounded_context(
     pool: &Pool,
@@ -770,28 +1034,18 @@ pub async fn list_projections_for_bounded_context(
     )))
     .fetch_all(pool)
     .await?;
-
-    let mut projections = Vec::with_capacity(rows.len());
-    for row in rows {
-        let consumed = consumed_event_types(
-            pool,
-            bounded_context,
-            "projection_consumed_event_types",
-            &row.name,
-        )
-        .await?;
-        projections.push(Projection {
-            bounded_context: bc.clone(),
-            name: row.name,
-            schema: row.schema,
-            schema_version: row.schema_version,
-            consumed_event_types: consumed,
-            sync: row.sync,
-            caught_up_to: row.caught_up_to,
-            owner_tag_key: row.owner_tag_key,
-            requires_capability: row.requires_capability,
-        });
+    if rows.is_empty() {
+        return Ok(Vec::new());
     }
+
+    let mut grouped = load_consumed_event_types(pool, &bc, None).await?;
+    let mut projections: Vec<Projection> = rows
+        .into_iter()
+        .map(|row| {
+            let consumed = grouped.remove(&row.name).unwrap_or_default();
+            row.into_projection(bc.clone(), consumed)
+        })
+        .collect();
     // Name order, and part of the contract for the same reason
     // `list_bounded_contexts`'s is: `skilj-graphql`'s schema build walks
     // these in order and resolves generated type-name collisions
@@ -860,36 +1114,34 @@ pub(super) fn projection_rebuild_status_from_str(s: &str) -> ProjectionRebuildSt
 pub(super) const PROJECTION_REBUILD_COLUMNS: &str =
     "projection_name, schema, schema_version, sync, caught_up_to, status";
 
-/// `consumed_event_types`/`replace_consumed_event_types` above's own twin
-/// for `projection_rebuild_consumed_event_types` - not built on those
-/// generic helpers directly, since that table now carries a `status`
-/// column the plain `projections`/`projection_consumed_event_types` pair
-/// never needed (see `provision_bounded_context_schema`'s own doc comment
-/// on why: a pending row and a building row each need their own
-/// consumed-types set, never mixed up).
+/// Loads `consumed_event_types` for one `projection_rebuilds` row in a single
+/// `JOIN {schema}.event_types` query, naming `event_types` first for the
+/// same reason as [`load_consumed_event_types`].
 pub(super) async fn rebuild_consumed_event_types(
     pool: &Pool,
-    bounded_context: &str,
+    bc: &BoundedContext,
     projection_name: &str,
     status: ProjectionRebuildStatus,
 ) -> crate::error::Result<Vec<EventType>> {
-    let schema = schema_ident(bounded_context);
-    let names: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT event_type_name FROM {schema}.projection_rebuild_consumed_event_types \
-         WHERE projection_name = $1 AND status = $2"
+    let schema = schema_ident(&bc.name);
+    let et_cols = aliased_event_type_columns("et");
+    let rows: Vec<super::event_types::EventTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {et_cols} \
+         FROM {schema}.event_types et \
+         JOIN {schema}.projection_rebuild_consumed_event_types j ON j.event_type_name = et.name \
+         WHERE j.projection_name = $1 AND j.status = $2 \
+         ORDER BY et.name"
     )))
     .bind(projection_name)
     .bind(projection_rebuild_status_to_str(status))
     .fetch_all(pool)
     .await?;
 
-    let mut event_types = Vec::with_capacity(names.len());
-    for (event_type_name,) in names {
-        // Same race as `consumed_event_types` above: a concurrent
-        // `hard_delete_bounded_context` makes this a `RowNotFound`
-        // error, not a dangling join row.
-        event_types.push(require_event_type(pool, bounded_context, &event_type_name).await?);
-    }
+    let mut event_types: Vec<EventType> = rows
+        .into_iter()
+        .map(|row| row.into_domain(bc.clone()))
+        .collect();
+    event_types.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(event_types)
 }
 
@@ -924,26 +1176,75 @@ pub(super) async fn replace_rebuild_consumed_event_types(
     Ok(())
 }
 
-/// Whether a rebuild prevents this process from updating the live generation.
-/// Call with the projection row locked, so staging cannot race the check.
-pub(super) async fn live_fold_paused(
+/// Projection metadata read under a row lock together with whether live
+/// folding is currently paused for this process.
+pub(super) struct LockedProjection {
+    pub(super) caught_up_to: Option<i64>,
+    pub(super) sync: bool,
+    pub(super) live_fold_paused: bool,
+}
+
+/// Locks `{schema}.projections` for `name` with `FOR SHARE` (`share = true`)
+/// or `FOR NO KEY UPDATE` (`share = false`), returning `None` if the row does
+/// not exist.
+///
+/// Statement 1 reads `(caught_up_to, sync, schema)` under the lock so
+/// PostgreSQL `READ COMMITTED` EvalPlanQual refreshes all three columns if the
+/// row was updated concurrently while waiting on the lock.
+///
+/// When `!dispatcher.live_fold_compatible(bounded_context, name)` and
+/// `dispatcher.state_schema(...)` is `Some(compiled)` differing from
+/// `live_schema`, live folding is already known to be paused (`true`) without
+/// running Statement 2. Otherwise (when `state_schema` is `None` or equals
+/// `live_schema`), Statement 2 checks
+/// `EXISTS (SELECT 1 FROM {schema}.projection_rebuilds WHERE projection_name = $1)`
+/// **under the held lock** rather than merging it into Statement 1:
+/// `upsert_projection_rebuild` locks `{schema}.projections` with
+/// `FOR NO KEY UPDATE` without updating it, so under `READ COMMITTED`
+/// EvalPlanQual a merged `EXISTS` subquery would evaluate against the pre-wait
+/// snapshot and miss a concurrently staged rebuild (docs/architecture.md §276).
+pub(super) async fn lock_projection_and_check_paused(
     conn: &mut sqlx::PgConnection,
     bounded_context: &str,
     name: &str,
     dispatcher: &dyn crate::plugin::ProjectionDispatcher,
-) -> crate::error::Result<bool> {
-    if dispatcher.live_fold_compatible(bounded_context, name) {
-        return Ok(false);
-    }
+    share: bool,
+) -> crate::error::Result<Option<LockedProjection>> {
     let schema = schema_ident(bounded_context);
-    let (live_schema, rebuilding): (String, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT schema, EXISTS (SELECT 1 FROM {schema}.projection_rebuilds WHERE projection_name = $1) \
-         FROM {schema}.projections WHERE name = $1"
-    ))).bind(name).fetch_one(conn).await?;
-    Ok(rebuilding
-        || dispatcher
-            .state_schema(bounded_context, name)
-            .is_some_and(|compiled| compiled != live_schema))
+    let lock_clause = if share {
+        "FOR SHARE"
+    } else {
+        "FOR NO KEY UPDATE"
+    };
+    let row: Option<(Option<i64>, bool, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT caught_up_to, sync, schema FROM {schema}.projections WHERE name = $1 {lock_clause}"
+    )))
+    .bind(name)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((caught_up_to, sync, live_schema)) = row else {
+        return Ok(None);
+    };
+    let live_fold_paused = if dispatcher.live_fold_compatible(bounded_context, name) {
+        false
+    } else if dispatcher
+        .state_schema(bounded_context, name)
+        .is_some_and(|compiled| compiled != live_schema)
+    {
+        true
+    } else {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {schema}.projection_rebuilds WHERE projection_name = $1)"
+        )))
+        .bind(name)
+        .fetch_one(&mut *conn)
+        .await?
+    };
+    Ok(Some(LockedProjection {
+        caught_up_to,
+        sync,
+        live_fold_paused,
+    }))
 }
 
 /// Upsert **within `rebuild.status`'s own row** - matching
@@ -1099,6 +1400,26 @@ pub async fn transition_projection_rebuild_to_building(
     Ok(())
 }
 
+/// Just `projection_name`'s `caught_up_to` for the rebuild at `status` -
+/// `None` if no such rebuild row exists, `Some(None)` if it has folded nothing yet.
+pub(super) async fn projection_rebuild_caught_up_to(
+    pool: &Pool,
+    bounded_context: &str,
+    projection_name: &str,
+    status: ProjectionRebuildStatus,
+) -> crate::error::Result<Option<Option<i64>>> {
+    let schema = schema_ident(bounded_context);
+    let row: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT caught_up_to FROM {schema}.projection_rebuilds \
+         WHERE projection_name = $1 AND status = $2"
+    )))
+    .bind(projection_name)
+    .bind(projection_rebuild_status_to_str(status))
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(caught_up_to,)| caught_up_to))
+}
+
 /// `None` when this projection has no rebuild staged *at this `status`* -
 /// the `staged` parameter `register_projection`/`rebuild_projection`/
 /// `discard_projection_rebuild` each expect "as already looked up by the
@@ -1134,7 +1455,8 @@ pub async fn get_projection_rebuild(
         "projection_rebuilds row matched the WHERE clause but its own projection_name column disagrees"
     );
     let consumed =
-        rebuild_consumed_event_types(pool, bounded_context, projection_name, status).await?;
+        rebuild_consumed_event_types(pool, &projection.bounded_context, projection_name, status)
+            .await?;
     Ok(Some(ProjectionRebuild {
         projection,
         schema: row.schema,

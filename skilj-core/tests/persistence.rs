@@ -1787,6 +1787,91 @@ fn hard_delete_with_trail_locks_the_context_before_roles() {
     runtime().block_on(assert_the_drop_locks_the_context_before_roles(true));
 }
 
+/// `load_consumed_event_types` and `rebuild_consumed_event_types` read a
+/// consumed-event-types junction table and `event_types` in one statement,
+/// and name `event_types` first because that is the order
+/// `DROP SCHEMA ... CASCADE` locks them in; the other order deadlocked with
+/// deleting the bounded context (docs/architecture.md §251). Checked on
+/// the real deletion: held at the junction table by a reader, the drop
+/// already holds `event_types` and is still waiting for the junction table.
+/// Should Postgres or the schema change that order, this fails and the two
+/// statements need looking at again.
+async fn assert_the_drop_locks_event_types_before(junction: &str) {
+    let Some(pool) = test_pool().await else {
+        return;
+    };
+    let bc = seed_bounded_context(&pool).await;
+    let schema = format!("\"bc_{}\"", bc.name);
+
+    let (control, _) = single_connection_pool(&pool).await;
+    let (reader_pool, _) = single_connection_pool(&pool).await;
+    let (deletion_pool, _) = single_connection_pool(&pool).await;
+
+    let mut reader = reader_pool.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {schema}.{junction}"
+    )))
+    .execute(&mut *reader)
+    .await
+    .unwrap();
+
+    let deletion = tokio::spawn({
+        let bc = bc.name.clone();
+        async move { db::hard_delete_bounded_context(&deletion_pool, &bc).await }
+    });
+    let drop_pid = wait_until_blocked(
+        &control,
+        None,
+        Some(&format!("DROP SCHEMA {schema} CASCADE")),
+    )
+    .await;
+
+    let exclusive = |relation: String| {
+        let control = control.clone();
+        async move {
+            let granted: Option<(bool,)> = sqlx::query_as(
+                "SELECT granted FROM pg_locks WHERE pid = $1 \
+                 AND mode = 'AccessExclusiveLock' AND relation = to_regclass($2)",
+            )
+            .bind(drop_pid)
+            .bind(relation)
+            .fetch_optional(&control)
+            .await
+            .unwrap();
+            granted.map(|(granted,)| granted)
+        }
+    };
+    let event_types = exclusive(format!("{schema}.event_types")).await;
+    let junction_lock = exclusive(format!("{schema}.{junction}")).await;
+
+    skilj_core::db::commit(reader).await.unwrap();
+    deletion.await.unwrap().expect("the deletion failed");
+    assert_eq!(
+        event_types,
+        Some(true),
+        "the drop holds the context's event_types"
+    );
+    assert_eq!(
+        junction_lock,
+        Some(false),
+        "the drop waits for the context's {junction}"
+    );
+}
+
+#[test]
+fn hard_delete_locks_event_types_before_projection_consumed_event_types() {
+    runtime().block_on(assert_the_drop_locks_event_types_before(
+        "projection_consumed_event_types",
+    ));
+}
+
+#[test]
+fn hard_delete_locks_event_types_before_projection_rebuild_consumed_event_types() {
+    runtime().block_on(assert_the_drop_locks_event_types_before(
+        "projection_rebuild_consumed_event_types",
+    ));
+}
+
 #[test]
 fn upsert_command_type_updates_in_place() {
     runtime().block_on(async {
@@ -3774,5 +3859,265 @@ fn commit_refuses_a_transaction_postgres_already_aborted() {
             .await
             .unwrap();
         assert_eq!(ids, vec![2]);
+    });
+}
+
+async fn one_conn_pool(pool: &Pool) -> Pool {
+    db::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap()
+}
+
+async fn table_scans(pool: &Pool, bc_name: &str, table: &str) -> i64 {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .unwrap();
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT COALESCE(seq_scan, 0)::bigint + COALESCE(idx_scan, 0)::bigint \
+         FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2",
+    )
+    .bind(format!("bc_{bc_name}"))
+    .bind(table)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    row.map_or(0, |(scans,)| scans)
+}
+
+#[test]
+fn projection_headers_and_batched_consumed_event_types_parity_and_queries() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = one_conn_pool(&pool).await;
+        let bc = seed_bounded_context(&pool1).await;
+
+        let make_et = |name: &str| EventType {
+            bounded_context: bc.clone(),
+            name: name.to_string(),
+            schema: r#"{"properties":{"amount":{"type":"number"}}}"#.to_string(),
+            schema_version: 1,
+            tag_mappings: Vec::new(),
+            owner_tag_key: None,
+            sensitive_fields: Vec::new(),
+            private_fields: Vec::new(),
+            blob_fields: Vec::new(),
+            external_creation_allowed: true,
+            direct_creation_allowed: true,
+            system_triggered_allowed: false,
+            system_triggered_schedule: None,
+            missed_occurrence_policy: None,
+            schedule_position: None,
+            last_fired_at: None,
+            event_read_allowed: true,
+        };
+        let et_z = make_et("ZetaEvent");
+        let et_a = make_et("AlphaEvent");
+        let et_m = make_et("MidEvent");
+        for et in [&et_z, &et_a, &et_m] {
+            db::upsert_event_type(&pool1, et).await.unwrap();
+        }
+
+        let proj_b = Projection {
+            bounded_context: bc.clone(),
+            name: "BetaProj".to_string(),
+            schema: r#"{"properties":{"b":{"type":"integer"}}}"#.to_string(),
+            schema_version: 2,
+            consumed_event_types: vec![et_z.clone(), et_a.clone()],
+            sync: true,
+            caught_up_to: Some(5),
+            owner_tag_key: Some("tenant".to_string()),
+            requires_capability: Some("read_beta".to_string()),
+        };
+        let proj_a = Projection {
+            bounded_context: bc.clone(),
+            name: "AlphaProj".to_string(),
+            schema: r#"{"properties":{"a":{"type":"string"}}}"#.to_string(),
+            schema_version: 1,
+            consumed_event_types: vec![et_m.clone(), et_a.clone(), et_z.clone()],
+            sync: false,
+            caught_up_to: None,
+            owner_tag_key: None,
+            requires_capability: None,
+        };
+        let proj_c = Projection {
+            bounded_context: bc.clone(),
+            name: "GammaProj".to_string(),
+            schema: r#"{"properties":{}}"#.to_string(),
+            schema_version: 3,
+            consumed_event_types: Vec::new(),
+            sync: false,
+            caught_up_to: Some(1),
+            owner_tag_key: None,
+            requires_capability: Some("read_gamma".to_string()),
+        };
+        for p in [&proj_b, &proj_a, &proj_c] {
+            db::upsert_projection(&pool1, p).await.unwrap();
+        }
+
+        // 1. Header helpers: parity, Rust str::cmp ordering, 0 scans on join/event_types tables.
+        let before_join = table_scans(&pool1, &bc.name, "projection_consumed_event_types").await;
+        let before_et = table_scans(&pool1, &bc.name, "event_types").await;
+        let headers = db::list_projection_headers(&pool1, &bc.name).await.unwrap();
+        let single_header = db::get_projection_header(&pool1, &bc.name, "BetaProj")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            db::get_projection_header(&pool1, &bc.name, "MissingProj")
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            table_scans(&pool1, &bc.name, "projection_consumed_event_types").await - before_join,
+            0,
+            "header reads must not scan projection_consumed_event_types"
+        );
+        assert_eq!(
+            table_scans(&pool1, &bc.name, "event_types").await - before_et,
+            0,
+            "header reads must not scan event_types"
+        );
+        assert_eq!(
+            headers.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+            vec!["AlphaProj", "BetaProj", "GammaProj"]
+        );
+        assert_eq!(single_header.bounded_context_name, bc.name);
+        assert_eq!(single_header.schema, proj_b.schema);
+        assert_eq!(single_header.schema_version, proj_b.schema_version);
+        assert_eq!(single_header.sync, proj_b.sync);
+        assert_eq!(single_header.caught_up_to, proj_b.caught_up_to);
+        assert_eq!(single_header.owner_tag_key, proj_b.owner_tag_key);
+        assert_eq!(
+            single_header.requires_capability,
+            proj_b.requires_capability
+        );
+
+        // Unknown context returns None / empty.
+        let missing_bc = unique_name("missing_bc");
+        assert_eq!(
+            db::get_projection_header(&pool1, &missing_bc, "AlphaProj")
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(db::list_projection_headers(&pool1, &missing_bc)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // 2. Batched list_projections_for_bounded_context and get_projection: parity + <= 1 scan per call.
+        let before_join = table_scans(&pool1, &bc.name, "projection_consumed_event_types").await;
+        let before_et = table_scans(&pool1, &bc.name, "event_types").await;
+        let full_list = db::list_projections_for_bounded_context(&pool1, &bc.name)
+            .await
+            .unwrap();
+        let list_join_scans =
+            table_scans(&pool1, &bc.name, "projection_consumed_event_types").await - before_join;
+        let list_et_scans = table_scans(&pool1, &bc.name, "event_types").await - before_et;
+        assert!(
+            list_join_scans <= 1 && list_et_scans <= 1,
+            "list_projections_for_bounded_context scanned join={list_join_scans} et={list_et_scans}"
+        );
+        assert_eq!(
+            full_list
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["AlphaProj", "BetaProj", "GammaProj"]
+        );
+        for (header, full) in headers.iter().zip(&full_list) {
+            assert_eq!(header.bounded_context_name, full.bounded_context.name);
+            assert_eq!(header.name, full.name);
+            assert_eq!(header.schema, full.schema);
+            assert_eq!(header.schema_version, full.schema_version);
+            assert_eq!(header.sync, full.sync);
+            assert_eq!(header.caught_up_to, full.caught_up_to);
+            assert_eq!(header.owner_tag_key, full.owner_tag_key);
+            assert_eq!(header.requires_capability, full.requires_capability);
+        }
+        assert_eq!(
+            full_list[0]
+                .consumed_event_types
+                .iter()
+                .map(|et| et.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["AlphaEvent", "MidEvent", "ZetaEvent"]
+        );
+        assert_eq!(
+            full_list[1]
+                .consumed_event_types
+                .iter()
+                .map(|et| et.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["AlphaEvent", "ZetaEvent"]
+        );
+        assert!(full_list[2].consumed_event_types.is_empty());
+
+        let before_join = table_scans(&pool1, &bc.name, "projection_consumed_event_types").await;
+        let before_et = table_scans(&pool1, &bc.name, "event_types").await;
+        let single_full = db::get_projection(&pool1, &bc.name, "BetaProj")
+            .await
+            .unwrap()
+            .unwrap();
+        let get_join_scans =
+            table_scans(&pool1, &bc.name, "projection_consumed_event_types").await - before_join;
+        let get_et_scans = table_scans(&pool1, &bc.name, "event_types").await - before_et;
+        assert!(
+            get_join_scans <= 1 && get_et_scans <= 1,
+            "get_projection scanned join={get_join_scans} et={get_et_scans}"
+        );
+        assert_eq!(single_full, full_list[1]);
+
+        // 3. Hard-deleted context handling & concurrent deletion without panics.
+        db::hard_delete_bounded_context(&pool1, &bc.name)
+            .await
+            .unwrap();
+        assert_eq!(
+            db::get_projection_header(&pool1, &bc.name, "BetaProj")
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(db::list_projection_headers(&pool1, &bc.name)
+            .await
+            .unwrap()
+            .is_empty());
+
+        for _ in 0..5 {
+            let race_bc = seed_bounded_context(&pool).await;
+            let race_et = EventType {
+                bounded_context: race_bc.clone(),
+                ..et_a.clone()
+            };
+            db::upsert_event_type(&pool, &race_et).await.unwrap();
+            let race_proj = Projection {
+                bounded_context: race_bc.clone(),
+                name: "RaceProj".to_string(),
+                schema: r#"{"properties":{}}"#.to_string(),
+                schema_version: 1,
+                consumed_event_types: vec![race_et],
+                sync: false,
+                caught_up_to: None,
+                owner_tag_key: None,
+                requires_capability: None,
+            };
+            db::upsert_projection(&pool, &race_proj).await.unwrap();
+
+            let (r_get, r_list, r_hget, r_hlist, r_del) = tokio::join!(
+                db::get_projection(&pool, &race_bc.name, "RaceProj"),
+                db::list_projections_for_bounded_context(&pool, &race_bc.name),
+                db::get_projection_header(&pool, &race_bc.name, "RaceProj"),
+                db::list_projection_headers(&pool, &race_bc.name),
+                db::hard_delete_bounded_context(&pool, &race_bc.name),
+            );
+            r_del.unwrap();
+            let _ = (r_get, r_list, r_hget, r_hlist);
+        }
     });
 }

@@ -287,3 +287,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§273](architecture.md#parked-delivery-hardening) Hardening parked deliveries: SEC-04 redaction, `forgetSubject` redrive and park checks, token authz, and scoped blob pinning (issue #270)
 - [§274](architecture.md#blob-and-archival-authz-hardening) Hardening blob download, blob upload, and bounded-context archival authorization (issue #271)
 - [§275](architecture.md#audit-54e1cf9-hardening) Security audit `54e1cf9` remediation: federation budgets, SQL scoping tags on proposals and parked deliveries, CSPRNG key files, and path-only HTTP telemetry
+- [§276](architecture.md#projection-snapshot-hot-paths) Projection and snapshot hot-path optimizations: `FOR SHARE` partitioned catch-up, idle fast-paths, `ProjectionHeader`, batched `consumed_event_types`, and single-write folding (issue #273)

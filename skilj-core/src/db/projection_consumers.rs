@@ -2,100 +2,42 @@
 
 use super::*;
 
-/// issue #15: the batched replacement for looping every
-/// registered projection through `get_projection_rebuild` - that path
-/// cost up to `~2P` queries per tick for `P` projections even when
-/// nothing was building (`get_projection_rebuild` alone is 3 queries:
-/// `get_projection`, the rebuild row, `rebuild_consumed_event_types` -
-/// and that last one has its own inner N+1, one `get_event_type` call
-/// per consumed event type name). This does the same job in a small
-/// constant number of queries regardless of `P` or how many rebuilds
-/// are actually building: one query for every `building` row in the
-/// bc's `projection_rebuilds` table, one for every row in
-/// `projection_rebuild_consumed_event_types` (grouped by
-/// `projection_name` in memory), one for every `EventType` in the bc
-/// (`list_event_types_for_bounded_context`, already a single query),
-/// and zero further queries for the live `Projection` each rebuild
-/// belongs to - `all_projections` is data the caller
-/// (`catch_up_bounded_context`) already fetched, handed in here instead
-/// of re-fetched via `get_project` per row the way `get_projection_rebuild`
-/// does for its own single-row callers (`RebuildProjection`/
-/// `DiscardProjectionRebuild`'s resolvers - untouched, a single lookup
-/// is the right shape there).
+/// Lightweight building-rebuild descriptor for `catch_up_bounded_context`.
+/// Only `projection_name` and `caught_up_to` are needed during catch-up;
+/// loading the full `Projection` and `consumed_event_types` happens only when
+/// inspecting rebuilds via `get_projection_rebuild`.
+pub(super) struct BuildingProjectionRebuild {
+    pub(super) projection_name: String,
+    pub(super) caught_up_to: Option<i64>,
+}
+
+/// Loads `(projection_name, caught_up_to)` for every `building` row in
+/// `{schema}.projection_rebuilds` belonging to a projection header known to
+/// this process's dispatcher, in 1 SQL query.
 pub(super) async fn list_building_projection_rebuilds_for_bounded_context(
     pool: &Pool,
     bounded_context: &str,
-    all_projections: &[Projection],
-) -> crate::error::Result<Vec<ProjectionRebuild>> {
+    known_headers: &[ProjectionHeader],
+) -> crate::error::Result<Vec<BuildingProjectionRebuild>> {
     let schema = schema_ident(bounded_context);
-
-    let rebuild_rows: Vec<ProjectionRebuildRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {PROJECTION_REBUILD_COLUMNS} FROM {schema}.projection_rebuilds \
+    let rebuild_rows: Vec<(String, Option<i64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT projection_name, caught_up_to FROM {schema}.projection_rebuilds \
          WHERE status = 'building'"
     )))
     .fetch_all(pool)
     .await?;
-    if rebuild_rows.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let consumed_rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT projection_name, event_type_name \
-         FROM {schema}.projection_rebuild_consumed_event_types WHERE status = 'building'"
-    )))
-    .fetch_all(pool)
-    .await?;
-    let mut consumed_by_projection: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
-    for (projection_name, event_type_name) in consumed_rows {
-        consumed_by_projection
-            .entry(projection_name)
-            .or_default()
-            .push(event_type_name);
-    }
-
-    let all_event_types = list_event_types_for_bounded_context(pool, bounded_context).await?;
-    let event_types_by_name: std::collections::HashMap<&str, &EventType> = all_event_types
-        .iter()
-        .map(|et| (et.name.as_str(), et))
-        .collect();
-
-    let projections_by_name: std::collections::HashMap<&str, &Projection> = all_projections
-        .iter()
-        .map(|p| (p.name.as_str(), p))
-        .collect();
-
-    let mut rebuilds = Vec::with_capacity(rebuild_rows.len());
-    for row in rebuild_rows {
-        let Some(projection) = projections_by_name.get(row.projection_name.as_str()) else {
-            continue;
-        };
-        let consumed_event_types = consumed_by_projection
-            .remove(&row.projection_name)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|name| {
-                event_types_by_name
-                    .get(name.as_str())
-                    .copied()
-                    .cloned()
-                    .expect(
-                        "projection_rebuild_consumed_event_types join row references an \
-                         event_types row that no longer exists",
-                    )
-            })
-            .collect();
-        rebuilds.push(ProjectionRebuild {
-            projection: (*projection).clone(),
-            schema: row.schema,
-            schema_version: row.schema_version,
-            consumed_event_types,
-            sync: row.sync,
-            caught_up_to: row.caught_up_to,
-            status: projection_rebuild_status_from_str(&row.status),
-        });
-    }
-    Ok(rebuilds)
+    let known: std::collections::HashSet<&str> =
+        known_headers.iter().map(|p| p.name.as_str()).collect();
+    Ok(rebuild_rows
+        .into_iter()
+        .filter(|(projection_name, _)| known.contains(projection_name.as_str()))
+        .map(
+            |(projection_name, caught_up_to)| BuildingProjectionRebuild {
+                projection_name,
+                caught_up_to,
+            },
+        )
+        .collect())
 }
 
 /// The background half of [§8](../../../docs/architecture.md#open-for-a-future-pass) item 6: one poll tick, for one bounded
@@ -151,12 +93,14 @@ pub async fn catch_up_bounded_context(
     // during a rolling deploy, or no longer declared at all - has no keys
     // and no fold here, and walking it anyway advanced its `caught_up_to`
     // past events nothing folded. It's left to an instance that knows it.
-    let all_projections: Vec<Projection> =
-        list_projections_for_bounded_context(pool, bounded_context)
-            .await?
-            .into_iter()
-            .filter(|p| dispatcher.default_state(bounded_context, &p.name).is_some())
-            .collect();
+    let all_projections: Vec<ProjectionHeader> = list_projection_headers(pool, bounded_context)
+        .await?
+        .into_iter()
+        .filter(|p| dispatcher.default_state(bounded_context, &p.name).is_some())
+        .collect();
+    if all_projections.is_empty() {
+        return Ok(());
+    }
     // issue #25 (docs/architecture.md §51) - every async
     // projection is split here by its own `Projection::PARTITION_COUNT`
     // (via the dispatcher, since that's a Rust-only config the domain
@@ -166,7 +110,7 @@ pub async fn catch_up_bounded_context(
     // completely unchanged below - order is kept simply by never
     // entering the new code path. `.max(1)` guards a misconfigured
     // `PARTITION_COUNT = 0` against a later divide-by-zero.
-    let unpartitioned_async_projections: Vec<_> = all_projections
+    let unpartitioned_async_projections: Vec<&ProjectionHeader> = all_projections
         .iter()
         .filter(|p| {
             !p.sync
@@ -177,7 +121,7 @@ pub async fn catch_up_bounded_context(
                     <= 1
         })
         .collect();
-    let partitioned_async_projections: Vec<(&Projection, u32)> = all_projections
+    let partitioned_async_projections: Vec<(&ProjectionHeader, u32)> = all_projections
         .iter()
         .filter(|p| !p.sync)
         .filter_map(|p| {
@@ -284,17 +228,17 @@ pub async fn catch_up_bounded_context(
         // landed. Either way there's nothing left to promote - and a panic
         // here would take down the one background task every bounded
         // context's catch-up runs on, not just this tick.
-        let Some(current) = get_projection_rebuild(
+        let Some(caught_up_to) = projection_rebuild_caught_up_to(
             pool,
             bounded_context,
-            &rebuild.projection.name,
+            &rebuild.projection_name,
             ProjectionRebuildStatus::Building,
         )
         .await?
         else {
             continue;
         };
-        if current.caught_up_to.unwrap_or(-1) == latest {
+        if caught_up_to.unwrap_or(-1) == latest {
             // A cheap fast-path filter, not the authoritative check
             // anymore (drift audit finding #6) - `promote_projection_rebuild`
             // re-verifies for real under its own lock, so a `false`
@@ -303,7 +247,7 @@ pub async fn catch_up_bounded_context(
             // lock) rather than something this caller needs to react to;
             // the next tick retries.
             let _ =
-                promote_projection_rebuild(pool, bounded_context, &rebuild.projection.name).await?;
+                promote_projection_rebuild(pool, bounded_context, &rebuild.projection_name).await?;
         }
     }
 
@@ -350,15 +294,6 @@ pub(super) struct CatchUpChunkFailure {
     pub(super) error: crate::error::Error,
 }
 
-/// One key's state while a chunk is folded: read and locked before the
-/// chunk's events are folded into it, written back once after.
-pub(super) struct CatchUpChunkState {
-    pub(super) as_of_sequence: i64,
-    pub(super) state: String,
-    pub(super) owner: Option<String>,
-    pub(super) folded: bool,
-}
-
 /// One projection or `building` rebuild a chunk folds into.
 pub(super) struct CatchUpChunkTarget<'a> {
     pub(super) name: &'a str,
@@ -367,9 +302,9 @@ pub(super) struct CatchUpChunkTarget<'a> {
     pub(super) locked: Option<i64>,
     /// `caught_up_to` once the chunk is folded.
     pub(super) position: Option<i64>,
-    /// Every key the chunk's events touch, in the order first touched.
+    /// Every key the chunk's events touch (sorted and deduplicated before locking).
     pub(super) keys: Vec<String>,
-    pub(super) states: std::collections::HashMap<String, CatchUpChunkState>,
+    pub(super) states: std::collections::HashMap<String, ProjectionFoldState>,
 }
 
 /// Folds `events` - a contiguous run of the bounded context's events,
@@ -402,8 +337,8 @@ pub(super) async fn fold_catch_up_chunk(
     bounded_context: &str,
     schema: &str,
     dispatcher: &dyn crate::plugin::ProjectionDispatcher,
-    projections: &[&Projection],
-    rebuilds: &[ProjectionRebuild],
+    projections: &[&ProjectionHeader],
+    rebuilds: &[BuildingProjectionRebuild],
     events: &[Event],
     previous: i64,
 ) -> Result<(), CatchUpChunkFailure> {
@@ -437,8 +372,8 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
     bounded_context: &str,
     schema: &str,
     dispatcher: &dyn crate::plugin::ProjectionDispatcher,
-    projections: &[&Projection],
-    rebuilds: &[ProjectionRebuild],
+    projections: &[&ProjectionHeader],
+    rebuilds: &[BuildingProjectionRebuild],
     events: &[Event],
     previous: i64,
     reached: &mut usize,
@@ -451,29 +386,30 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
 
     // Re-read under the lock, a projection already past the chunk, turned
     // sync or gone since the caller's snapshot is left alone.
-    let mut candidates: Vec<&Projection> = projections
+    let mut candidates: Vec<&ProjectionHeader> = projections
         .iter()
         .copied()
         .filter(|p| p.caught_up_to.unwrap_or(-1) < chunk_end)
         .collect();
     candidates.sort_by(|a, b| a.name.cmp(&b.name));
     for projection in candidates {
-        let current: Option<(Option<i64>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT caught_up_to, sync FROM {schema}.projections WHERE name = $1 \
-             FOR NO KEY UPDATE"
-        )))
-        .bind(&projection.name)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some((caught_up_to, false)) = current {
-            if live_fold_paused(&mut tx, bounded_context, &projection.name, dispatcher).await? {
-                continue;
-            }
+        let Some(locked) = lock_projection_and_check_paused(
+            &mut tx,
+            bounded_context,
+            &projection.name,
+            dispatcher,
+            false,
+        )
+        .await?
+        else {
+            continue;
+        };
+        if !locked.sync && !locked.live_fold_paused {
             targets.push(CatchUpChunkTarget {
                 name: &projection.name,
                 rebuild: false,
-                locked: caught_up_to,
-                position: caught_up_to,
+                locked: locked.caught_up_to,
+                position: locked.caught_up_to,
                 keys: Vec::new(),
                 states: std::collections::HashMap::new(),
             });
@@ -482,22 +418,22 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
 
     // docs/architecture.md §151: a rebuild promoted, gone or restarted
     // since the caller's snapshot is seen here, under its lock.
-    let mut candidates: Vec<&ProjectionRebuild> = rebuilds
+    let mut candidates: Vec<&BuildingProjectionRebuild> = rebuilds
         .iter()
         .filter(|r| r.caught_up_to.unwrap_or(-1) < chunk_end)
         .collect();
-    candidates.sort_by(|a, b| a.projection.name.cmp(&b.projection.name));
+    candidates.sort_by(|a, b| a.projection_name.cmp(&b.projection_name));
     for rebuild in candidates {
         let current: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT caught_up_to FROM {schema}.projection_rebuilds \
              WHERE projection_name = $1 AND status = 'building' FOR NO KEY UPDATE"
         )))
-        .bind(&rebuild.projection.name)
+        .bind(&rebuild.projection_name)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((caught_up_to,)) = current {
             targets.push(CatchUpChunkTarget {
-                name: &rebuild.projection.name,
+                name: &rebuild.projection_name,
                 rebuild: true,
                 locked: caught_up_to,
                 position: caught_up_to,
@@ -558,10 +494,11 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
         if target.keys.is_empty() {
             continue;
         }
+        target.keys.sort_unstable();
         let default_state_json = dispatcher
             .default_state(bounded_context, target.name)
             .unwrap_or_default();
-        target.states = lock_chunk_states(
+        target.states = lock_projection_states(
             &mut tx,
             schema,
             target.rebuild,
@@ -582,7 +519,7 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
                 .flatten(),
             event,
         );
-        fold_into_chunk_states(
+        fold_into_projection_states(
             dispatcher,
             bounded_context,
             target.name,
@@ -595,7 +532,8 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
     *reached = 0;
 
     for target in &targets {
-        write_chunk_states(&mut tx, schema, target.rebuild, target.name, &target.states).await?;
+        write_projection_states(&mut tx, schema, target.rebuild, target.name, &target.states)
+            .await?;
 
         if target.position == target.locked {
             continue;
@@ -628,134 +566,6 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
     Ok(())
 }
 
-/// Get-or-create-with-lock of every one of `keys` at once, in the order
-/// given - see `get_or_create_projection_state_for_update`. `rebuild`
-/// picks the `building` rebuild's state table instead of the live one.
-pub(super) async fn lock_chunk_states(
-    conn: &mut sqlx::PgConnection,
-    schema: &str,
-    rebuild: bool,
-    projection_name: &str,
-    keys: &[String],
-    default_state_json: &str,
-) -> crate::error::Result<std::collections::HashMap<String, CatchUpChunkState>> {
-    let rows: Vec<(String, i64, String)> = if rebuild {
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {schema}.projection_rebuild_state \
-             (projection_name, status, key, state, updated_at) \
-             SELECT $1, 'building', key, $3, now() FROM unnest($2::text[]) AS key \
-             ON CONFLICT (projection_name, status, key) DO UPDATE SET \
-             state = {schema}.projection_rebuild_state.state \
-             RETURNING key, as_of_sequence, state"
-        )))
-    } else {
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \
-             SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \
-             ON CONFLICT (projection_name, key) DO UPDATE SET \
-             state = {schema}.projection_state.state \
-             RETURNING key, as_of_sequence, state"
-        )))
-    }
-    .bind(projection_name)
-    .bind(keys)
-    .bind(default_state_json)
-    .fetch_all(&mut *conn)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(key, as_of_sequence, state)| {
-            let folded = CatchUpChunkState {
-                as_of_sequence,
-                state,
-                owner: None,
-                folded: false,
-            };
-            (key, folded)
-        })
-        .collect())
-}
-
-/// Folds `event` into each of `keys`' states, keeping the
-/// `as_of_sequence` guard (issue #25): another instance may have
-/// folded a row past `event` already. `owner` is the one `event` gives
-/// (`event_owner`).
-pub(super) fn fold_into_chunk_states(
-    dispatcher: &dyn crate::plugin::ProjectionDispatcher,
-    bounded_context: &str,
-    projection_name: &str,
-    states: &mut std::collections::HashMap<String, CatchUpChunkState>,
-    keys: &[String],
-    event: &Event,
-    owner: &Option<String>,
-) -> crate::error::Result<()> {
-    for key in keys {
-        let entry = states
-            .get_mut(key)
-            .expect("every planned key's row was just read");
-        if entry.as_of_sequence >= event.sequence {
-            continue;
-        }
-        if let Some(result) =
-            dispatcher.project(bounded_context, projection_name, &entry.state, event, key)
-        {
-            entry.state = result?;
-        }
-        entry.as_of_sequence = event.sequence;
-        if owner.is_some() {
-            entry.owner.clone_from(owner);
-        }
-        entry.folded = true;
-    }
-    Ok(())
-}
-
-/// Writes every folded one of `states` back in one statement. A `NULL`
-/// owner leaves the stored one as it is - see
-/// `apply_projection_fold_update`.
-pub(super) async fn write_chunk_states(
-    conn: &mut sqlx::PgConnection,
-    schema: &str,
-    rebuild: bool,
-    projection_name: &str,
-    states: &std::collections::HashMap<String, CatchUpChunkState>,
-) -> crate::error::Result<()> {
-    let mut keys = Vec::new();
-    let mut folded_states = Vec::new();
-    let mut owners = Vec::new();
-    let mut as_of_sequences = Vec::new();
-    for (key, folded) in states.iter().filter(|(_, s)| s.folded) {
-        keys.push(key.as_str());
-        folded_states.push(folded.state.as_str());
-        owners.push(folded.owner.as_deref());
-        as_of_sequences.push(folded.as_of_sequence);
-    }
-    if keys.is_empty() {
-        return Ok(());
-    }
-    let (table, extra_where) = if rebuild {
-        ("projection_rebuild_state", " AND s.status = 'building'")
-    } else {
-        ("projection_state", "")
-    };
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {schema}.{table} AS s SET state = u.state, \
-         owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \
-         updated_at = now() \
-         FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \
-         AS u(key, state, owner, as_of_sequence) \
-         WHERE s.projection_name = $1 AND s.key = u.key{extra_where}"
-    )))
-    .bind(projection_name)
-    .bind(&keys)
-    .bind(&folded_states)
-    .bind(&owners)
-    .bind(&as_of_sequences)
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
 /// `catch_up_bounded_context`'s own per-tick body for one async
 /// `Projection` whose `Projection::PARTITION_COUNT > 1` (issue
 /// #25's investigation, docs/architecture.md §50/§51 - see that
@@ -776,13 +586,17 @@ pub(super) async fn write_chunk_states(
 /// with no lease/heartbeat/expiry machinery needed since a dead
 /// instance just stops winning locks. **This lock is a pure
 /// work-avoidance optimization, not a correctness mechanism**: every
-/// fold below still goes through the exact same
-/// `get_or_create_projection_state_for_update` → `as_of_sequence` guard
-/// → `dispatcher.project()` → `apply_projection_fold_update` sequence
-/// the unpartitioned loop above uses, so even a hash disagreement
-/// between instances (a theoretical `hashtext` collision, or a rolling
-/// deploy briefly running two different `PARTITION_COUNT` values) could
-/// only ever cause wasted duplicate work, never a double-fold.
+/// fold below still goes through `lock_projection_states` →
+/// `as_of_sequence` guard → `dispatcher.project()` → single-write
+/// `write_projection_states` (`INSERT ... ON CONFLICT DO UPDATE` guarded
+/// by `as_of_sequence < EXCLUDED.as_of_sequence`), so even a hash
+/// disagreement between instances (a theoretical `hashtext` collision, or
+/// a rolling deploy briefly running two different `PARTITION_COUNT`
+/// values) could only ever cause wasted duplicate work, never a
+/// double-fold. Each partition transaction locks `{schema}.projections`
+/// with `FOR SHARE` (allowing concurrent partitions across instances
+/// while still excluding rebuild promotion (`FOR UPDATE NOWAIT`), rebuild
+/// staging (`FOR NO KEY UPDATE`), and metadata updates).
 ///
 /// One transaction per `(partition, tick)`, not per-event: a
 /// non-blocking lock re-acquired per event would force stopping at the
@@ -803,15 +617,19 @@ pub(super) async fn write_chunk_states(
 /// `becoming_sync` in `register_projection` ever stage one), not the
 /// sustained-throughput concern issue #25 is actually about.
 ///
-/// **Known accepted limitation**: after a rebuild promotes
-/// (`promote_projection_rebuild`), this projection's own
-/// `projection_partition_progress` rows can be stale relative to the
-/// freshly-jumped `projections.caught_up_to` the rebuild just set - the
-/// next tick(s) will re-scan the gap (capped, self-healing over a few
-/// ticks by `MAX_EVENTS_PER_PARTITION_TICK`) purely as wasted work,
-/// never a correctness risk, since `as_of_sequence` still skips every
-/// already-folded key/event pair it re-scans. Not worth promotion-side
-/// bookkeeping to close for what is a rare, self-correcting cost.
+/// **Post-promotion and raised-`PARTITION_COUNT` convergence**: when a
+/// projection is already caught up (`caught_up_to >= latest`, including in
+/// an empty bounded context where `projections.caught_up_to` stays `NULL`),
+/// the tick returns immediately without seeding, scanning, or updating
+/// `projection_partition_progress`. On active ticks, missing partition rows
+/// are seeded at `parent_caught_up` (so raising `PARTITION_COUNT` never
+/// replays history) and each partition's starting watermark is clamped to
+/// `stored.max(parent_caught_up)`. After `promote_projection_rebuild` raises
+/// `projections.caught_up_to` without deleting `projection_partition_progress`,
+/// any post-promotion re-scan is bounded to at most a single overlapping
+/// in-flight tick holding a pre-promotion header snapshot (rather than
+/// multi-hundred-tick catch-up stalls), and `as_of_sequence` still skips
+/// every already-folded key/event pair.
 #[allow(
     clippy::too_many_arguments,
     reason = "takes the engine's shared services (the pool, dispatchers and the like) as separate borrows, beside the call's own inputs"
@@ -821,24 +639,39 @@ pub(super) async fn catch_up_partitioned_projection(
     bounded_context: &str,
     schema: &str,
     dispatcher: &dyn crate::plugin::ProjectionDispatcher,
-    projection: &Projection,
+    projection: &ProjectionHeader,
     partition_count: u32,
     latest: i64,
 ) -> crate::error::Result<()> {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {schema}.projection_partition_progress \
-         (projection_name, partition_index, caught_up_to, updated_at) \
-         SELECT $1, gs, -1, now() FROM generate_series(0, $2::int - 1) AS gs \
-         ON CONFLICT (projection_name, partition_index) DO NOTHING"
-    )))
-    .bind(&projection.name)
-    .bind(partition_count as i32)
-    .execute(pool)
-    .await?;
+    let parent_caught_up = projection.caught_up_to.unwrap_or(-1);
+    if parent_caught_up >= latest {
+        return Ok(());
+    }
 
     let mut progress = list_projection_partition_progress(pool, schema, &projection.name).await?;
+    if (0..partition_count).any(|p| !progress.contains_key(&p)) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.projection_partition_progress \
+             (projection_name, partition_index, caught_up_to, updated_at) \
+             SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \
+             ON CONFLICT (projection_name, partition_index) DO NOTHING"
+        )))
+        .bind(&projection.name)
+        .bind(partition_count as i32)
+        .bind(parent_caught_up)
+        .execute(pool)
+        .await?;
+        progress = list_projection_partition_progress(pool, schema, &projection.name).await?;
+    }
+
+    let effective = |p: u32, map: &std::collections::HashMap<u32, i64>| {
+        map.get(&p)
+            .copied()
+            .unwrap_or(parent_caught_up)
+            .max(parent_caught_up)
+    };
     let min_caught_up = (0..partition_count)
-        .map(|p| progress.get(&p).copied().unwrap_or(-1))
+        .map(|p| effective(p, &progress))
         .min()
         .unwrap_or(latest);
 
@@ -867,18 +700,26 @@ pub(super) async fn catch_up_partitioned_projection(
             .flatten();
 
         for partition_index in 0..partition_count {
-            if progress.get(&partition_index).copied().unwrap_or(-1) >= batch_end {
+            if effective(partition_index, &progress) >= batch_end {
                 continue;
             }
 
             let mut tx = pool.begin().await?;
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE"
-            )))
-            .bind(&projection.name)
-            .execute(&mut *tx)
-            .await?;
-            if live_fold_paused(&mut tx, bounded_context, &projection.name, dispatcher).await? {
+            let Some(locked_projection) = lock_projection_and_check_paused(
+                &mut tx,
+                bounded_context,
+                &projection.name,
+                dispatcher,
+                true,
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            if locked_projection.sync
+                || locked_projection.live_fold_paused
+                || locked_projection.caught_up_to.unwrap_or(-1) >= batch_end
+            {
                 return Ok(());
             }
 
@@ -900,10 +741,11 @@ pub(super) async fn catch_up_partitioned_projection(
             }
 
             // Every key of this partition read and locked once, folded
-            // in memory, and written once (docs/architecture.md §197), as
-            // the unpartitioned chunk does (§182). Keys are locked in
-            // sorted order. The transaction was already all or nothing.
-            let after = progress.get(&partition_index).copied().unwrap_or(-1);
+            // in memory, and written once (docs/architecture.md §197, §276).
+            // Keys are locked in sorted order. The transaction was already
+            // all or nothing.
+            let after = effective(partition_index, &progress)
+                .max(locked_projection.caught_up_to.unwrap_or(-1));
             let mut planned: Vec<(&Event, Vec<String>)> = Vec::new();
             let mut keys: Vec<String> = Vec::new();
             for event in events.iter().filter(|e| e.sequence > after) {
@@ -921,7 +763,7 @@ pub(super) async fn catch_up_partitioned_projection(
             keys.sort_unstable();
             keys.dedup();
             if !keys.is_empty() {
-                let mut states = lock_chunk_states(
+                let mut states = lock_projection_states(
                     &mut tx,
                     schema,
                     false,
@@ -931,7 +773,7 @@ pub(super) async fn catch_up_partitioned_projection(
                 )
                 .await?;
                 for (event, event_keys) in &planned {
-                    fold_into_chunk_states(
+                    fold_into_projection_states(
                         dispatcher,
                         bounded_context,
                         &projection.name,
@@ -941,7 +783,7 @@ pub(super) async fn catch_up_partitioned_projection(
                         &event_owner(owner_tag_key, event),
                     )?;
                 }
-                write_chunk_states(&mut tx, schema, false, &projection.name, &states).await?;
+                write_projection_states(&mut tx, schema, false, &projection.name, &states).await?;
             }
             let this_partition_progress = after.max(batch_end);
 
@@ -982,7 +824,7 @@ pub(super) async fn catch_up_partitioned_projection(
     .bind(partition_count as i32)
     .fetch_one(pool)
     .await?;
-    if let Some(rolled_up) = rolled_up {
+    if let Some(rolled_up) = rolled_up.filter(|&r| r > parent_caught_up) {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {schema}.projections SET caught_up_to = $1 \
              WHERE name = $2 AND (caught_up_to IS NULL OR caught_up_to < $1)"
@@ -1100,7 +942,7 @@ pub(super) fn snapshot_tag_values<'e>(event: &'e Event, tag_key: &str) -> Vec<&'
 
 /// One snapshot row's state while a chunk is folded: read and locked
 /// before the chunk's events are folded into it, written back once after
-/// (docs/architecture.md §197).
+/// (docs/architecture.md §197, §276).
 pub(super) struct SnapshotChunkRow {
     pub(super) as_of_sequence: i64,
     pub(super) state: String,
@@ -1109,30 +951,32 @@ pub(super) struct SnapshotChunkRow {
     /// created or reset by this chunk - see [`refold_snapshot_histories`].
     /// The chunk's events up to it are already in `state`.
     pub(super) history_through: Option<i64>,
+    pub(super) folded: bool,
 }
 
 /// Folds the events of `events` past `after` into snapshot `name`'s rows,
 /// on `conn` - the caller's transaction, which it commits. `partition`,
 /// `(index, count)`, keeps only the tag values that hash to that
 /// partition. Exactly what folding them one event at a time did, with
-/// each row read and locked once and written once (docs/architecture.md
-/// §197):
+/// each existing row locked once and each modified row written once
+/// (docs/architecture.md §197, §276):
 ///
-/// 1. Every tag value the events touch is locked, or created, in one
-///    statement, sorted, so two instances' chunks lock them in the same
-///    order. A row at an older `Snapshot::VERSION` is reset as part of it,
-///    atomically, to the default state at `as_of_sequence` -1 - the
-///    "model changed" case `CommandType::decide_from_snapshot`'s own doc
-///    comment describes.
-/// 2. A row created or reset here (`as_of_sequence` -1) is refolded from
-///    its tag's whole history through its last event in the chunk - one
-///    paged read for every such row at once ([`refold_snapshot_histories`]).
-///    That's what folding the history at its first event and then each
-///    later event did.
+/// 1. Every existing row among the touched tag values is locked in sorted
+///    `tag_value` order (`SELECT ... ORDER BY tag_value FOR NO KEY UPDATE`).
+///    Absent keys and rows at a different `snapshot_version` are initialized
+///    in memory to the default state at `as_of_sequence = -1` - the "model
+///    changed" case `CommandType::decide_from_snapshot`'s own doc comment
+///    describes.
+/// 2. Any row at `as_of_sequence = -1` (new, version-reset, or retracted) is
+///    refolded from its tag's whole history through its last event in the
+///    chunk - one paged read for every such row at once
+///    ([`refold_snapshot_histories`]).
 /// 3. The rest are folded in memory, keeping the `as_of_sequence` guard.
-/// 4. Every folded row is written back in one `UPDATE ... FROM unnest`.
-///    A row's owner is the last owner tag a folded event carried; one no
-///    event gave an owner keeps the stored one.
+/// 4. Every folded row is written back in one `tag_value`-sorted
+///    `INSERT ... ON CONFLICT DO UPDATE` guarded by
+///    `snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version OR as_of_sequence < EXCLUDED.as_of_sequence`.
+///    Rows whose `as_of_sequence` was already `>= event.sequence` (with no
+///    version change or retraction) are left untouched (`folded = false`).
 ///
 /// `reached` is set to the index in `events` of the event a failing fold
 /// was folding, and left alone otherwise - see
@@ -1187,37 +1031,50 @@ pub(super) async fn fold_snapshot_chunk_in_tx(
     values.sort_unstable();
     values.dedup();
 
-    let locked: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {schema}.snapshots \
-            (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, updated_at) \
-         SELECT $1, $2, value, $4, -1, $5::jsonb, now() FROM unnest($3::text[]) AS value \
-         ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \
-            snapshot_version = $4, \
-            as_of_sequence = CASE WHEN {schema}.snapshots.snapshot_version = $4 \
-                THEN {schema}.snapshots.as_of_sequence ELSE -1 END, \
-            state = CASE WHEN {schema}.snapshots.snapshot_version = $4 \
-                THEN {schema}.snapshots.state ELSE $5::jsonb END \
-         RETURNING tag_value, as_of_sequence, state::text"
+    let locked: Vec<(String, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT tag_value, snapshot_version, as_of_sequence, state::text \
+         FROM {schema}.snapshots \
+         WHERE snapshot_name = $1 AND tag_key = $2 AND tag_value = ANY($3) \
+         ORDER BY tag_value FOR NO KEY UPDATE"
     )))
     .bind(name)
     .bind(tag_key)
     .bind(&values)
-    .bind(version)
-    .bind(&default_state_json)
     .fetch_all(&mut *conn)
     .await?;
-    let mut rows: std::collections::HashMap<String, SnapshotChunkRow> = locked
-        .into_iter()
-        .map(|(value, as_of_sequence, state)| {
-            let row = SnapshotChunkRow {
+
+    let mut rows: std::collections::HashMap<String, SnapshotChunkRow> =
+        std::collections::HashMap::with_capacity(values.len());
+    for (value, stored_version, as_of_sequence, state) in locked {
+        let row = if stored_version == version {
+            SnapshotChunkRow {
                 as_of_sequence,
                 state,
                 owner: None,
                 history_through: None,
-            };
-            (value, row)
-        })
-        .collect();
+                folded: false,
+            }
+        } else {
+            SnapshotChunkRow {
+                as_of_sequence: -1,
+                state: default_state_json.clone(),
+                owner: None,
+                history_through: None,
+                folded: false,
+            }
+        };
+        rows.insert(value, row);
+    }
+    for value in &values {
+        rows.entry((*value).to_owned())
+            .or_insert_with(|| SnapshotChunkRow {
+                as_of_sequence: -1,
+                state: default_state_json.clone(),
+                owner: None,
+                history_through: None,
+                folded: false,
+            });
+    }
 
     // A retraction this row hasn't seen yet: what it retracts may be in the
     // state, and a fold can't be undone, so the row starts over like a reset
@@ -1256,6 +1113,7 @@ pub(super) async fn fold_snapshot_chunk_in_tx(
             dispatcher,
             name,
             tag_key,
+            owner_tag_key,
             &default_state_json,
             &refold,
             &mut rows,
@@ -1270,45 +1128,68 @@ pub(super) async fn fold_snapshot_chunk_in_tx(
             .get_mut(*value)
             .expect("every planned value's row was just read");
         let refolded = row.history_through.is_some_and(|h| event.sequence <= h);
-        if !refolded {
-            // `as_of_sequence` guard (issue #25): another
-            // instance may have folded this row past `event` already.
-            if row.as_of_sequence >= event.sequence {
-                continue;
-            }
-            // A doubt carries its target's tags and leaves the state as it is
-            // (docs/architecture.md §236).
-            if !crate::retraction::is_doubt_event(event) {
-                if let Some(result) =
-                    dispatcher.fold_value(bounded_context, name, value, &row.state, event)
-                {
-                    row.state = result.inspect_err(|_| *reached = *index)?;
-                }
-            }
-            row.as_of_sequence = event.sequence;
+        if refolded {
+            continue;
         }
+        // `as_of_sequence` guard (issue #25): another
+        // instance may have folded this row past `event` already.
+        if row.as_of_sequence >= event.sequence {
+            continue;
+        }
+        // A doubt carries its target's tags and leaves the state as it is
+        // (docs/architecture.md §236).
+        if !crate::retraction::is_doubt_event(event) {
+            if let Some(result) =
+                dispatcher.fold_value(bounded_context, name, value, &row.state, event)
+            {
+                row.state = result.inspect_err(|_| *reached = *index)?;
+            }
+        }
+        row.as_of_sequence = event.sequence;
         if let Some(owner) = event_owner(owner_tag_key, event) {
             row.owner = Some(owner);
         }
+        row.folded = true;
     }
 
-    let mut written_values = Vec::new();
-    let mut states = Vec::new();
-    let mut owners = Vec::new();
-    let mut as_of_sequences = Vec::new();
-    for (value, row) in &rows {
-        written_values.push(value.as_str());
+    let mut to_write: Vec<(&str, &SnapshotChunkRow)> = rows
+        .iter()
+        .filter(|(_, row)| row.folded)
+        .map(|(value, row)| (value.as_str(), row))
+        .collect();
+    if to_write.is_empty() {
+        return Ok(());
+    }
+    to_write.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+    let mut written_values = Vec::with_capacity(to_write.len());
+    let mut states = Vec::with_capacity(to_write.len());
+    let mut owners = Vec::with_capacity(to_write.len());
+    let mut as_of_sequences = Vec::with_capacity(to_write.len());
+    for (value, row) in to_write {
+        written_values.push(value);
         states.push(row.state.as_str());
         owners.push(row.owner.as_deref());
         as_of_sequences.push(row.as_of_sequence);
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \
-         owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \
-         updated_at = now() \
+        "INSERT INTO {schema}.snapshots \
+            (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \
+         SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \
          FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \
-         AS u(tag_value, state, owner, as_of_sequence) \
-         WHERE s.snapshot_name = $1 AND s.tag_key = $2 AND s.tag_value = u.tag_value"
+             AS u(tag_value, state, owner, as_of_sequence) \
+         ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \
+             snapshot_version = EXCLUDED.snapshot_version, \
+             state = EXCLUDED.state, \
+             owner = CASE \
+                 WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \
+                 THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \
+                 ELSE EXCLUDED.owner \
+             END, \
+             as_of_sequence = EXCLUDED.as_of_sequence, \
+             updated_at = now() \
+         WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \
+             OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence"
     )))
     .bind(name)
     .bind(tag_key)
@@ -1403,6 +1284,7 @@ pub(super) async fn refold_snapshot_histories(
     dispatcher: &dyn crate::plugin::SnapshotDispatcher,
     name: &str,
     tag_key: &str,
+    owner_tag_key: Option<&str>,
     default_state_json: &str,
     refold: &std::collections::HashMap<&str, Vec<(i64, usize)>>,
     rows: &mut std::collections::HashMap<String, SnapshotChunkRow>,
@@ -1447,8 +1329,10 @@ pub(super) async fn refold_snapshot_histories(
     for (value, planned) in refold {
         let row = rows.get_mut(*value).expect("every refolded row was read");
         row.state = default_state_json.to_string();
+        row.owner = None;
         row.as_of_sequence = through_of(planned);
         row.history_through = Some(through_of(planned));
+        row.folded = true;
     }
 
     let mut after = -1;
@@ -1492,6 +1376,9 @@ pub(super) async fn refold_snapshot_histories(
                     dispatcher.fold_value(&bc.name, name, value, &row.state, event)
                 {
                     row.state = result.inspect_err(|_| *reached = index)?;
+                }
+                if let Some(owner) = event_owner(owner_tag_key, event) {
+                    row.owner = Some(owner);
                 }
             }
         }
@@ -1641,6 +1528,7 @@ pub async fn catch_up_snapshots(
     // separate *instances* racing for partitions, not from one
     // instance's own intra-tick fan-out.
     for (name, partition_count) in partitioned_snapshot_names {
+        let parent_caught_up_to = progress_from_db.get(name).copied();
         catch_up_partitioned_snapshot(
             pool,
             bounded_context,
@@ -1649,6 +1537,7 @@ pub async fn catch_up_snapshots(
             name,
             partition_count,
             latest,
+            parent_caught_up_to,
         )
         .await?;
     }
@@ -1671,12 +1560,11 @@ pub async fn catch_up_snapshots(
 /// `pg_try_advisory_xact_lock` per `(snapshot_name, partition)` per
 /// tick (`snapshot_partition_lock_key`), one transaction per
 /// `(partition, tick)`, `MAX_EVENTS_PER_PARTITION_TICK`-capped batches
-/// via the existing `list_events_for_bounded_context_from_limited`, and
-/// a monotonic-only rollup into `snapshot_progress.caught_up_to` (the
-/// single external source of truth, unchanged in shape - `Snapshot` has
-/// no GraphQL-exposed `caughtUpTo` field the way `Projection` does, but
-/// `resolve_snapshot_context`'s own correctness already depends on
-/// `snapshots.as_of_sequence` per row, untouched by any of this).
+/// via the existing `list_events_for_bounded_context_from_limited`, idle
+/// fast-path skipping when `parent_caught_up >= latest`, parent-seeded
+/// missing partition progress and `stored.max(parent_caught_up)` clamping
+/// for raised `PARTITION_COUNT` transitions, and a monotonic-only rollup into
+/// `snapshot_progress.caught_up_to` written only when `rolled_up > parent_caught_up`.
 #[allow(
     clippy::too_many_arguments,
     reason = "takes the engine's shared services (the pool, dispatchers and the like) as separate borrows, beside the call's own inputs"
@@ -1689,21 +1577,37 @@ pub(super) async fn catch_up_partitioned_snapshot(
     name: &str,
     partition_count: u32,
     latest: i64,
+    parent_caught_up_to: Option<i64>,
 ) -> crate::error::Result<()> {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {schema}.snapshot_partition_progress \
-         (snapshot_name, partition_index, caught_up_to, updated_at) \
-         SELECT $1, gs, -1, now() FROM generate_series(0, $2::int - 1) AS gs \
-         ON CONFLICT (snapshot_name, partition_index) DO NOTHING"
-    )))
-    .bind(name)
-    .bind(partition_count as i32)
-    .execute(pool)
-    .await?;
+    let parent_caught_up = parent_caught_up_to.unwrap_or(-1);
+    if parent_caught_up >= latest {
+        return Ok(());
+    }
 
     let mut progress = list_snapshot_partition_progress(pool, schema, name).await?;
+    if (0..partition_count).any(|p| !progress.contains_key(&p)) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.snapshot_partition_progress \
+             (snapshot_name, partition_index, caught_up_to, updated_at) \
+             SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \
+             ON CONFLICT (snapshot_name, partition_index) DO NOTHING"
+        )))
+        .bind(name)
+        .bind(partition_count as i32)
+        .bind(parent_caught_up)
+        .execute(pool)
+        .await?;
+        progress = list_snapshot_partition_progress(pool, schema, name).await?;
+    }
+
+    let effective = |p: u32, map: &std::collections::HashMap<u32, i64>| {
+        map.get(&p)
+            .copied()
+            .unwrap_or(parent_caught_up)
+            .max(parent_caught_up)
+    };
     let min_caught_up = (0..partition_count)
-        .map(|p| progress.get(&p).copied().unwrap_or(-1))
+        .map(|p| effective(p, &progress))
         .min()
         .unwrap_or(latest);
 
@@ -1730,7 +1634,7 @@ pub(super) async fn catch_up_partitioned_snapshot(
         let bc = require_bounded_context(pool, bounded_context).await?;
 
         for partition_index in 0..partition_count {
-            if progress.get(&partition_index).copied().unwrap_or(-1) >= batch_end {
+            if effective(partition_index, &progress) >= batch_end {
                 continue;
             }
 
@@ -1752,9 +1656,9 @@ pub(super) async fn catch_up_partitioned_snapshot(
             }
 
             // Every event of this partition in one fold, each row read
-            // and written once (docs/architecture.md §197). The
+            // and written once (docs/architecture.md §197, §276). The
             // transaction was already all or nothing.
-            let after = progress.get(&partition_index).copied().unwrap_or(-1);
+            let after = effective(partition_index, &progress);
             let mut reached = 0;
             fold_snapshot_chunk_in_tx(
                 &mut tx,
@@ -1802,7 +1706,7 @@ pub(super) async fn catch_up_partitioned_snapshot(
     .bind(partition_count as i32)
     .fetch_one(pool)
     .await?;
-    if let Some(rolled_up) = rolled_up {
+    if let Some(rolled_up) = rolled_up.filter(|&r| r > parent_caught_up) {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {schema}.snapshot_progress (snapshot_name, caught_up_to) \
              VALUES ($1, $2) \
@@ -1951,59 +1855,30 @@ pub(super) async fn fold_event_into_new_projection(
     // catch-up folds it at the same time; taking a state row first could
     // deadlock against a catch-up chunk holding the projection row
     // (§182).
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT 1 FROM {schema}.projections WHERE name = $1 FOR UPDATE"
-    )))
-    .bind(&projection.name)
-    .execute(&mut **tx)
-    .await?;
+    let Some(locked) =
+        lock_projection_and_check_paused(tx, bounded_context, &projection.name, dispatcher, false)
+            .await?
+    else {
+        return Err(crate::error::Error::row_not_found());
+    };
+    if locked.live_fold_paused {
+        return Err(crate::projections::Error::LiveFoldPaused(projection.name.clone()).into());
+    }
     let keys = dispatcher
         .keys(bounded_context, &projection.name, event)
         .unwrap_or_default();
-    for key in &keys {
-        // `as_of_sequence` guard - see `catch_up_bounded_context`'s
-        // identical comment. Two instances both registering the same
-        // brand-new projection (`register_projection`'s `existing = None`
-        // read-then-decide has no claim mechanism) fold the same history
-        // at once: whichever commits a key's row first, the other's own
-        // `RETURNING` here sees `as_of_sequence` already at
-        // `event.sequence` and skips instead of folding again.
-        let (as_of_sequence, current_state) = get_or_create_projection_state_for_update(
-            &mut **tx,
-            &schema,
-            &projection.name,
-            key,
-            default_state_json,
-        )
-        .await?;
-        if as_of_sequence >= event.sequence {
-            continue;
-        }
-
-        let new_state = match dispatcher.project(
-            bounded_context,
-            &projection.name,
-            &current_state,
-            event,
-            key,
-        ) {
-            Some(result) => result?,
-            None => current_state,
-        };
-
-        apply_projection_fold_update(
-            &mut **tx,
-            &schema,
-            "projection_state",
-            "",
-            &projection.name,
-            key,
-            &new_state,
-            owner_tag_key,
-            event,
-        )
-        .await?;
-    }
+    fold_single_event_into_projection_states(
+        tx,
+        &schema,
+        bounded_context,
+        &projection.name,
+        dispatcher,
+        default_state_json,
+        owner_tag_key,
+        &keys,
+        event,
+    )
+    .await?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {schema}.projections SET caught_up_to = $1 \

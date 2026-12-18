@@ -113,13 +113,13 @@ entry = [
   { path = "skilj-codegen/src/main.rs", lines = 324 },
   # An entry file since `sequence_pool` was split from it; below the size it
   # had before that split.
-  { path = "skilj-core/src/db/commands.rs", lines = 2587 },
+  { path = "skilj-core/src/db/commands.rs", lines = 2549 },
 ]
 file = [
   { path = "skilj/src/lib.rs", lines = 4262 },
   { path = "skilj-core/src/event_store/mod.rs", lines = 3334 },
-  { path = "skilj-core/src/db/commands.rs", lines = 2587 },
-  { path = "skilj-core/src/db/events.rs", lines = 2195 },
+  { path = "skilj-core/src/db/commands.rs", lines = 2549 },
+  { path = "skilj-core/src/db/events.rs", lines = 2180 },
   { path = "skilj-core/src/db/schema.rs", lines = 2010 },
 ]
 # Module names used in more than one place. `facet`: one idea seen from

@@ -545,3 +545,220 @@ fn an_event_a_sync_projection_this_instance_does_not_declare_consumes_is_refused
         assert_eq!(projection.caught_up_to, Some(seq));
     });
 }
+
+async fn one_conn_pool(pool: &Pool) -> Pool {
+    db::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap()
+}
+
+async fn table_stats(pool: &Pool, bc_name: &str, table: &str) -> (i64, i64, i64) {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .unwrap();
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT COALESCE(seq_scan, 0)::bigint + COALESCE(idx_scan, 0)::bigint, \
+         COALESCE(n_tup_ins, 0)::bigint, COALESCE(n_tup_upd, 0)::bigint \
+         FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2",
+    )
+    .bind(format!("bc_{bc_name}"))
+    .bind(table)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    row.unwrap_or((0, 0, 0))
+}
+
+struct SyncSingleWriteDispatcher;
+
+impl ProjectionDispatcher for SyncSingleWriteDispatcher {
+    fn keys(&self, bc: &str, projection_name: &str, event: &Event) -> Option<Vec<String>> {
+        match projection_name {
+            "DupKeys" => Some(vec!["dup".to_string(), "dup".to_string()]),
+            "OwnerPassThrough" => Some(vec![String::new()]),
+            _ => TestDispatcher.keys(bc, projection_name, event),
+        }
+    }
+
+    fn project(
+        &self,
+        bc: &str,
+        projection_name: &str,
+        state_json: &str,
+        event: &Event,
+        key: &str,
+    ) -> Option<skilj_core::error::Result<String>> {
+        match projection_name {
+            "DupKeys" => {
+                let current: i64 = state_json.parse().unwrap();
+                Some(Ok((current + 1).to_string()))
+            }
+            "OwnerPassThrough" => None,
+            _ => TestDispatcher.project(bc, projection_name, state_json, event, key),
+        }
+    }
+
+    fn default_state(&self, bc: &str, projection_name: &str) -> Option<String> {
+        match projection_name {
+            "DupKeys" => Some("0".to_string()),
+            "OwnerPassThrough" => Some("init".to_string()),
+            _ => TestDispatcher.default_state(bc, projection_name),
+        }
+    }
+
+    fn owner_tag_key(&self, bc: &str, projection_name: &str) -> Option<Option<&'static str>> {
+        match projection_name {
+            "DupKeys" => Some(None),
+            "OwnerPassThrough" => Some(Some("company")),
+            _ => TestDispatcher.owner_tag_key(bc, projection_name),
+        }
+    }
+}
+
+#[test]
+fn sync_single_event_folds_are_single_write_per_modified_key() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = one_conn_pool(&pool).await;
+        let bc = seed_bounded_context(&pool1).await;
+        let et_transfer = EventType {
+            bounded_context: bc.clone(),
+            name: "Transferred".to_string(),
+            schema: r#"{"properties":{"from":{"type":"string"},"to":{"type":"string"},"amount":{"type":"number"}}}"#.to_string(),
+            schema_version: 1,
+            tag_mappings: Vec::new(),
+            owner_tag_key: None,
+            sensitive_fields: Vec::new(),
+            private_fields: Vec::new(),
+            blob_fields: Vec::new(),
+            external_creation_allowed: true,
+            direct_creation_allowed: true,
+            system_triggered_allowed: false,
+            system_triggered_schedule: None,
+            missed_occurrence_policy: None,
+            schedule_position: None,
+            last_fired_at: None,
+            event_read_allowed: true,
+        };
+        db::upsert_event_type(&pool1, &et_transfer).await.unwrap();
+        seed_sync_projection(&pool1, &bc, "TransferBalances", vec![et_transfer.clone()]).await;
+
+        let insert_with = |e: Event| {
+            let pool1 = pool1.clone();
+            async move {
+                db::insert_event_and_update_sync_projections(
+                    &pool1,
+                    &e,
+                    None,
+                    &SyncSingleWriteDispatcher,
+                    &[],
+                    &skilj_core::event_store::EventBroadcaster::new(16),
+                    &skilj_core::event_cache::EventCache::new(1000),
+                )
+                .await
+                .unwrap();
+            }
+        };
+
+        // 1. Multi-key new rows: 2 inserts, 0 updates
+        let seq0 = db::next_sequence(&pool1, &bc.name).await.unwrap();
+        let mut e0 = event(&bc, &et_transfer, seq0, 0);
+        e0.payload = r#"{"from":"alice","to":"bob","amount":15}"#.to_string();
+        let before = table_stats(&pool1, &bc.name, "projection_state").await;
+        insert_with(e0).await;
+        let after = table_stats(&pool1, &bc.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (2, 0));
+
+        // 2. Multi-key existing rows: 0 inserts, 2 updates, ctid advances by 1 slot
+        let schema = format!("\"bc_{}\"", bc.name);
+        let ctid_alice_0: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'TransferBalances' AND key = 'alice'"
+        )))
+        .fetch_one(&pool1)
+        .await
+        .unwrap();
+        let seq1 = db::next_sequence(&pool1, &bc.name).await.unwrap();
+        let mut e1 = event(&bc, &et_transfer, seq1, 0);
+        e1.payload = r#"{"from":"alice","to":"bob","amount":5}"#.to_string();
+        let before = table_stats(&pool1, &bc.name, "projection_state").await;
+        insert_with(e1).await;
+        let after = table_stats(&pool1, &bc.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 2));
+        let ctid_alice_1: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'TransferBalances' AND key = 'alice'"
+        )))
+        .fetch_one(&pool1)
+        .await
+        .unwrap();
+        assert_ne!(ctid_alice_0, ctid_alice_1);
+
+        // 3. Duplicate key in one event + project() returning None + owner preservation
+        let bc2 = seed_bounded_context(&pool1).await;
+        let et2 = seed_event_type(&pool1, &bc2, "MoneyDeposited").await;
+        seed_sync_projection(&pool1, &bc2, "DupKeys", vec![et2.clone()]).await;
+        seed_sync_projection(&pool1, &bc2, "OwnerPassThrough", vec![et2.clone()]).await;
+
+        let seq_a = db::next_sequence(&pool1, &bc2.name).await.unwrap();
+        let mut ea = event(&bc2, &et2, seq_a, 1);
+        ea.tags.push(skilj_core::shared::Tag {
+            key: "company".to_string(),
+            value: Some("acme".to_string()),
+        });
+        let before = table_stats(&pool1, &bc2.name, "projection_state").await;
+        db::insert_event_and_update_sync_projections(
+            &pool1,
+            &ea,
+            None,
+            &SyncSingleWriteDispatcher,
+            &[],
+            &skilj_core::event_store::EventBroadcaster::new(16),
+            &skilj_core::event_cache::EventCache::new(1000),
+        )
+        .await
+        .unwrap();
+        let after = table_stats(&pool1, &bc2.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (2, 0));
+        assert_eq!(
+            db::get_projection_state(&pool1, &bc2.name, "DupKeys", "dup")
+                .await
+                .unwrap(),
+            Some("1".to_string()),
+            "duplicate key in one event must fold only once"
+        );
+
+        let seq_b = db::next_sequence(&pool1, &bc2.name).await.unwrap();
+        let eb = event(&bc2, &et2, seq_b, 1);
+        let before = table_stats(&pool1, &bc2.name, "projection_state").await;
+        db::insert_event_and_update_sync_projections(
+            &pool1,
+            &eb,
+            None,
+            &SyncSingleWriteDispatcher,
+            &[],
+            &skilj_core::event_store::EventBroadcaster::new(16),
+            &skilj_core::event_cache::EventCache::new(1000),
+        )
+        .await
+        .unwrap();
+        let after = table_stats(&pool1, &bc2.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 2));
+        assert_eq!(
+            db::get_projection_state(&pool1, &bc2.name, "DupKeys", "dup")
+                .await
+                .unwrap(),
+            Some("2".to_string())
+        );
+        let pass_row = db::get_stored_projection_row(&pool1, &bc2.name, "OwnerPassThrough", "")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pass_row.state, "init");
+        assert_eq!(pass_row.owner.as_deref(), Some("acme"));
+        assert_eq!(pass_row.as_of_sequence, seq_b);
+    });
+}
