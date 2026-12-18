@@ -197,7 +197,7 @@ pub async fn build(
         if visible.is_some_and(|visible| !visible.contexts.contains(&bc.name)) {
             continue;
         }
-        let projections = match db::list_projections_for_bounded_context(pool, &bc.name).await {
+        let projections = match db::list_projection_headers(pool, &bc.name).await {
             Ok(projections) => projections,
             // docs/architecture.md §157: deleted since the listing above.
             Err(_) if db::get_bounded_context(pool, &bc.name).await?.is_none() => continue,

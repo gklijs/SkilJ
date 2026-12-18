@@ -354,3 +354,23 @@ generalized `pg_class` array query and `Option::map_or` predicate formatting in
 potential panics, not a claim that they cannot occur; no production `unwrap`,
 `expect`, unchecked indexing or unsafe code is added. Tool, configuration,
 lockfile and the 3,354 analysis gaps are unchanged.
+
+Issue #273's projection and snapshot hot-path optimization review and re-record
+the baseline: 158 finding identities new, 171 gone, 7,236 to 7,215 potential panic
+occurrences. The new paths are `ProjectionHeader` / batched
+`consumed_event_types` queries, `lock_projection_and_check_paused`, and shared
+`lock_projection_states` / `write_projection_states` helpers in
+`db/projection_records.rs`, plus single-write sync and snapshot fold SQLx
+queries, `with_capacity` / `HashMap` / `Vec` drops, `sort_unstable`, and
+`Transaction::deref_mut` in `db/projection_consumers.rs`, `db/commands.rs`, and
+`db/events.rs`. These remain potential panics, not a claim that they cannot
+occur; no production `unwrap`, `expect`, unchecked indexing or unsafe code is
+added. Tool, configuration, lockfile and the 3,354 analysis gaps are unchanged.
+
+The deadlock fix that follows it (docs/architecture.md §276) names
+`{schema}.event_types` before the consumed-event-types junction table in
+`load_consumed_event_types` and `rebuild_consumed_event_types`. Only the
+statement text changed, so the six findings on those queries (three
+`sqlx::query_as`, three `bind`) are re-keyed one for one to the new source
+spans. No finding is added or removed; tool, configuration, lockfile and
+analysis gaps are unchanged.

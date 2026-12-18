@@ -86,7 +86,7 @@ pub fn projection_updates_field(n: &Naming) -> SubscriptionField {
                 // the first push) - not otherwise used here, `keys()`
                 // below takes bounded_context/name as plain strings, not
                 // this struct.
-                skilj_core::db::get_projection(&state.pool, &bounded_context_name, &name)
+                skilj_core::db::get_projection_header(&state.pool, &bounded_context_name, &name)
                     .await
                     .map_err(to_graphql_error)?
                     .ok_or_else(|| not_found("Projection", &name))?;

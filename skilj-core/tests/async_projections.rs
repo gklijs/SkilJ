@@ -2019,3 +2019,1131 @@ fn a_schema_mismatch_stays_paused_after_discarding_the_rebuild() {
         );
     });
 }
+
+fn fnv_partition(key: &str, partition_count: u32) -> u32 {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x100000001b3;
+    let mut hash = FNV_OFFSET_BASIS;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    (hash % u64::from(partition_count)) as u32
+}
+
+fn key_for_partition(target_partition: u32, partition_count: u32) -> String {
+    (0..)
+        .map(|i| format!("acc-{i}"))
+        .find(|key| fnv_partition(key, partition_count) == target_partition)
+        .expect("always finds a key for every partition")
+}
+
+async fn one_conn_pool(pool: &Pool) -> Pool {
+    db::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap()
+}
+
+async fn table_stats(pool: &Pool, bc_name: &str, table: &str) -> (i64, i64, i64) {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .unwrap();
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT COALESCE(seq_scan, 0)::bigint + COALESCE(idx_scan, 0)::bigint, \
+         COALESCE(n_tup_ins, 0)::bigint, COALESCE(n_tup_upd, 0)::bigint \
+         FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2",
+    )
+    .bind(format!("bc_{bc_name}"))
+    .bind(table)
+    .fetch_optional(pool)
+    .await
+    .unwrap();
+    row.unwrap_or((0, 0, 0))
+}
+
+struct BlockingPartitionDispatcher {
+    target_key: String,
+    armed: std::sync::atomic::AtomicBool,
+    arrived: (std::sync::Mutex<bool>, std::sync::Condvar),
+    release: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
+
+impl BlockingPartitionDispatcher {
+    fn new(target_key: String) -> Self {
+        Self {
+            target_key,
+            armed: std::sync::atomic::AtomicBool::new(true),
+            arrived: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+            release: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+        }
+    }
+
+    fn wait_until_arrived(&self) {
+        let (lock, cvar) = &self.arrived;
+        let guard = lock.lock().unwrap();
+        let (guard, result) = cvar
+            .wait_timeout_while(guard, std::time::Duration::from_secs(10), |arrived| {
+                !*arrived
+            })
+            .unwrap();
+        assert!(!result.timed_out() && *guard, "p0 never entered project()");
+    }
+
+    fn release(&self) {
+        let (lock, cvar) = &self.release;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+}
+
+impl ProjectionDispatcher for BlockingPartitionDispatcher {
+    fn live_fold_compatible(&self, _bounded_context: &str, _projection_name: &str) -> bool {
+        true
+    }
+
+    fn keys(&self, bc: &str, name: &str, event: &Event) -> Option<Vec<String>> {
+        TestDispatcher.keys(bc, name, event)
+    }
+
+    fn project(
+        &self,
+        bc: &str,
+        name: &str,
+        state: &str,
+        event: &Event,
+        key: &str,
+    ) -> Option<skilj_core::error::Result<String>> {
+        if name == "PartitionedAccountBalances"
+            && key == self.target_key
+            && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            {
+                let (lock, cvar) = &self.arrived;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+            }
+            tokio::task::block_in_place(|| {
+                let (lock, cvar) = &self.release;
+                let guard = lock.lock().unwrap();
+                let (_guard, timeout) = cvar
+                    .wait_timeout_while(guard, std::time::Duration::from_secs(15), |released| {
+                        !*released
+                    })
+                    .unwrap();
+                assert!(!timeout.timed_out(), "timed out waiting for release");
+            });
+        }
+        TestDispatcher.project(bc, name, state, event, key)
+    }
+
+    fn default_state(&self, bc: &str, name: &str) -> Option<String> {
+        TestDispatcher.default_state(bc, name)
+    }
+
+    fn owner_tag_key(&self, bc: &str, name: &str) -> Option<Option<&'static str>> {
+        TestDispatcher.owner_tag_key(bc, name)
+    }
+
+    fn partition_count(&self, bc: &str, name: &str) -> Option<u32> {
+        TestDispatcher.partition_count(bc, name)
+    }
+}
+
+#[test]
+fn partitioned_for_share_allows_concurrent_partitions_while_blocking_promotion_and_metadata_updates(
+) {
+    let Some(shared_pool) = runtime().block_on(test_pool()) else {
+        return;
+    };
+    let dedicated_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    dedicated_rt.block_on(async {
+        let pool = db::PgPoolOptions::new()
+            .max_connections(10)
+            .connect_with((*shared_pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc, "MoneyDeposited").await;
+        let projection =
+            seed_async_projection(&pool, &bc, "PartitionedAccountBalances", vec![et.clone()]).await;
+
+        let key_p0 = key_for_partition(0, 4);
+        let key_p1 = key_for_partition(1, 4);
+        insert_keyed_event(&pool, &bc, &et, &key_p0, 10).await;
+        insert_keyed_event(&pool, &bc, &et, &key_p1, 20).await;
+
+        let blocker = std::sync::Arc::new(BlockingPartitionDispatcher::new(key_p0.clone()));
+        let p0_task = tokio::spawn({
+            let pool = pool.clone();
+            let bc_name = bc.name.clone();
+            let blocker = blocker.clone();
+            async move { db::catch_up_bounded_context(&pool, &bc_name, &*blocker).await }
+        });
+
+        tokio::task::spawn_blocking({
+            let blocker = blocker.clone();
+            move || blocker.wait_until_arrived()
+        })
+        .await
+        .unwrap();
+
+        // (a) Concurrent catch-up acquires FOR SHARE without blocking and folds p1 immediately.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            db::catch_up_bounded_context(&pool, &bc.name, &TestDispatcher),
+        )
+        .await
+        .expect("concurrent catch_up_bounded_context blocked behind p0 FOR SHARE")
+        .unwrap();
+        assert_eq!(
+            db::get_projection_state(&pool, &bc.name, "PartitionedAccountBalances", &key_p1)
+                .await
+                .unwrap(),
+            Some("20".to_string())
+        );
+
+        // (b) Exclusive promote_projection_rebuild (FOR UPDATE NOWAIT) immediately returns Ok(false).
+        let promoted = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            db::promote_projection_rebuild(&pool, &bc.name, "PartitionedAccountBalances"),
+        )
+        .await
+        .expect("promote_projection_rebuild did not return immediately under FOR UPDATE NOWAIT")
+        .unwrap();
+        assert!(!promoted);
+
+        // (c) upsert_projection_rebuild (FOR NO KEY UPDATE) and metadata UPDATE both block on FOR SHARE.
+        let pending_rebuild = ProjectionRebuild {
+            projection: projection.clone(),
+            schema: projection.schema.clone(),
+            schema_version: 2,
+            consumed_event_types: vec![et.clone()],
+            sync: false,
+            caught_up_to: None,
+            status: ProjectionRebuildStatus::Pending,
+        };
+        let upsert_task = tokio::spawn({
+            let pool = pool.clone();
+            async move { db::upsert_projection_rebuild(&pool, &pending_rebuild).await }
+        });
+        let schema = format!("\"bc_{}\"", bc.name);
+        let meta_task = tokio::spawn({
+            let pool = pool.clone();
+            let schema = schema.clone();
+            async move {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE {schema}.projections SET schema_version = schema_version \
+                     WHERE name = 'PartitionedAccountBalances'"
+                )))
+                .execute(&pool)
+                .await
+                .map(|_| ())
+            }
+        });
+
+        let waiting = format!("%{}%", bc.name);
+        for attempt in 0.. {
+            let (blocked,): (i64,) = sqlx::query_as(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE state = 'active' AND wait_event_type = 'Lock' AND query LIKE $1",
+            )
+            .bind(&waiting)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if blocked >= 2 {
+                break;
+            }
+            assert!(
+                attempt < 500,
+                "rebuild staging / metadata update never blocked on FOR SHARE"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        blocker.release();
+        p0_task.await.unwrap().unwrap();
+        upsert_task.await.unwrap().unwrap();
+        meta_task.await.unwrap().unwrap();
+
+        assert_eq!(
+            db::get_projection_state(&pool, &bc.name, "PartitionedAccountBalances", &key_p0)
+                .await
+                .unwrap(),
+            Some("10".to_string())
+        );
+        assert!(db::get_projection_rebuild(
+            &pool,
+            &bc.name,
+            "PartitionedAccountBalances",
+            ProjectionRebuildStatus::Pending
+        )
+        .await
+        .unwrap()
+        .is_some());
+    });
+}
+
+struct PausedPartitionedDispatcher;
+
+impl ProjectionDispatcher for PausedPartitionedDispatcher {
+    fn keys(&self, bc: &str, name: &str, event: &Event) -> Option<Vec<String>> {
+        TestDispatcher.keys(bc, name, event)
+    }
+
+    fn project(
+        &self,
+        bc: &str,
+        name: &str,
+        state: &str,
+        event: &Event,
+        key: &str,
+    ) -> Option<skilj_core::error::Result<String>> {
+        TestDispatcher.project(bc, name, state, event, key)
+    }
+
+    fn default_state(&self, bc: &str, name: &str) -> Option<String> {
+        TestDispatcher.default_state(bc, name)
+    }
+
+    fn owner_tag_key(&self, bc: &str, name: &str) -> Option<Option<&'static str>> {
+        TestDispatcher.owner_tag_key(bc, name)
+    }
+
+    fn partition_count(&self, bc: &str, name: &str) -> Option<u32> {
+        TestDispatcher.partition_count(bc, name)
+    }
+}
+
+#[test]
+fn partitioned_staged_rebuild_pauses_live_fold_even_without_state_schema() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc, "MoneyDeposited").await;
+        seed_async_projection(&pool, &bc, "PartitionedAccountBalances", vec![et.clone()]).await;
+        let key_p0 = key_for_partition(0, 4);
+        insert_keyed_event(&pool, &bc, &et, &key_p0, 20).await;
+
+        db::catch_up_bounded_context(&pool, &bc.name, &PausedPartitionedDispatcher)
+            .await
+            .unwrap();
+        let live = db::get_projection(&pool, &bc.name, "PartitionedAccountBalances")
+            .await
+            .unwrap()
+            .unwrap();
+
+        db::upsert_projection_rebuild(
+            &pool,
+            &ProjectionRebuild {
+                projection: live.clone(),
+                schema: live.schema.clone(),
+                schema_version: live.schema_version + 1,
+                consumed_event_types: live.consumed_event_types.clone(),
+                sync: false,
+                caught_up_to: None,
+                status: ProjectionRebuildStatus::Pending,
+            },
+        )
+        .await
+        .unwrap();
+
+        insert_keyed_event(&pool, &bc, &et, &key_p0, 5).await;
+        db::catch_up_bounded_context(&pool, &bc.name, &PausedPartitionedDispatcher)
+            .await
+            .unwrap();
+        assert_eq!(
+            db::get_projection_state(&pool, &bc.name, "PartitionedAccountBalances", &key_p0)
+                .await
+                .unwrap(),
+            Some("20".to_string())
+        );
+        assert_eq!(
+            db::get_projection(&pool, &bc.name, "PartitionedAccountBalances")
+                .await
+                .unwrap()
+                .unwrap()
+                .caught_up_to,
+            live.caught_up_to
+        );
+
+        db::catch_up_bounded_context(&pool, &bc.name, &TestDispatcher)
+            .await
+            .unwrap();
+        assert_eq!(
+            db::get_projection_state(&pool, &bc.name, "PartitionedAccountBalances", &key_p0)
+                .await
+                .unwrap(),
+            Some("25".to_string())
+        );
+    });
+}
+
+#[test]
+fn partitioned_and_sync_folds_blocked_behind_rebuild_staging_observe_newly_committed_rebuild() {
+    use skilj_core::error::SkiljRejection;
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc, "MoneyDeposited").await;
+        seed_async_projection(&pool, &bc, "PartitionedAccountBalances", vec![et.clone()]).await;
+        let sync_proj = Projection {
+            bounded_context: bc.clone(),
+            name: "AccountBalance".to_string(),
+            schema: r#"{"properties":{}}"#.to_string(),
+            schema_version: 1,
+            consumed_event_types: vec![et.clone()],
+            sync: true,
+            caught_up_to: None,
+            owner_tag_key: None,
+            requires_capability: None,
+        };
+        db::upsert_projection(&pool, &sync_proj).await.unwrap();
+
+        let key_p0 = key_for_partition(0, 4);
+        insert_keyed_event(&pool, &bc, &et, &key_p0, 20).await;
+        db::catch_up_bounded_context(&pool, &bc.name, &PausedPartitionedDispatcher)
+            .await
+            .unwrap();
+        insert_keyed_event(&pool, &bc, &et, &key_p0, 5).await;
+
+        let schema = format!("\"bc_{}\"", bc.name);
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT 1 FROM {schema}.projections \
+             WHERE name IN ('AccountBalance', 'PartitionedAccountBalances') \
+             ORDER BY name FOR NO KEY UPDATE"
+        )))
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.projection_rebuilds \
+             (projection_name, schema, schema_version, sync, caught_up_to, status) \
+             VALUES ('PartitionedAccountBalances', $1, 2, false, NULL, 'pending'), \
+                    ('AccountBalance', $1, 2, true, NULL, 'pending')"
+        )))
+        .bind("{}")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+        let async_task = tokio::spawn({
+            let pool = pool.clone();
+            let bc_name = bc.name.clone();
+            async move {
+                db::catch_up_bounded_context(&pool, &bc_name, &PausedPartitionedDispatcher).await
+            }
+        });
+        let sync_task = tokio::spawn({
+            let pool = pool.clone();
+            let bc = bc.clone();
+            let et = et.clone();
+            async move {
+                let mut tx = pool.begin().await.unwrap();
+                let seq = db::next_sequence(&mut *tx, &bc.name).await.unwrap();
+                let e = event(&bc, &et, seq, 5);
+                let sync_projections = db::sync_projection_names(&mut tx, &bc.name).await.unwrap();
+                db::insert_event_and_update_sync_projections_in_tx(
+                    &mut tx,
+                    &e,
+                    None,
+                    &PausedPartitionedDispatcher,
+                    &[],
+                    &sync_projections,
+                )
+                .await
+            }
+        });
+
+        let waiting = format!("%{}%", bc.name);
+        for attempt in 0.. {
+            let (blocked,): (i64,) = sqlx::query_as(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE state = 'active' AND wait_event_type = 'Lock' AND query LIKE $1",
+            )
+            .bind(&waiting)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if blocked >= 2 {
+                break;
+            }
+            assert!(
+                attempt < 500,
+                "partitioned/sync folds never waited on staging lock"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        skilj_core::db::commit(blocker).await.unwrap();
+        async_task.await.unwrap().unwrap();
+        let sync_err = sync_task.await.unwrap().expect_err(
+            "sync write must observe newly committed rebuild and fail with live_fold_paused",
+        );
+        assert_eq!(sync_err.code(), "live_fold_paused");
+        assert_eq!(
+            db::get_projection_state(&pool, &bc.name, "PartitionedAccountBalances", &key_p0)
+                .await
+                .unwrap(),
+            Some("20".to_string()),
+            "partitioned fold must not fold live after observing newly committed rebuild"
+        );
+    });
+}
+
+#[test]
+fn partitioned_projection_skips_cleanly_if_flipped_to_sync_before_for_share() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc, "MoneyDeposited").await;
+        seed_async_projection(&pool, &bc, "PartitionedAccountBalances", vec![et.clone()]).await;
+        let key_p0 = key_for_partition(0, 4);
+        insert_keyed_event(&pool, &bc, &et, &key_p0, 10).await;
+
+        let schema = format!("\"bc_{}\"", bc.name);
+        let mut flipper = pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT 1 FROM {schema}.projections WHERE name = 'PartitionedAccountBalances' FOR UPDATE"
+        )))
+        .execute(&mut *flipper)
+        .await
+        .unwrap();
+
+        let catch_up = tokio::spawn({
+            let pool = pool.clone();
+            let bc_name = bc.name.clone();
+            async move { db::catch_up_bounded_context(&pool, &bc_name, &TestDispatcher).await }
+        });
+
+        let waiting = format!("%{}%", bc.name);
+        for attempt in 0.. {
+            let (blocked,): (i64,) = sqlx::query_as(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE state = 'active' AND wait_event_type = 'Lock' AND query LIKE $1",
+            )
+            .bind(&waiting)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if blocked >= 1 {
+                break;
+            }
+            assert!(attempt < 500, "catch-up never waited on projections lock");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.projections SET sync = true WHERE name = 'PartitionedAccountBalances'"
+        )))
+        .execute(&mut *flipper)
+        .await
+        .unwrap();
+        skilj_core::db::commit(flipper).await.unwrap();
+
+        catch_up.await.unwrap().unwrap();
+        assert_eq!(
+            db::get_projection_state(&pool, &bc.name, "PartitionedAccountBalances", &key_p0)
+                .await
+                .unwrap(),
+            None
+        );
+    });
+}
+
+struct ConfigurablePartitionDispatcher {
+    count: u32,
+}
+
+impl ProjectionDispatcher for ConfigurablePartitionDispatcher {
+    fn live_fold_compatible(&self, _bounded_context: &str, _projection_name: &str) -> bool {
+        true
+    }
+
+    fn keys(&self, bc: &str, name: &str, event: &Event) -> Option<Vec<String>> {
+        TestDispatcher.keys(bc, name, event)
+    }
+
+    fn project(
+        &self,
+        bc: &str,
+        name: &str,
+        state: &str,
+        event: &Event,
+        key: &str,
+    ) -> Option<skilj_core::error::Result<String>> {
+        TestDispatcher.project(bc, name, state, event, key)
+    }
+
+    fn default_state(&self, bc: &str, name: &str) -> Option<String> {
+        TestDispatcher.default_state(bc, name)
+    }
+
+    fn owner_tag_key(&self, bc: &str, name: &str) -> Option<Option<&'static str>> {
+        TestDispatcher.owner_tag_key(bc, name)
+    }
+
+    fn partition_count(&self, _bounded_context: &str, projection_name: &str) -> Option<u32> {
+        (projection_name == "PartitionedAccountBalances").then_some(self.count)
+    }
+}
+
+#[test]
+fn partitioned_projection_idle_fast_path_and_convergence() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = one_conn_pool(&pool).await;
+        let bc = seed_bounded_context(&pool1).await;
+        let et = seed_event_type(&pool1, &bc, "MoneyDeposited").await;
+        let projection =
+            seed_async_projection(&pool1, &bc, "PartitionedAccountBalances", vec![et.clone()])
+                .await;
+
+        // 1. Empty context: 0 scans/writes on projection_partition_progress, caught_up_to stays NULL.
+        let before_prog = table_stats(&pool1, &bc.name, "projection_partition_progress").await;
+        let before_proj = table_stats(&pool1, &bc.name, "projections").await;
+        for _ in 0..3 {
+            db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+                .await
+                .unwrap();
+        }
+        let after_prog = table_stats(&pool1, &bc.name, "projection_partition_progress").await;
+        let after_proj = table_stats(&pool1, &bc.name, "projections").await;
+        assert_eq!(after_prog, before_prog, "idle empty context touched partition progress");
+        assert_eq!(after_proj.2, before_proj.2, "idle empty context updated projections");
+        assert_eq!(
+            db::get_projection(&pool1, &bc.name, "PartitionedAccountBalances")
+                .await
+                .unwrap()
+                .unwrap()
+                .caught_up_to,
+            None
+        );
+
+        // 2. Fold an event, then verify idle ticks skip cleanly.
+        let key_p0 = key_for_partition(0, 4);
+        let first_seq = insert_keyed_event(&pool1, &bc, &et, &key_p0, 10).await;
+        db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+            .await
+            .unwrap();
+        assert_eq!(
+            db::get_projection(&pool1, &bc.name, "PartitionedAccountBalances")
+                .await
+                .unwrap()
+                .unwrap()
+                .caught_up_to,
+            Some(first_seq)
+        );
+        let before_prog = table_stats(&pool1, &bc.name, "projection_partition_progress").await;
+        let before_proj = table_stats(&pool1, &bc.name, "projections").await;
+        for _ in 0..3 {
+            db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+                .await
+                .unwrap();
+        }
+        let after_prog = table_stats(&pool1, &bc.name, "projection_partition_progress").await;
+        let after_proj = table_stats(&pool1, &bc.name, "projections").await;
+        assert_eq!(after_prog, before_prog, "caught-up idle tick touched partition progress");
+        assert_eq!(after_proj.2, before_proj.2, "caught-up idle tick updated projections");
+
+        // 3. Lagging parent rollup converges when all partition progress rows already equal latest.
+        let schema = format!("\"bc_{}\"", bc.name);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.projections SET caught_up_to = NULL WHERE name = 'PartitionedAccountBalances'"
+        )))
+        .execute(&pool1)
+        .await
+        .unwrap();
+        db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+            .await
+            .unwrap();
+        assert_eq!(
+            db::get_projection(&pool1, &bc.name, "PartitionedAccountBalances")
+                .await
+                .unwrap()
+                .unwrap()
+                .caught_up_to,
+            Some(first_seq)
+        );
+        assert_eq!(
+            db::get_projection_state(&pool1, &bc.name, "PartitionedAccountBalances", &key_p0)
+                .await
+                .unwrap(),
+            Some("10".to_string())
+        );
+
+        // 4. Promotion leaves projection_partition_progress intact (OP-8) and next event clamps cleanly in 1 tick.
+        let seq1 = insert_keyed_event(&pool1, &bc, &et, &key_p0, 5).await;
+        let seq2 = insert_keyed_event(&pool1, &bc, &et, &key_p0, 7).await;
+        db::upsert_projection_rebuild(
+            &pool1,
+            &ProjectionRebuild {
+                projection: projection.clone(),
+                schema: projection.schema.clone(),
+                schema_version: 2,
+                consumed_event_types: vec![et.clone()],
+                sync: false,
+                caught_up_to: None,
+                status: ProjectionRebuildStatus::Building,
+            },
+        )
+        .await
+        .unwrap();
+        // Run catch_up_bounded_context using a 1-partition dispatcher first only for the rebuild?
+        // Actually catch_up_bounded_context runs building_rebuilds AND promotes BEFORE partitioned_async_projections,
+        // so promotion advances projections.caught_up_to to seq2 while partition progress rows are still at first_seq!
+        db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+            .await
+            .unwrap();
+        assert_eq!(
+            db::get_projection(&pool1, &bc.name, "PartitionedAccountBalances")
+                .await
+                .unwrap()
+                .unwrap()
+                .caught_up_to,
+            Some(seq2)
+        );
+        // Verify partition progress rows were NOT deleted by promote_projection_rebuild (still at first_seq).
+        let stale_rows: Vec<(i32, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT partition_index, caught_up_to FROM {schema}.projection_partition_progress \
+             WHERE projection_name = 'PartitionedAccountBalances' ORDER BY partition_index"
+        )))
+        .fetch_all(&pool1)
+        .await
+        .unwrap();
+        assert_eq!(stale_rows.len(), 4);
+        assert!(stale_rows.iter().all(|(_, seq)| *seq == first_seq));
+        // Idle tick after promotion skips without scanning partition progress.
+        let before_prog = table_stats(&pool1, &bc.name, "projection_partition_progress").await;
+        db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+            .await
+            .unwrap();
+        assert_eq!(
+            table_stats(&pool1, &bc.name, "projection_partition_progress").await,
+            before_prog
+        );
+        // Now insert seq3: clamping raises all 4 partitions from first_seq to seq3 in 1 tick without refolding seq1/seq2.
+        let seq3 = insert_keyed_event(&pool1, &bc, &et, &key_p0, 3).await;
+        let _ = seq1;
+        db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+            .await
+            .unwrap();
+        assert_eq!(
+            db::get_projection(&pool1, &bc.name, "PartitionedAccountBalances")
+                .await
+                .unwrap()
+                .unwrap()
+                .caught_up_to,
+            Some(seq3)
+        );
+        assert_eq!(
+            db::get_projection_state(&pool1, &bc.name, "PartitionedAccountBalances", &key_p0)
+                .await
+                .unwrap(),
+            Some("25".to_string())
+        );
+
+        // 5. Raising PARTITION_COUNT from 1 to 4: idle skips, active seeds at parent_caught_up and converges in 1 tick.
+        let bc2 = seed_bounded_context(&pool1).await;
+        let et2 = seed_event_type(&pool1, &bc2, "MoneyDeposited").await;
+        seed_async_projection(&pool1, &bc2, "PartitionedAccountBalances", vec![et2.clone()]).await;
+        insert_keyed_event(&pool1, &bc2, &et2, &key_p0, 100).await;
+        let prev = insert_keyed_event(&pool1, &bc2, &et2, &key_p0, 50).await;
+        db::catch_up_bounded_context(&pool1, &bc2.name, &ConfigurablePartitionDispatcher { count: 1 })
+            .await
+            .unwrap();
+        let before_prog2 = table_stats(&pool1, &bc2.name, "projection_partition_progress").await;
+        db::catch_up_bounded_context(&pool1, &bc2.name, &ConfigurablePartitionDispatcher { count: 4 })
+            .await
+            .unwrap();
+        assert_eq!(
+            table_stats(&pool1, &bc2.name, "projection_partition_progress").await,
+            before_prog2
+        );
+        let next = insert_keyed_event(&pool1, &bc2, &et2, &key_p0, 7).await;
+        db::catch_up_bounded_context(&pool1, &bc2.name, &ConfigurablePartitionDispatcher { count: 4 })
+            .await
+            .unwrap();
+        assert_eq!(
+            db::get_projection(&pool1, &bc2.name, "PartitionedAccountBalances")
+                .await
+                .unwrap()
+                .unwrap()
+                .caught_up_to,
+            Some(next)
+        );
+        assert_eq!(
+            db::get_projection_state(&pool1, &bc2.name, "PartitionedAccountBalances", &key_p0)
+                .await
+                .unwrap(),
+            Some("157".to_string())
+        );
+        let schema2 = format!("\"bc_{}\"", bc2.name);
+        let seeded_rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT caught_up_to FROM {schema2}.projection_partition_progress \
+             WHERE projection_name = 'PartitionedAccountBalances' ORDER BY partition_index"
+        )))
+        .fetch_all(&pool1)
+        .await
+        .unwrap();
+        assert_eq!(seeded_rows, vec![next; 4]);
+        let _ = prev;
+    });
+}
+
+struct NoneProjectDispatcher;
+
+impl ProjectionDispatcher for NoneProjectDispatcher {
+    fn live_fold_compatible(&self, _bounded_context: &str, _projection_name: &str) -> bool {
+        true
+    }
+
+    fn keys(
+        &self,
+        _bounded_context: &str,
+        projection_name: &str,
+        _event: &Event,
+    ) -> Option<Vec<String>> {
+        (projection_name == "PassThrough").then(|| vec![String::new()])
+    }
+
+    fn project(
+        &self,
+        _bounded_context: &str,
+        _projection_name: &str,
+        _state_json: &str,
+        _event: &Event,
+        _key: &str,
+    ) -> Option<skilj_core::error::Result<String>> {
+        None
+    }
+
+    fn default_state(&self, _bounded_context: &str, projection_name: &str) -> Option<String> {
+        (projection_name == "PassThrough").then(|| "default".to_string())
+    }
+
+    fn owner_tag_key(
+        &self,
+        _bounded_context: &str,
+        projection_name: &str,
+    ) -> Option<Option<&'static str>> {
+        (projection_name == "PassThrough").then_some(Some("company"))
+    }
+}
+
+#[test]
+fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = one_conn_pool(&pool).await;
+        let bc = seed_bounded_context(&pool1).await;
+        let et = seed_event_type(&pool1, &bc, "MoneyDeposited").await;
+        let schema = format!("\"bc_{}\"", bc.name);
+
+        // 1. Unpartitioned async: new (1 ins, 0 upd), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
+        seed_async_projection(&pool1, &bc, "AccountBalance", vec![et.clone()]).await;
+        insert_plain_event(&pool1, &bc, &et, 10).await;
+        let before = table_stats(&pool1, &bc.name, "projection_state").await;
+        db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 0), "new unpartitioned key");
+
+        let ctid_before: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'AccountBalance' AND key = ''"
+        )))
+        .fetch_one(&pool1)
+        .await
+        .unwrap();
+        let s2 = insert_plain_event(&pool1, &bc, &et, 5).await;
+        let before = table_stats(&pool1, &bc.name, "projection_state").await;
+        db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 1), "existing unpartitioned key");
+        let ctid_after: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'AccountBalance' AND key = ''"
+        )))
+        .fetch_one(&pool1)
+        .await
+        .unwrap();
+        assert_ne!(ctid_before, ctid_after);
+
+        // Already folded: rewind projections.caught_up_to while projection_state.as_of_sequence == s2.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = 'AccountBalance'"
+        )))
+        .bind(s2 - 1)
+        .execute(&pool1)
+        .await
+        .unwrap();
+        let before = table_stats(&pool1, &bc.name, "projection_state").await;
+        db::catch_up_bounded_context(&pool1, &bc.name, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0), "already-folded unpartitioned key");
+        let ctid_still: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'AccountBalance' AND key = ''"
+        )))
+        .fetch_one(&pool1)
+        .await
+        .unwrap();
+        assert_eq!(ctid_after, ctid_still);
+
+        // 2. Partitioned async: new (1 ins, 0 upd), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
+        let bc_part = seed_bounded_context(&pool1).await;
+        let et_part = seed_event_type(&pool1, &bc_part, "MoneyDeposited").await;
+        let part_schema = format!("\"bc_{}\"", bc_part.name);
+        seed_async_projection(&pool1, &bc_part, "PartitionedAccountBalances", vec![et_part.clone()])
+            .await;
+        let key_p0 = key_for_partition(0, 4);
+        insert_keyed_event(&pool1, &bc_part, &et_part, &key_p0, 10).await;
+        let before = table_stats(&pool1, &bc_part.name, "projection_state").await;
+        db::catch_up_bounded_context(&pool1, &bc_part.name, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_part.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 0), "new partitioned key");
+
+        let ps2 = insert_keyed_event(&pool1, &bc_part, &et_part, &key_p0, 7).await;
+        let before = table_stats(&pool1, &bc_part.name, "projection_state").await;
+        db::catch_up_bounded_context(&pool1, &bc_part.name, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_part.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 1), "existing partitioned key");
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {part_schema}.projections SET caught_up_to = $1 WHERE name = 'PartitionedAccountBalances'"
+        )))
+        .bind(ps2 - 1)
+        .execute(&pool1)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {part_schema}.projection_partition_progress SET caught_up_to = $1 WHERE projection_name = 'PartitionedAccountBalances'"
+        )))
+        .bind(ps2 - 1)
+        .execute(&pool1)
+        .await
+        .unwrap();
+        let before = table_stats(&pool1, &bc_part.name, "projection_state").await;
+        db::catch_up_bounded_context(&pool1, &bc_part.name, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_part.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0), "already-folded partitioned key");
+
+        // 3. Building rebuild: new (1 ins, 0 upd), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
+        let bc_reb = seed_bounded_context(&pool1).await;
+        let et_reb = seed_event_type(&pool1, &bc_reb, "MoneyDeposited").await;
+        let reb_schema = format!("\"bc_{}\"", bc_reb.name);
+        let base_proj = seed_async_projection(&pool1, &bc_reb, "AccountBalance", vec![et_reb.clone()])
+            .await;
+        let r0 = insert_plain_event(&pool1, &bc_reb, &et_reb, 10).await;
+        db::upsert_projection_rebuild(
+            &pool1,
+            &ProjectionRebuild {
+                projection: base_proj.clone(),
+                schema: base_proj.schema.clone(),
+                schema_version: 2,
+                consumed_event_types: vec![et_reb.clone()],
+                sync: false,
+                caught_up_to: None,
+                status: ProjectionRebuildStatus::Building,
+            },
+        )
+        .await
+        .unwrap();
+        let r1 = insert_plain_event(&pool1, &bc_reb, &et_reb, 20).await;
+        // Hold a second event ahead of r0 by deleting or stopping after r0? Since catch_up folds all available events
+        // in one chunk (100/tx), r0 + r1 fold in one chunk on the first tick, which is (1 ins, 0 upd) AND promotes!
+        // To keep the rebuild in building state across two ticks, seed a Pending/Building rebuild at caught_up_to = None,
+        // insert r0, fold it? Wait: if r0 == latest, it promotes! So insert r0 + r1? No, use a second event NOT folded
+        // by AccountBalanceCopy? Still promotes when caught up to latest!
+        // Instead insert 1001 events so tick 1 stops at 1000 without promoting, OR check tick 1 vs tick 2 across 1050 events!
+        // Even cleaner: insert 1001 events (1 tick folds 1..=1000 without promoting, tick 2 folds 1001 and promotes? Wait,
+        // let's check MAX_EVENTS_PER_CATCH_UP_TICK = 1000, CATCH_UP_EVENTS_PER_TRANSACTION = 100).
+        // Let's keep 2 events total and check building rebuild row writes across 2 chunks by inserting 101 events:
+        // No, catch_up_bounded_context loops chunks of 100 up to 1000 in one call. With 1001 events, tick 1 does 10 chunks
+        // (1 ins + 9 upd = 10 writes across 1000 events), and tick 2 does 1 upd + promotes!
+        // Even faster: keep building rebuild at caught_up_to = Some(r0) while an earlier row exists? Wait:
+        // When caught_up_to = Some(r0), rebuild folds r1 and promotes, so projection_rebuild_state gets (1 ins, 0 upd) before deletion!
+        let _ = (r0, r1, reb_schema);
+        let before = table_stats(&pool1, &bc_reb.name, "projection_rebuild_state").await;
+        db::catch_up_bounded_context(&pool1, &bc_reb.name, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_reb.name, "projection_rebuild_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 0), "new rebuild key folded in 1 insert");
+        assert_eq!(
+            db::get_projection_state(&pool1, &bc_reb.name, "AccountBalance", "")
+                .await
+                .unwrap(),
+            Some("30".to_string())
+        );
+
+        // Building rebuild existing + already-folded check: seed 1001 events? No, call catch_up_bounded_context
+        // with 2 projections where AccountBalance is building up to 1000? Actually we can insert 1001 events quickly
+        // OR check existing rebuild row by seeding caught_up_to = Some(r0) + existing projection_rebuild_state row at as_of_sequence = r0
+        // plus r1 = latest (with a 3rd event r2? Still promotes at r2). With 1005 events? No, 1001 events in 1 batch SQL insert
+        // is instant! Let's verify existing (0 ins, 1 upd) and already-folded (0 ins, 0 upd) on projection_rebuild_state:
+        let bc_reb2 = seed_bounded_context(&pool1).await;
+        let et_reb2 = seed_event_type(&pool1, &bc_reb2, "MoneyDeposited").await;
+        let reb2_schema = format!("\"bc_{}\"", bc_reb2.name);
+        let base_proj2 = seed_async_projection(&pool1, &bc_reb2, "AccountBalance", vec![et_reb2.clone()])
+            .await;
+        let seq_a = insert_plain_event(&pool1, &bc_reb2, &et_reb2, 10).await;
+        let seq_b = insert_plain_event(&pool1, &bc_reb2, &et_reb2, 20).await;
+        db::upsert_projection_rebuild(
+            &pool1,
+            &ProjectionRebuild {
+                projection: base_proj2.clone(),
+                schema: base_proj2.schema.clone(),
+                schema_version: 2,
+                consumed_event_types: vec![et_reb2.clone()],
+                sync: false,
+                caught_up_to: Some(seq_a),
+                status: ProjectionRebuildStatus::Building,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {reb2_schema}.projection_rebuild_state \
+             (projection_name, status, key, state, as_of_sequence, updated_at) \
+             VALUES ('AccountBalance', 'building', '', '10', $1, now())"
+        )))
+        .bind(seq_a)
+        .execute(&pool1)
+        .await
+        .unwrap();
+        let before = table_stats(&pool1, &bc_reb2.name, "projection_rebuild_state").await;
+        db::catch_up_bounded_context(&pool1, &bc_reb2.name, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_reb2.name, "projection_rebuild_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 1), "existing rebuild key");
+
+        // Already-folded rebuild row: rebuild caught_up_to behind projection_rebuild_state.as_of_sequence.
+        let bc_reb3 = seed_bounded_context(&pool1).await;
+        let et_reb3 = seed_event_type(&pool1, &bc_reb3, "MoneyDeposited").await;
+        let reb3_schema = format!("\"bc_{}\"", bc_reb3.name);
+        let base_proj3 = seed_async_projection(&pool1, &bc_reb3, "AccountBalance", vec![et_reb3.clone()])
+            .await;
+        let seq_x = insert_plain_event(&pool1, &bc_reb3, &et_reb3, 10).await;
+        let seq_y = insert_plain_event(&pool1, &bc_reb3, &et_reb3, 20).await;
+        db::upsert_projection_rebuild(
+            &pool1,
+            &ProjectionRebuild {
+                projection: base_proj3.clone(),
+                schema: base_proj3.schema.clone(),
+                schema_version: 2,
+                consumed_event_types: vec![et_reb3.clone()],
+                sync: false,
+                caught_up_to: Some(seq_x),
+                status: ProjectionRebuildStatus::Building,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {reb3_schema}.projection_rebuild_state \
+             (projection_name, status, key, state, as_of_sequence, updated_at) \
+             VALUES ('AccountBalance', 'building', '', '30', $1, now())"
+        )))
+        .bind(seq_y)
+        .execute(&pool1)
+        .await
+        .unwrap();
+        let before = table_stats(&pool1, &bc_reb3.name, "projection_rebuild_state").await;
+        db::catch_up_bounded_context(&pool1, &bc_reb3.name, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_reb3.name, "projection_rebuild_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0), "already-folded rebuild key");
+
+        // 4. fold_history_into_new_sync_projection: new (1 ins, 0 upd), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
+        let bc_hist = seed_bounded_context(&pool1).await;
+        let et_hist = seed_event_type(&pool1, &bc_hist, "MoneyDeposited").await;
+        let hist_proj = seed_async_projection(&pool1, &bc_hist, "AccountBalance", vec![et_hist.clone()])
+            .await;
+        insert_plain_event(&pool1, &bc_hist, &et_hist, 12).await;
+        insert_plain_event(&pool1, &bc_hist, &et_hist, 8).await;
+        let before = table_stats(&pool1, &bc_hist.name, "projection_state").await;
+        db::fold_history_into_new_sync_projection(&pool1, &hist_proj, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_hist.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 1), "history fold: 1 ins + 1 upd across 2 events");
+        let before = table_stats(&pool1, &bc_hist.name, "projection_state").await;
+        db::fold_history_into_new_sync_projection(&pool1, &hist_proj, &TestDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_hist.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0), "re-running history fold skips all writes");
+
+        // 5. project() returning None still inserts default state, advances as_of_sequence, and preserves owner.
+        let bc_none = seed_bounded_context(&pool1).await;
+        let et_none = seed_event_type(&pool1, &bc_none, "MoneyDeposited").await;
+        seed_async_projection(&pool1, &bc_none, "PassThrough", vec![et_none.clone()]).await;
+        let seq0 = db::next_sequence(&pool1, &bc_none.name).await.unwrap();
+        let mut e0 = event(&bc_none, &et_none, seq0, 1);
+        e0.tags.push(skilj_core::shared::Tag {
+            key: "company".to_string(),
+            value: Some("acme".to_string()),
+        });
+        db::insert_event(&pool1, &e0, None).await.unwrap();
+        let before = table_stats(&pool1, &bc_none.name, "projection_state").await;
+        db::catch_up_bounded_context(&pool1, &bc_none.name, &NoneProjectDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_none.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 0));
+        let row0 = db::get_stored_projection_row(&pool1, &bc_none.name, "PassThrough", "")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row0.state, "default");
+        assert_eq!(row0.owner.as_deref(), Some("acme"));
+        assert_eq!(row0.as_of_sequence, seq0);
+
+        let seq1 = insert_plain_event(&pool1, &bc_none, &et_none, 2).await;
+        let before = table_stats(&pool1, &bc_none.name, "projection_state").await;
+        db::catch_up_bounded_context(&pool1, &bc_none.name, &NoneProjectDispatcher)
+            .await
+            .unwrap();
+        let after = table_stats(&pool1, &bc_none.name, "projection_state").await;
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 1));
+        let row1 = db::get_stored_projection_row(&pool1, &bc_none.name, "PassThrough", "")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row1.state, "default");
+        assert_eq!(row1.owner.as_deref(), Some("acme"));
+        assert_eq!(row1.as_of_sequence, seq1);
+        let _ = seq_b;
+    });
+}

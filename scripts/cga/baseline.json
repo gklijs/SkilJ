@@ -283,7 +283,7 @@
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 158
+      "count": 160
     },
     {
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
@@ -6312,12 +6312,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT EXISTS (SELECT 1 FROM {schema}.event_tags \\",
       "count": 1
     },
@@ -6349,12 +6343,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT next_value, {PAYLOAD_LIMIT_COLUMNS} FROM {schema}.sequence s FOR UPDATE\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"UPDATE {schema}.projection_state AS s SET state = u.state, \\",
       "count": 1
     },
     {
@@ -6463,12 +6451,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "format!(\"the retraction requires a {key} tag the command doesn't have\"),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "state = {schema}.projection_state.state \\",
       "count": 1
     },
     {
@@ -6847,7 +6829,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".execute(&mut **tx)",
-      "count": 8
+      "count": 6
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -6887,12 +6869,6 @@
     },
     {
       "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, i64, std::string::String), sqlx::sqlx_postgres::PgArguments>` which can panic",
-      "source": ".fetch_all(&mut **tx)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `sqlx::query::QueryScalar<'_, sqlx::Postgres, bool, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".fetch_one(&mut **tx)",
       "count": 1
@@ -6908,6 +6884,12 @@
       "message": "call to drop of `std::collections::HashMap<(std::string::String, std::string::String), (event_store::EncryptionKey, i64, encryption::DataKey)>` which can panic",
       "source": "}",
       "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/commands.rs",
+      "message": "call to drop of `std::collections::HashMap<std::string::String, db::projection_records::ProjectionFoldState>` which can panic",
+      "source": "}",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7086,12 +7068,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::string::String` which can panic",
-      "source": "entry.state = result?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
       "count": 12
     },
@@ -7201,7 +7177,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::vec::Vec<i64>` which can panic",
       "source": "}",
-      "count": 4
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7327,7 +7303,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 9
+      "count": 7
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7344,12 +7320,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64,), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, i64, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -7428,12 +7398,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let rows: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, key) DO UPDATE SET \\ state = {schema}.projection_state.state \\ RETURNING key, as_of_sequence, state\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.commands ({COMMAND_COLUMNS}) \\ SELECT external_id, command_type_name, payload, metadata_type, metadata_version, \\ client_id, created_at, correlation_id, causation_id, consistency_tags::jsonb, \\ consistency_boundary, consistency_query::jsonb \\ FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::text[], \\ $7::timestamptz[], $8::text[], $9::text[], $10::text[], $11::bigint[], \\ $12::text[]) \\ AS u(external_id, command_type_name, payload, metadata_type, metadata_version, \\ client_id, created_at, correlation_id, causation_id, consistency_tags, \\ consistency_boundary, consistency_query) \\ RETURNING id, external_id\" )))",
       "count": 1
     },
@@ -7489,18 +7453,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"ROLLBACK TO SAVEPOINT {AS_SET_SAVEPOINT}\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projection_state AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key\" )))",
       "count": 1
     },
     {
@@ -7609,7 +7561,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".execute(&mut **tx)",
-      "count": 9
+      "count": 7
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7621,7 +7573,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".fetch_all(&mut **tx)",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7646,12 +7598,6 @@
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "ensure_leader_tx_usable(tx, &e).await?;",
       "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "if live_fold_paused(tx, bounded_context, projection_name, dispatcher).await? {",
-      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7681,7 +7627,13 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "tx,",
-      "count": 6
+      "count": 8
+    },
+    {
+      "file": "skilj-core/src/db/commands.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "write_projection_states(tx, &schema, false, projection_name, &states).await?;",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7729,12 +7681,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `<std::iter::Rev<I> as std::iter::Iterator>::find` which can panic",
       "source": "let in_batch = extra_committed_events.iter().rev().find(|event| { event.tags.iter().any(|tag| { tag.key == DOUBTS_TAG_KEY && tag.value.as_deref() == Some(position_tag.as_str()) }) });",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `<std::option::Option<T> as std::clone::Clone>::clone_from` which can panic",
-      "source": "entry.owner.clone_from(&owner);",
       "count": 1
     },
     {
@@ -7825,12 +7771,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for key in &required {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
-      "source": "for key in event_keys {",
       "count": 1
     },
     {
@@ -8058,6 +7998,12 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
+      "source": "keys.sort_unstable();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/commands.rs",
+      "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
       "source": "types.sort_unstable();",
       "count": 1
     },
@@ -8184,42 +8130,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE\" ))) .bind(projection_name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projection_state AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key\" ))) .bind(projection_name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projection_state AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key\" ))) .bind(projection_name) .bind(&folded_keys)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projection_state AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key\" ))) .bind(projection_name) .bind(&folded_keys) .bind(&folded_states)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projection_state AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key\" ))) .bind(projection_name) .bind(&folded_keys) .bind(&folded_states) .bind(&owners)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projection_state AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key\" ))) .bind(projection_name) .bind(&folded_keys) .bind(&folded_states) .bind(&owners) .bind(&as_of_sequences)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2\" ))) .bind(last.sequence)",
       "count": 2
     },
@@ -8233,24 +8143,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "None => sqlx::query_as::<_, (String, Json<Vec<Tag>>)>(sqlx::AssertSqlSafe(format!( \"SELECT event_type_name, tags FROM {schema}.events WHERE sequence = $1\" ))) .bind(position)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, key) DO UPDATE SET \\ state = {schema}.projection_state.state \\ RETURNING key, as_of_sequence, state\" ))) .bind(projection_name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, key) DO UPDATE SET \\ state = {schema}.projection_state.state \\ RETURNING key, as_of_sequence, state\" ))) .bind(projection_name) .bind(&keys)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, key) DO UPDATE SET \\ state = {schema}.projection_state.state \\ RETURNING key, as_of_sequence, state\" ))) .bind(projection_name) .bind(&keys) .bind(&default_state_json)",
       "count": 1
     },
     {
@@ -8383,12 +8275,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `std::collections::HashMap::<K, V, S, A>::entry` which can panic",
       "source": "known .entry(name.clone())",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::collections::HashMap::<K, V, S, A>::get_mut` which can panic",
-      "source": "let entry = states .get_mut(key)",
       "count": 1
     },
     {
@@ -8730,12 +8616,6 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let mut states: std::collections::HashMap<String, CatchUpChunkState> = rows .into_iter() .map(|(key, as_of_sequence, state)| { ( key, CatchUpChunkState { as_of_sequence, state, owner: None, folded: false, }, ) }) .collect();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "let mut types: Vec<&str> = events.iter().map(|e| e.event_type.name.as_str()).collect();",
       "count": 1
     },
@@ -8791,12 +8671,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `std::option::Option::<T>::and_then` which can panic",
       "source": "let owner = stance_type.owner_tag_key.as_ref().and_then(|key| { target_tags .iter() .find(|tag| &tag.key == key) .and_then(|tag| tag.value.clone()) });",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::option::Option::<T>::expect` which can panic",
-      "source": "let entry = states .get_mut(key) .expect(\"every touched key's row was just read\");",
       "count": 1
     },
     {
@@ -8922,37 +8796,13 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "as_of_sequences.push(folded.as_of_sequence);",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
       "source": "events.push(WouldBeEvent { tags: crate::event_store::derive_tags( &event_type.tag_mappings, &payload, &dispatcher.blind_index(), &command_type.bounded_context.name, )?, event_type, payload, client_id: client_id.to_string(), });",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "folded_keys.push(key.as_str());",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "folded_states.push(folded.state.as_str());",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
       "source": "keys.push(key.clone());",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "owners.push(folded.owner.as_deref());",
       "count": 1
     },
     {
@@ -13272,12 +13122,6 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT EXISTS (SELECT 1 FROM {schema}.projection_consumed_event_types \\",
       "count": 1
     },
@@ -13321,7 +13165,7 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2\"",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -13632,12 +13476,6 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
-      "source": ".is_none()",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
       "source": "}",
       "count": 4
     },
@@ -13681,7 +13519,7 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 17
+      "count": 15
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -13819,7 +13657,7 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14208,14 +14046,8 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2\" )))",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14287,7 +14119,7 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "&mut **tx,",
-      "count": 3
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14329,12 +14161,6 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "highest_dedupe_sequence(&mut *tx, &schema, &adapter.id, cursor.partition_key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "if live_fold_paused(tx, bounded_context, projection_name, dispatcher).await? {",
       "count": 1
     },
     {
@@ -14414,6 +14240,12 @@
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "refresh_blind_generations(&mut tx, &bounded_context_name, blind).await?;",
       "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "tx,",
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14551,12 +14383,6 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for item in query {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
-      "source": "for key in &keys {",
       "count": 1
     },
     {
@@ -14820,20 +14646,14 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE\" ))) .bind(projection_name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2\" ))) .bind(event.sequence)",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2\" ))) .bind(event.sequence) .bind(projection_name)",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -19182,18 +19002,6 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR UPDATE\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT 1 FROM {}.projections WHERE name = $1 FOR NO KEY UPDATE\",",
       "count": 1
     },
@@ -19218,20 +19026,20 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT caught_up_to, sync FROM {schema}.projections WHERE name = $1 \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT next_value FROM {schema}.sequence FOR UPDATE\"",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT projection_name, caught_up_to FROM {schema}.projection_rebuilds \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT {PROJECTION_REBUILD_COLUMNS} FROM {schema}.projection_rebuilds \\",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -19254,25 +19062,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"UPDATE {schema}.{table} AS s SET state = u.state, \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "FROM {schema}.projection_partition_progress WHERE projection_name = $1\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "FROM {schema}.projection_rebuild_consumed_event_types WHERE status = 'building'\"",
       "count": 1
     },
     {
@@ -19296,7 +19086,13 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "THEN {schema}.snapshots.state ELSE $5::jsonb END \\",
+      "source": "FROM {schema}.snapshots \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\"",
       "count": 1
     },
     {
@@ -19332,18 +19128,6 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "state = {schema}.projection_rebuild_state.state \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "state = {schema}.projection_state.state \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "{schema}.projection_partition_progress.caught_up_to, EXCLUDED.caught_up_to), \\",
       "count": 1
     },
@@ -19363,7 +19147,13 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
       "source": "std::collections::HashMap::new();",
-      "count": 2
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to associated function `std::collections::HashMap::<K, V>::with_capacity` which can panic",
+      "source": "std::collections::HashMap::with_capacity(values.len());",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -19374,7 +19164,25 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
-      "source": "let mut rebuilds = Vec::with_capacity(rebuild_rows.len());",
+      "source": "let mut as_of_sequences = Vec::with_capacity(to_write.len());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
+      "source": "let mut owners = Vec::with_capacity(to_write.len());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
+      "source": "let mut states = Vec::with_capacity(to_write.len());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
+      "source": "let mut written_values = Vec::with_capacity(to_write.len());",
       "count": 1
     },
     {
@@ -19392,12 +19200,6 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `event_store::BoundedContext` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `projections::ProjectionRebuild` which can panic",
       "source": "}",
       "count": 1
     },
@@ -19429,24 +19231,18 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".execute(&mut **tx)",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".execute(&mut *tx)",
-      "count": 15
+      "count": 14
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (i64,), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".fetch_one(&mut *tx)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (std::option::Option<i64>, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
-      "source": ".fetch_optional(&mut *tx)",
       "count": 1
     },
     {
@@ -19493,20 +19289,20 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::collections::HashMap<std::string::String, db::projection_consumers::CatchUpChunkState>` which can panic",
-      "source": "target.states = lock_chunk_states(",
+      "message": "call to drop of `std::collections::HashMap<std::string::String, db::projection_records::ProjectionFoldState>` which can panic",
+      "source": "target.states = lock_projection_states(",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::collections::HashMap<std::string::String, db::projection_consumers::CatchUpChunkState>` which can panic",
+      "message": "call to drop of `std::collections::HashMap<std::string::String, db::projection_records::ProjectionFoldState>` which can panic",
       "source": "}",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::collections::HashMap<std::string::String, std::vec::Vec<std::string::String>>` which can panic",
-      "source": "}",
+      "message": "call to drop of `std::option::Option<db::projection_consumers::SnapshotChunkRow>` which can panic",
+      "source": "rows.insert(value, row);",
       "count": 1
     },
     {
@@ -19524,8 +19320,14 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
-      "source": "row.owner = Some(owner);",
+      "source": "row.owner = None;",
       "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
+      "source": "row.owner = Some(owner);",
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -19543,12 +19345,6 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "] {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::string::String` which can panic",
-      "source": "entry.state = result?;",
       "count": 1
     },
     {
@@ -19577,13 +19373,13 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::vec::IntoIter<&projections::Projection>` which can panic",
+      "message": "call to drop of `std::vec::IntoIter<&db::projection_consumers::BuildingProjectionRebuild>` which can panic",
       "source": "}",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::vec::IntoIter<&projections::ProjectionRebuild>` which can panic",
+      "message": "call to drop of `std::vec::IntoIter<&db::projection_records::ProjectionHeader>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -19595,7 +19391,13 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::vec::IntoIter<(&projections::Projection, u32)>` which can panic",
+      "message": "call to drop of `std::vec::IntoIter<(&db::projection_records::ProjectionHeader, u32)>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to drop of `std::vec::IntoIter<(&str, &db::projection_consumers::SnapshotChunkRow)>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -19607,13 +19409,7 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::vec::IntoIter<(std::string::String, std::string::String)>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::vec::IntoIter<db::projection_records::ProjectionRebuildRow>` which can panic",
+      "message": "call to drop of `std::vec::IntoIter<(std::string::String, i64, i64, std::string::String)>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -19637,21 +19433,9 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::vec::Vec<event_store::EventType>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::vec::Vec<event_store::EventType>` which can panic",
-      "source": "});",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `std::vec::Vec<i64>` which can panic",
       "source": "}",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -19705,7 +19489,7 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 18
+      "count": 15
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -19727,25 +19511,19 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::option::Option<i64>, bool), sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::option::Option<i64>,), sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, i64, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, i64, i64, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -19754,12 +19532,6 @@
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::events::EventRowAnyType, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::projection_records::ProjectionRebuildRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -19795,7 +19567,7 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `db::projection_records::event_owner` which can panic",
       "source": "if let Some(owner) = event_owner(owner_tag_key, event) {",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -19824,25 +19596,13 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let consumed_rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT projection_name, event_type_name \\ FROM {schema}.projection_rebuild_consumed_event_types WHERE status = 'building'\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let current: Option<(Option<i64>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to, sync FROM {schema}.projections WHERE name = $1 \\ FOR NO KEY UPDATE\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let current: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to FROM {schema}.projection_rebuilds \\ WHERE projection_name = $1 AND status = 'building' FOR NO KEY UPDATE\" )))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let locked: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, updated_at) \\ SELECT $1, $2, value, $4, -1, $5::jsonb, now() FROM unnest($3::text[]) AS value \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = $4, \\ as_of_sequence = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.as_of_sequence ELSE -1 END, \\ state = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.state ELSE $5::jsonb END \\ RETURNING tag_value, as_of_sequence, state::text\" )))",
+      "source": "let locked: Vec<(String, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT tag_value, snapshot_version, as_of_sequence, state::text \\ FROM {schema}.snapshots \\ WHERE snapshot_name = $1 AND tag_key = $2 AND tag_value = ANY($3) \\ ORDER BY tag_value FOR NO KEY UPDATE\" )))",
       "count": 1
     },
     {
@@ -19860,7 +19620,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let rebuild_rows: Vec<ProjectionRebuildRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PROJECTION_REBUILD_COLUMNS} FROM {schema}.projection_rebuilds \\ WHERE status = 'building'\" )))",
+      "source": "let rebuild_rows: Vec<(String, Option<i64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT projection_name, caught_up_to FROM {schema}.projection_rebuilds \\ WHERE status = 'building'\" )))",
       "count": 1
     },
     {
@@ -19879,18 +19639,6 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `sqlx::query_as` which can panic",
       "source": "let rows: Vec<EventRowAnyType> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT event_type_name, sequence, payload, metadata_type, metadata_version, \\ metadata_client_id, metadata_created_at, metadata_correlation_id, \\ metadata_causation_id, tags, origin_kind, origin_source_content, \\ origin_source_context, origin_command_id FROM {schema}.events \\ WHERE event_type_name = ANY($1) AND sequence > $2 ORDER BY sequence LIMIT $3\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_rebuild_state \\ (projection_name, status, key, state, updated_at) \\ SELECT $1, 'building', key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, status, key) DO UPDATE SET \\ state = {schema}.projection_rebuild_state.state \\ RETURNING key, as_of_sequence, state\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, key) DO UPDATE SET \\ state = {schema}.projection_state.state \\ RETURNING key, as_of_sequence, state\" )))",
       "count": 1
     },
     {
@@ -19968,7 +19716,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_partition_progress \\ (projection_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, -1, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (projection_name, partition_index) DO NOTHING\" )))",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_partition_progress \\ (projection_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (projection_name, partition_index) DO NOTHING\" )))",
       "count": 1
     },
     {
@@ -19986,7 +19734,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshot_partition_progress \\ (snapshot_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, -1, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (snapshot_name, partition_index) DO NOTHING\" )))",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshot_partition_progress \\ (snapshot_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (snapshot_name, partition_index) DO NOTHING\" )))",
       "count": 1
     },
     {
@@ -20004,13 +19752,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR UPDATE\" )))",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" )))",
       "count": 1
     },
     {
@@ -20029,18 +19771,6 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.projections SET schema = $1, schema_version = $2, sync = $3, \\ caught_up_to = $4 WHERE name = $5\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ WHERE s.snapshot_name = $1 AND s.tag_key = $2 AND s.tag_value = u.tag_value\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key{extra_where}\" )))",
       "count": 1
     },
     {
@@ -20070,38 +19800,26 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<projections::Projection as std::clone::Clone>::clone` which can panic",
-      "source": "projection: (*projection).clone(),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `<projections::Projection as std::clone::Clone>::clone` which can panic",
       "source": "return Ok(projection.clone());",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "&mut **tx,",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "&mut tx,",
-      "count": 5
+      "count": 7
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".execute(&mut **tx)",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".execute(&mut *tx)",
-      "count": 15
+      "count": 14
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -20119,13 +19837,19 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".fetch_optional(&mut *tx)",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "if live_fold_paused(&mut tx, bounded_context, &projection.name, dispatcher).await? {",
-      "count": 2
+      "source": "lock_projection_and_check_paused(tx, bounded_context, &projection.name, dispatcher, false)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "tx,",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -20136,13 +19860,13 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "write_chunk_states(&mut tx, schema, false, &projection.name, &states).await?;",
+      "source": "write_projection_states(&mut tx, schema, false, &projection.name, &states).await?;",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "write_chunk_states(&mut tx, schema, target.rebuild, target.name, &target.states).await?;",
+      "source": "write_projection_states(&mut tx, schema, target.rebuild, target.name, &target.states)",
       "count": 1
     },
     {
@@ -20167,12 +19891,6 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<std::iter::Filter<I, P> as std::iter::Iterator>::next` which can panic",
       "source": "for event in events.iter().filter(|e| e.sequence > after) {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `<std::option::Option<T> as std::clone::Clone>::clone_from` which can panic",
-      "source": "entry.owner.clone_from(owner);",
       "count": 1
     },
     {
@@ -20227,7 +19945,7 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for key in &keys {",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -20243,6 +19961,12 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
+      "source": "for value in &values {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<std::slice::IterMut<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for target in &mut targets {",
       "count": 1
@@ -20251,6 +19975,18 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `<std::string::String as std::clone::Clone>::clone` which can panic",
       "source": "if seen[slot].insert(key.clone()) {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `<std::string::String as std::clone::Clone>::clone` which can panic",
+      "source": "return Err(crate::projections::Error::LiveFoldPaused(projection.name.clone()).into());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `<std::string::String as std::clone::Clone>::clone` which can panic",
+      "source": "state: default_state_json.clone(),",
       "count": 1
     },
     {
@@ -20291,6 +20027,12 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `core::slice::<impl [T]>::sort_unstable_by` which can panic",
+      "source": "to_write.sort_unstable_by(|a, b| a.0.cmp(b.0));",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
       "source": "keys.sort_unstable();",
       "count": 1
@@ -20299,6 +20041,12 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
       "source": "sorted.sort_unstable();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
+      "source": "target.keys.sort_unstable();",
       "count": 1
     },
     {
@@ -20394,13 +20142,19 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_partition_progress \\ (projection_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, -1, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (projection_name, partition_index) DO NOTHING\" ))) .bind(&projection.name)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_partition_progress \\ (projection_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (projection_name, partition_index) DO NOTHING\" ))) .bind(&projection.name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_partition_progress \\ (projection_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, -1, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (projection_name, partition_index) DO NOTHING\" ))) .bind(&projection.name) .bind(partition_count as i32)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_partition_progress \\ (projection_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (projection_name, partition_index) DO NOTHING\" ))) .bind(&projection.name) .bind(partition_count as i32)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_partition_progress \\ (projection_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (projection_name, partition_index) DO NOTHING\" ))) .bind(&projection.name) .bind(partition_count as i32) .bind(parent_caught_up)",
       "count": 1
     },
     {
@@ -20436,13 +20190,19 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshot_partition_progress \\ (snapshot_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, -1, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (snapshot_name, partition_index) DO NOTHING\" ))) .bind(name)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshot_partition_progress \\ (snapshot_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (snapshot_name, partition_index) DO NOTHING\" ))) .bind(name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshot_partition_progress \\ (snapshot_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, -1, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (snapshot_name, partition_index) DO NOTHING\" ))) .bind(name) .bind(partition_count as i32)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshot_partition_progress \\ (snapshot_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (snapshot_name, partition_index) DO NOTHING\" ))) .bind(name) .bind(partition_count as i32)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshot_partition_progress \\ (snapshot_name, partition_index, caught_up_to, updated_at) \\ SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \\ ON CONFLICT (snapshot_name, partition_index) DO NOTHING\" ))) .bind(name) .bind(partition_count as i32) .bind(parent_caught_up)",
       "count": 1
     },
     {
@@ -20478,13 +20238,43 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE\" ))) .bind(&projection.name)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"SELECT 1 FROM {schema}.projections WHERE name = $1 FOR UPDATE\" ))) .bind(&projection.name)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values) .bind(&states)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values) .bind(&states) .bind(&owners)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values) .bind(&states) .bind(&owners) .bind(&as_of_sequences)",
       "count": 1
     },
     {
@@ -20550,78 +20340,6 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ WHERE s.snapshot_name = $1 AND s.tag_key = $2 AND s.tag_value = u.tag_value\" ))) .bind(name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ WHERE s.snapshot_name = $1 AND s.tag_key = $2 AND s.tag_value = u.tag_value\" ))) .bind(name) .bind(tag_key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ WHERE s.snapshot_name = $1 AND s.tag_key = $2 AND s.tag_value = u.tag_value\" ))) .bind(name) .bind(tag_key) .bind(version)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ WHERE s.snapshot_name = $1 AND s.tag_key = $2 AND s.tag_value = u.tag_value\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ WHERE s.snapshot_name = $1 AND s.tag_key = $2 AND s.tag_value = u.tag_value\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values) .bind(&states)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ WHERE s.snapshot_name = $1 AND s.tag_key = $2 AND s.tag_value = u.tag_value\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values) .bind(&states) .bind(&owners)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.snapshots AS s SET snapshot_version = $3, state = u.state::jsonb, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ WHERE s.snapshot_name = $1 AND s.tag_key = $2 AND s.tag_value = u.tag_value\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values) .bind(&states) .bind(&owners) .bind(&as_of_sequences)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key{extra_where}\" ))) .bind(projection_name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key{extra_where}\" ))) .bind(projection_name) .bind(&keys)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key{extra_where}\" ))) .bind(projection_name) .bind(&keys) .bind(&folded_states)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key{extra_where}\" ))) .bind(projection_name) .bind(&keys) .bind(&folded_states) .bind(&owners)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} AS s SET state = u.state, \\ owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \\ updated_at = now() \\ FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \\ AS u(key, state, owner, as_of_sequence) \\ WHERE s.projection_name = $1 AND s.key = u.key{extra_where}\" ))) .bind(projection_name) .bind(&keys) .bind(&folded_states) .bind(&owners) .bind(&as_of_sequences)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(query)) .bind(target.position)",
       "count": 1
     },
@@ -20634,43 +20352,25 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let current: Option<(Option<i64>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to, sync FROM {schema}.projections WHERE name = $1 \\ FOR NO KEY UPDATE\" ))) .bind(&projection.name)",
+      "source": "let current: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to FROM {schema}.projection_rebuilds \\ WHERE projection_name = $1 AND status = 'building' FOR NO KEY UPDATE\" ))) .bind(&rebuild.projection_name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let current: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to FROM {schema}.projection_rebuilds \\ WHERE projection_name = $1 AND status = 'building' FOR NO KEY UPDATE\" ))) .bind(&rebuild.projection.name)",
+      "source": "let locked: Vec<(String, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT tag_value, snapshot_version, as_of_sequence, state::text \\ FROM {schema}.snapshots \\ WHERE snapshot_name = $1 AND tag_key = $2 AND tag_value = ANY($3) \\ ORDER BY tag_value FOR NO KEY UPDATE\" ))) .bind(name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let locked: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, updated_at) \\ SELECT $1, $2, value, $4, -1, $5::jsonb, now() FROM unnest($3::text[]) AS value \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = $4, \\ as_of_sequence = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.as_of_sequence ELSE -1 END, \\ state = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.state ELSE $5::jsonb END \\ RETURNING tag_value, as_of_sequence, state::text\" ))) .bind(name)",
+      "source": "let locked: Vec<(String, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT tag_value, snapshot_version, as_of_sequence, state::text \\ FROM {schema}.snapshots \\ WHERE snapshot_name = $1 AND tag_key = $2 AND tag_value = ANY($3) \\ ORDER BY tag_value FOR NO KEY UPDATE\" ))) .bind(name) .bind(tag_key)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let locked: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, updated_at) \\ SELECT $1, $2, value, $4, -1, $5::jsonb, now() FROM unnest($3::text[]) AS value \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = $4, \\ as_of_sequence = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.as_of_sequence ELSE -1 END, \\ state = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.state ELSE $5::jsonb END \\ RETURNING tag_value, as_of_sequence, state::text\" ))) .bind(name) .bind(tag_key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let locked: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, updated_at) \\ SELECT $1, $2, value, $4, -1, $5::jsonb, now() FROM unnest($3::text[]) AS value \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = $4, \\ as_of_sequence = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.as_of_sequence ELSE -1 END, \\ state = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.state ELSE $5::jsonb END \\ RETURNING tag_value, as_of_sequence, state::text\" ))) .bind(name) .bind(tag_key) .bind(&values)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let locked: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, updated_at) \\ SELECT $1, $2, value, $4, -1, $5::jsonb, now() FROM unnest($3::text[]) AS value \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = $4, \\ as_of_sequence = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.as_of_sequence ELSE -1 END, \\ state = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.state ELSE $5::jsonb END \\ RETURNING tag_value, as_of_sequence, state::text\" ))) .bind(name) .bind(tag_key) .bind(&values) .bind(version)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let locked: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, updated_at) \\ SELECT $1, $2, value, $4, -1, $5::jsonb, now() FROM unnest($3::text[]) AS value \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = $4, \\ as_of_sequence = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.as_of_sequence ELSE -1 END, \\ state = CASE WHEN {schema}.snapshots.snapshot_version = $4 \\ THEN {schema}.snapshots.state ELSE $5::jsonb END \\ RETURNING tag_value, as_of_sequence, state::text\" ))) .bind(name) .bind(tag_key) .bind(&values) .bind(version) .bind(&default_state_json)",
+      "source": "let locked: Vec<(String, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT tag_value, snapshot_version, as_of_sequence, state::text \\ FROM {schema}.snapshots \\ WHERE snapshot_name = $1 AND tag_key = $2 AND tag_value = ANY($3) \\ ORDER BY tag_value FOR NO KEY UPDATE\" ))) .bind(name) .bind(tag_key) .bind(&values)",
       "count": 1
     },
     {
@@ -20713,24 +20413,6 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let rebuild_row: ProjectionRebuildRow = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PROJECTION_REBUILD_COLUMNS} FROM {schema}.projection_rebuilds \\ WHERE projection_name = $1 AND status = $2\" ))) .bind(projection_name) .bind(building)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<(String, i64, String)> = if rebuild { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_rebuild_state \\ (projection_name, status, key, state, updated_at) \\ SELECT $1, 'building', key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, status, key) DO UPDATE SET \\ state = {schema}.projection_rebuild_state.state \\ RETURNING key, as_of_sequence, state\" ))) } else { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, key) DO UPDATE SET \\ state = {schema}.projection_state.state \\ RETURNING key, as_of_sequence, state\" ))) } .bind(projection_name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<(String, i64, String)> = if rebuild { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_rebuild_state \\ (projection_name, status, key, state, updated_at) \\ SELECT $1, 'building', key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, status, key) DO UPDATE SET \\ state = {schema}.projection_rebuild_state.state \\ RETURNING key, as_of_sequence, state\" ))) } else { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, key) DO UPDATE SET \\ state = {schema}.projection_state.state \\ RETURNING key, as_of_sequence, state\" ))) } .bind(projection_name) .bind(keys)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<(String, i64, String)> = if rebuild { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_rebuild_state \\ (projection_name, status, key, state, updated_at) \\ SELECT $1, 'building', key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, status, key) DO UPDATE SET \\ state = {schema}.projection_rebuild_state.state \\ RETURNING key, as_of_sequence, state\" ))) } else { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \\ ON CONFLICT (projection_name, key) DO UPDATE SET \\ state = {schema}.projection_state.state \\ RETURNING key, as_of_sequence, state\" ))) } .bind(projection_name) .bind(keys) .bind(default_state_json)",
       "count": 1
     },
     {
@@ -20826,13 +20508,13 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::collections::HashMap::<K, V, S, A>::entry` which can panic",
-      "source": "consumed_by_projection .entry(projection_name)",
+      "source": "refold .entry(*value)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::collections::HashMap::<K, V, S, A>::entry` which can panic",
-      "source": "refold .entry(*value)",
+      "source": "rows.entry((*value).to_owned())",
       "count": 1
     },
     {
@@ -20862,31 +20544,19 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
-      "source": "if progress.get(&partition_index).copied().unwrap_or(-1) >= batch_end {",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
       "source": "let Some(planned) = refold.get(value) else {",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
-      "source": "let Some(projection) = projections_by_name.get(row.projection_name.as_str()) else {",
+      "source": "let after = progress.get(name).copied().unwrap_or(-1);",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
-      "source": "let after = progress.get(&partition_index).copied().unwrap_or(-1);",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
-      "source": "let after = progress.get(name).copied().unwrap_or(-1);",
+      "source": "let parent_caught_up_to = progress_from_db.get(name).copied();",
       "count": 1
     },
     {
@@ -20897,8 +20567,8 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::collections::HashMap::<K, V, S, A>::remove` which can panic",
-      "source": "let consumed_event_types = consumed_by_projection .remove(&row.projection_name)",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::insert` which can panic",
+      "source": "rows.insert(value, row);",
       "count": 1
     },
     {
@@ -20915,8 +20585,8 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::collections::hash_map::Entry::<'a, K, V>::or_default` which can panic",
-      "source": "consumed_by_projection .entry(projection_name) .or_default()",
+      "message": "call to method `std::collections::hash_map::Entry::<'a, K, V, A>::or_insert_with` which can panic",
+      "source": "rows.entry((*value).to_owned()) .or_insert_with(|| SnapshotChunkRow { as_of_sequence: -1, state: default_state_json.clone(), owner: None, history_through: None, folded: false, });",
       "count": 1
     },
     {
@@ -20927,6 +20597,12 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `std::iter::Iterator::any` which can panic",
+      "source": "if (0..partition_count).any(|p| !progress.contains_key(&p)) {",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "Ok(rows .into_iter() .map(|(idx, seq)| (idx as u32, seq)) .collect())",
       "count": 2
@@ -20934,7 +20610,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "Ok(rows .into_iter() .map(|(key, as_of_sequence, state)| { let folded = CatchUpChunkState { as_of_sequence, state, owner: None, folded: false, }; (key, folded) }) .collect())",
+      "source": "known_headers.iter().map(|p| p.name.as_str()).collect();",
       "count": 1
     },
     {
@@ -20952,19 +20628,13 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let event_types_by_name: std::collections::HashMap<&str, &EventType> = all_event_types .iter() .map(|et| (et.name.as_str(), et)) .collect();",
+      "source": "let mut candidates: Vec<&BuildingProjectionRebuild> = rebuilds .iter() .filter(|r| r.caught_up_to.unwrap_or(-1) < chunk_end) .collect();",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let mut candidates: Vec<&Projection> = projections .iter() .copied() .filter(|p| p.caught_up_to.unwrap_or(-1) < chunk_end) .collect();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let mut candidates: Vec<&ProjectionRebuild> = rebuilds .iter() .filter(|r| r.caught_up_to.unwrap_or(-1) < chunk_end) .collect();",
+      "source": "let mut candidates: Vec<&ProjectionHeader> = projections .iter() .copied() .filter(|p| p.caught_up_to.unwrap_or(-1) < chunk_end) .collect();",
       "count": 1
     },
     {
@@ -20976,7 +20646,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let mut rows: std::collections::HashMap<String, SnapshotChunkRow> = locked .into_iter() .map(|(value, as_of_sequence, state)| { let row = SnapshotChunkRow { as_of_sequence, state, owner: None, history_through: None, }; (value, row) }) .collect();",
+      "source": "let mut to_write: Vec<(&str, &SnapshotChunkRow)> = rows .iter() .filter(|(_, row)| row.folded) .map(|(value, row)| (value.as_str(), row)) .collect();",
       "count": 1
     },
     {
@@ -20988,7 +20658,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let partitioned_async_projections: Vec<(&Projection, u32)> = all_projections .iter() .filter(|p| !p.sync) .filter_map(|p| { let partition_count = dispatcher .partition_count(bounded_context, &p.name) .unwrap_or(1) .max(1); (partition_count > 1).then_some((p, partition_count)) }) .collect();",
+      "source": "let partitioned_async_projections: Vec<(&ProjectionHeader, u32)> = all_projections .iter() .filter(|p| !p.sync) .filter_map(|p| { let partition_count = dispatcher .partition_count(bounded_context, &p.name) .unwrap_or(1) .max(1); (partition_count > 1).then_some((p, partition_count)) }) .collect();",
       "count": 1
     },
     {
@@ -21000,13 +20670,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let projections_by_name: std::collections::HashMap<&str, &Projection> = all_projections .iter() .map(|p| (p.name.as_str(), p)) .collect();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let unpartitioned_async_projections: Vec<_> = all_projections .iter() .filter(|p| { !p.sync && dispatcher .partition_count(bounded_context, &p.name) .unwrap_or(1) .max(1) <= 1 }) .collect();",
+      "source": "let unpartitioned_async_projections: Vec<&ProjectionHeader> = all_projections .iter() .filter(|p| { !p.sync && dispatcher .partition_count(bounded_context, &p.name) .unwrap_or(1) .max(1) <= 1 }) .collect();",
       "count": 1
     },
     {
@@ -21024,7 +20688,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::iter::Iterator::min` which can panic",
-      "source": "let min_caught_up = (0..partition_count) .map(|p| progress.get(&p).copied().unwrap_or(-1)) .min()",
+      "source": "let min_caught_up = (0..partition_count) .map(|p| effective(p, &progress)) .min()",
       "count": 2
     },
     {
@@ -21102,13 +20766,19 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::slice::<impl [T]>::sort_by` which can panic",
-      "source": "candidates.sort_by(|a, b| a.projection.name.cmp(&b.projection.name));",
+      "source": "candidates.sort_by(|a, b| a.projection_name.cmp(&b.projection_name));",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::slice::<impl [T]>::to_vec` which can panic",
       "source": "let mut sorted: Vec<&str> = names.to_vec();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `std::str::<impl std::borrow::ToOwned for str>::to_owned` which can panic",
+      "source": "rows.entry((*value).to_owned())",
       "count": 1
     },
     {
@@ -21126,37 +20796,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "as_of_sequences.push(folded.as_of_sequence);",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
       "source": "as_of_sequences.push(row.as_of_sequence);",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "consumed_by_projection .entry(projection_name) .or_default() .push(event_type_name);",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "folded_states.push(folded.state.as_str());",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "keys.push(key.as_str());",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "owners.push(folded.owner.as_deref());",
       "count": 1
     },
     {
@@ -21186,12 +20826,6 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "rebuilds.push(ProjectionRebuild { projection: (*projection).clone(), schema: row.schema, schema_version: row.schema_version, consumed_event_types, sync: row.sync, caught_up_to: row.caught_up_to, status: projection_rebuild_status_from_str(&row.status), });",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
       "source": "refold .entry(*value) .or_default() .push((events[*index].sequence, *index));",
       "count": 1
     },
@@ -21210,13 +20844,13 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "targets.push(CatchUpChunkTarget { name: &projection.name, rebuild: false, locked: caught_up_to, position: caught_up_to, keys: Vec::new(), states: std::collections::HashMap::new(), });",
+      "source": "targets.push(CatchUpChunkTarget { name: &projection.name, rebuild: false, locked: locked.caught_up_to, position: locked.caught_up_to, keys: Vec::new(), states: std::collections::HashMap::new(), });",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "targets.push(CatchUpChunkTarget { name: &rebuild.projection.name, rebuild: true, locked: caught_up_to, position: caught_up_to, keys: Vec::new(), states: std::collections::HashMap::new(), });",
+      "source": "targets.push(CatchUpChunkTarget { name: &rebuild.projection_name, rebuild: true, locked: caught_up_to, position: caught_up_to, keys: Vec::new(), states: std::collections::HashMap::new(), });",
       "count": 1
     },
     {
@@ -21228,7 +20862,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "written_values.push(value.as_str());",
+      "source": "written_values.push(value);",
       "count": 1
     },
     {
@@ -21312,19 +20946,43 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT EXISTS (SELECT 1 FROM {schema}.projection_rebuilds WHERE projection_name = $1)\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT caught_up_to FROM {schema}.projection_rebuilds \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT caught_up_to FROM {schema}.projections WHERE name = $1\"",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT event_type_name FROM {schema}.projection_rebuild_consumed_event_types \\",
+      "source": "\"SELECT caught_up_to, sync, schema FROM {schema}.projections WHERE name = $1 {lock_clause}\"",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT event_type_name FROM {schema}.{join_table} WHERE projection_name = $1\"",
+      "source": "\"SELECT j.projection_name, {et_cols} \\",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT key, as_of_sequence, state FROM {schema}.projection_rebuild_state \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT key, as_of_sequence, state FROM {schema}.projection_state \\",
       "count": 1
     },
     {
@@ -21385,13 +21043,13 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT {PROJECTION_COLUMNS} FROM {schema}.projections WHERE name = $1\"",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT {PROJECTION_COLUMNS} FROM {schema}.projections\"",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -21402,19 +21060,7 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"UPDATE {schema}.{table} SET state = $1, as_of_sequence = $2, updated_at = now() \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"UPDATE {schema}.{table} SET state = $1, owner = $2, as_of_sequence = $3, \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "FROM {schema}.projections WHERE name = $1\"",
+      "source": "\"SELECT {et_cols} \\",
       "count": 1
     },
     {
@@ -21426,19 +21072,61 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "ON CONFLICT (projection_name, key) DO UPDATE SET state = {schema}.projection_state.state \\",
+      "source": "WHERE {schema}.projection_rebuild_state.as_of_sequence < EXCLUDED.as_of_sequence\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "WHERE {schema}.projection_state.as_of_sequence < EXCLUDED.as_of_sequence\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
+      "source": "return Ok(std::collections::HashMap::new());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
+      "source": "std::collections::HashMap::new();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `std::collections::HashMap::<K, V>::with_capacity` which can panic",
+      "source": "std::collections::HashMap::with_capacity(keys.len());",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
-      "source": "let mut event_types = Vec::with_capacity(names.len());",
-      "count": 2
+      "source": "let mut as_of_sequences = Vec::with_capacity(folded.len());",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
-      "source": "let mut projections = Vec::with_capacity(rows.len());",
+      "source": "let mut folded_states = Vec::with_capacity(folded.len());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
+      "source": "let mut keys = Vec::with_capacity(folded.len());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
+      "source": "let mut owners = Vec::with_capacity(folded.len());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `db::event_types::EventTypeRow` which can panic",
+      "source": ".push(row.event_type.into_domain(bc.clone()));",
       "count": 1
     },
     {
@@ -21446,6 +21134,12 @@
       "message": "call to drop of `db::projection_records::ProjectionRow` which can panic",
       "source": "}",
       "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `error::Error` which can panic",
+      "source": "}",
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -21473,7 +21167,13 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String,), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (std::option::Option<i64>,), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(projection_rebuild_status_to_str(status))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, db::event_types::EventTypeRow, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(projection_rebuild_status_to_str(status))",
       "count": 1
     },
@@ -21491,9 +21191,39 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `std::option::Option<db::projection_records::ProjectionFoldState>` which can panic",
+      "source": ");",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `std::option::Option<event_store::BoundedContext>` which can panic",
+      "source": "&& get_bounded_context(pool, bounded_context).await?.is_none()",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "entry.state = result?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
       "count": 13
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `std::vec::IntoIter<(&str, &db::projection_records::ProjectionFoldState)>` which can panic",
+      "source": "}",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -21503,9 +21233,21 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `std::vec::Vec<event_store::EventType>` which can panic",
+      "message": "call to drop of `std::vec::IntoIter<(std::string::String, i64, std::string::String)>` which can panic",
       "source": "}",
-      "count": 3
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `std::vec::IntoIter<db::projection_records::ProjectionEventTypeRow>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `std::vec::Vec<(std::string::String, i64, std::string::String)>` which can panic",
+      "source": "}",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -21517,7 +21259,7 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `std::vec::Vec<i64>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -21527,9 +21269,15 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
-      "count": 11
+      "count": 13
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -21547,7 +21295,7 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 16
+      "count": 15
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -21575,7 +21323,7 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::option::Option<i64>, bool, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -21583,17 +21331,17 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::option::Option<i64>,), sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, bool), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
-      "source": "))).bind(name).fetch_one(conn).await?;",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, i64), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String, i64, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -21617,14 +21365,20 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String,), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String,), sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
       "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String,), sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::event_types::EventTypeRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::projection_records::ProjectionEventTypeRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?",
       "count": 2
     },
     {
@@ -21636,12 +21390,30 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::projection_records::ProjectionRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::projection_records::ProjectionRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::projection_records::ProjectionRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::projection_records::ProjectionRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, bool, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?",
       "count": 1
     },
@@ -21654,20 +21426,14 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to function `db::projection_records::event_owner` which can panic",
-      "source": "match event_owner(owner_tag_key, event) {",
+      "source": "let owner = event_owner(owner_tag_key, event);",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let (as_of_sequence, state): (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ VALUES ($1, $2, $3, now()) \\ ON CONFLICT (projection_name, key) DO UPDATE SET state = {schema}.projection_state.state \\ RETURNING as_of_sequence, state\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let (live_schema, rebuilding): (String, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT schema, EXISTS (SELECT 1 FROM {schema}.projection_rebuilds WHERE projection_name = $1) \\ FROM {schema}.projections WHERE name = $1\" ))).bind(name).fetch_one(conn).await?;",
-      "count": 1
+      "message": "call to function `db::schema::is_missing_schema` which can panic",
+      "source": "if is_missing_schema(&err)",
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
@@ -21684,13 +21450,13 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let names: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT event_type_name FROM {schema}.projection_rebuild_consumed_event_types \\ WHERE projection_name = $1 AND status = $2\" )))",
+      "source": "let row: Option<(Option<i64>, bool, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to, sync, schema FROM {schema}.projections WHERE name = $1 {lock_clause}\" )))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let names: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT event_type_name FROM {schema}.{join_table} WHERE projection_name = $1\" )))",
+      "source": "let row: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to FROM {schema}.projection_rebuilds \\ WHERE projection_name = $1 AND status = $2\" )))",
       "count": 1
     },
     {
@@ -21726,6 +21492,12 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let row: Option<ProjectionRow> = match sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PROJECTION_COLUMNS} FROM {schema}.projections WHERE name = $1\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let row: Option<RawSnapshotStateAndOwnerRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT snapshot_version, as_of_sequence, state::text, updated_at, owner \\ FROM {schema}.snapshots WHERE snapshot_name = $1 AND tag_key = $2 AND tag_value = $3\" )))",
       "count": 1
     },
@@ -21744,7 +21516,43 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let rows: Vec<ProjectionRow> = match sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PROJECTION_COLUMNS} FROM {schema}.projections\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let rows: Vec<ProjectionRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PROJECTION_COLUMNS} FROM {schema}.projections\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let rows: Vec<super::event_types::EventTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {et_cols} \\ FROM {schema}.event_types et \\ JOIN {schema}.projection_rebuild_consumed_event_types j ON j.event_type_name = et.name \\ WHERE j.projection_name = $1 AND j.status = $2 \\ ORDER BY et.name\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT j.projection_name, {et_cols} \\ FROM {schema}.event_types et \\ JOIN {schema}.projection_consumed_event_types j ON j.event_type_name = et.name \\ ORDER BY j.projection_name, et.name\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT j.projection_name, {et_cols} \\ FROM {schema}.event_types et \\ JOIN {schema}.projection_consumed_event_types j ON j.event_type_name = et.name \\ WHERE j.projection_name = $1 \\ ORDER BY j.projection_name, et.name\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT key, as_of_sequence, state FROM {schema}.projection_rebuild_state \\ WHERE projection_name = $1 AND status = 'building' AND key = ANY($2) \\ ORDER BY key FOR NO KEY UPDATE\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT key, as_of_sequence, state FROM {schema}.projection_state \\ WHERE projection_name = $1 AND key = ANY($2) \\ ORDER BY key FOR NO KEY UPDATE\" )))",
       "count": 1
     },
     {
@@ -21763,6 +21571,12 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to function `sqlx::query_scalar` which can panic",
       "source": "Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT name FROM {schema}.projections WHERE sync ORDER BY name\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to function `sqlx::query_scalar` which can panic",
+      "source": "sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.projection_rebuilds WHERE projection_name = $1)\" )))",
       "count": 1
     },
     {
@@ -21828,19 +21642,13 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, as_of_sequence = $2, updated_at = now() \\ WHERE projection_name = $3 AND key = $4{extra_where}\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, owner = $2, as_of_sequence = $3, \\ updated_at = now() WHERE projection_name = $4 AND key = $5{extra_where}\" )))",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(query))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `<event_store::BoundedContext as std::clone::Clone>::clone` which can panic",
-      "source": "bounded_context: bc.clone(),",
+      "source": ".push(row.event_type.into_domain(bc.clone()));",
       "count": 1
     },
     {
@@ -21869,6 +21677,12 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `<std::option::Option<T> as std::clone::Clone>::clone_from` which can panic",
+      "source": "entry.owner.clone_from(owner);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::find` which can panic",
       "source": "event .tags .iter() .find(|tag| tag.key == owner_tag_key)",
       "count": 1
@@ -21887,8 +21701,32 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
+      "source": "for key in keys {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `<std::string::String as std::clone::Clone>::clone` which can panic",
+      "source": ".entry(key.clone())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `<std::vec::Vec<T, A> as std::ops::IndexMut<I>>::index_mut` which can panic",
       "source": "found[ord as usize - 1] = Some((as_of_sequence, state));",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `core::slice::<impl [T]>::sort_unstable_by` which can panic",
+      "source": "folded.sort_unstable_by(|a, b| a.0.cmp(b.0));",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
+      "source": "lock_keys.sort_unstable();",
       "count": 1
     },
     {
@@ -22104,79 +21942,31 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, as_of_sequence = $2, updated_at = now() \\ WHERE projection_name = $3 AND key = $4{extra_where}\" ))) .bind(new_state)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(query)) .bind(projection_name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, as_of_sequence = $2, updated_at = now() \\ WHERE projection_name = $3 AND key = $4{extra_where}\" ))) .bind(new_state) .bind(event.sequence)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(query)) .bind(projection_name) .bind(&keys)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, as_of_sequence = $2, updated_at = now() \\ WHERE projection_name = $3 AND key = $4{extra_where}\" ))) .bind(new_state) .bind(event.sequence) .bind(projection_name)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(query)) .bind(projection_name) .bind(&keys) .bind(&folded_states)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, as_of_sequence = $2, updated_at = now() \\ WHERE projection_name = $3 AND key = $4{extra_where}\" ))) .bind(new_state) .bind(event.sequence) .bind(projection_name) .bind(key)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(query)) .bind(projection_name) .bind(&keys) .bind(&folded_states) .bind(&owners)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, owner = $2, as_of_sequence = $3, \\ updated_at = now() WHERE projection_name = $4 AND key = $5{extra_where}\" ))) .bind(new_state)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, owner = $2, as_of_sequence = $3, \\ updated_at = now() WHERE projection_name = $4 AND key = $5{extra_where}\" ))) .bind(new_state) .bind(owner)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, owner = $2, as_of_sequence = $3, \\ updated_at = now() WHERE projection_name = $4 AND key = $5{extra_where}\" ))) .bind(new_state) .bind(owner) .bind(event.sequence)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, owner = $2, as_of_sequence = $3, \\ updated_at = now() WHERE projection_name = $4 AND key = $5{extra_where}\" ))) .bind(new_state) .bind(owner) .bind(event.sequence) .bind(projection_name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.{table} SET state = $1, owner = $2, as_of_sequence = $3, \\ updated_at = now() WHERE projection_name = $4 AND key = $5{extra_where}\" ))) .bind(new_state) .bind(owner) .bind(event.sequence) .bind(projection_name) .bind(key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (as_of_sequence, state): (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ VALUES ($1, $2, $3, now()) \\ ON CONFLICT (projection_name, key) DO UPDATE SET state = {schema}.projection_state.state \\ RETURNING as_of_sequence, state\" ))) .bind(projection_name)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (as_of_sequence, state): (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ VALUES ($1, $2, $3, now()) \\ ON CONFLICT (projection_name, key) DO UPDATE SET state = {schema}.projection_state.state \\ RETURNING as_of_sequence, state\" ))) .bind(projection_name) .bind(key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (as_of_sequence, state): (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \\ VALUES ($1, $2, $3, now()) \\ ON CONFLICT (projection_name, key) DO UPDATE SET state = {schema}.projection_state.state \\ RETURNING as_of_sequence, state\" ))) .bind(projection_name) .bind(key) .bind(default_state_json)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_records.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (live_schema, rebuilding): (String, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT schema, EXISTS (SELECT 1 FROM {schema}.projection_rebuilds WHERE projection_name = $1) \\ FROM {schema}.projections WHERE name = $1\" ))).bind(name).fetch_one(conn).await?;",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(query)) .bind(projection_name) .bind(&keys) .bind(&folded_states) .bind(&owners) .bind(&as_of_sequences)",
       "count": 1
     },
     {
@@ -22200,19 +21990,19 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let names: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT event_type_name FROM {schema}.projection_rebuild_consumed_event_types \\ WHERE projection_name = $1 AND status = $2\" ))) .bind(projection_name)",
+      "source": "let row: Option<(Option<i64>, bool, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to, sync, schema FROM {schema}.projections WHERE name = $1 {lock_clause}\" ))) .bind(name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let names: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT event_type_name FROM {schema}.projection_rebuild_consumed_event_types \\ WHERE projection_name = $1 AND status = $2\" ))) .bind(projection_name) .bind(projection_rebuild_status_to_str(status))",
+      "source": "let row: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to FROM {schema}.projection_rebuilds \\ WHERE projection_name = $1 AND status = $2\" ))) .bind(projection_name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let names: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT event_type_name FROM {schema}.{join_table} WHERE projection_name = $1\" ))) .bind(projection_name)",
+      "source": "let row: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT caught_up_to FROM {schema}.projection_rebuilds \\ WHERE projection_name = $1 AND status = $2\" ))) .bind(projection_name) .bind(projection_rebuild_status_to_str(status))",
       "count": 1
     },
     {
@@ -22272,6 +22062,12 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let row: Option<ProjectionRow> = match sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PROJECTION_COLUMNS} FROM {schema}.projections WHERE name = $1\" ))) .bind(name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let row: Option<RawSnapshotStateAndOwnerRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT snapshot_version, as_of_sequence, state::text, updated_at, owner \\ FROM {schema}.snapshots WHERE snapshot_name = $1 AND tag_key = $2 AND tag_value = $3\" ))) .bind(snapshot_name)",
       "count": 1
     },
@@ -22285,6 +22081,18 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let row: Option<RawSnapshotStateAndOwnerRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT snapshot_version, as_of_sequence, state::text, updated_at, owner \\ FROM {schema}.snapshots WHERE snapshot_name = $1 AND tag_key = $2 AND tag_value = $3\" ))) .bind(snapshot_name) .bind(tag_key) .bind(tag_value)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<(String, i64, String)> = if rebuild { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT key, as_of_sequence, state FROM {schema}.projection_rebuild_state \\ WHERE projection_name = $1 AND status = 'building' AND key = ANY($2) \\ ORDER BY key FOR NO KEY UPDATE\" ))) } else { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT key, as_of_sequence, state FROM {schema}.projection_state \\ WHERE projection_name = $1 AND key = ANY($2) \\ ORDER BY key FOR NO KEY UPDATE\" ))) } .bind(projection_name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<(String, i64, String)> = if rebuild { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT key, as_of_sequence, state FROM {schema}.projection_rebuild_state \\ WHERE projection_name = $1 AND status = 'building' AND key = ANY($2) \\ ORDER BY key FOR NO KEY UPDATE\" ))) } else { sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT key, as_of_sequence, state FROM {schema}.projection_state \\ WHERE projection_name = $1 AND key = ANY($2) \\ ORDER BY key FOR NO KEY UPDATE\" ))) } .bind(projection_name) .bind(keys)",
       "count": 1
     },
     {
@@ -22309,6 +22117,24 @@
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let rows: Vec<(i32, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT w.ord::int, s.as_of_sequence, s.state::text FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) WITH ORDINALITY AS w(snapshot_name, tag_key, tag_value, snapshot_version, ord) JOIN {schema}.snapshots s ON s.snapshot_name = w.snapshot_name AND s.tag_key = w.tag_key AND s.tag_value = w.tag_value AND s.snapshot_version = w.snapshot_version\" ))) .bind(&names) .bind(&keys) .bind(&values) .bind(&versions)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<super::event_types::EventTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {et_cols} \\ FROM {schema}.event_types et \\ JOIN {schema}.projection_rebuild_consumed_event_types j ON j.event_type_name = et.name \\ WHERE j.projection_name = $1 AND j.status = $2 \\ ORDER BY et.name\" ))) .bind(projection_name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<super::event_types::EventTypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {et_cols} \\ FROM {schema}.event_types et \\ JOIN {schema}.projection_rebuild_consumed_event_types j ON j.event_type_name = et.name \\ WHERE j.projection_name = $1 AND j.status = $2 \\ ORDER BY et.name\" ))) .bind(projection_name) .bind(projection_rebuild_status_to_str(status))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT j.projection_name, {et_cols} \\ FROM {schema}.event_types et \\ JOIN {schema}.projection_consumed_event_types j ON j.event_type_name = et.name \\ WHERE j.projection_name = $1 \\ ORDER BY j.projection_name, et.name\" ))) .bind(name)",
       "count": 1
     },
     {
@@ -22343,7 +22169,55 @@
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `sqlx::query::QueryScalar::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT EXISTS (SELECT 1 FROM {schema}.projection_rebuilds WHERE projection_name = $1)\" ))) .bind(name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::entry` which can panic",
+      "source": "grouped .entry(row.projection_name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::entry` which can panic",
+      "source": "states .entry(key.clone())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::insert` which can panic",
+      "source": "states.insert( key, ProjectionFoldState { as_of_sequence, state, owner: None, folded: false, }, );",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::remove` which can panic",
+      "source": "let consumed = grouped.remove(name).unwrap_or_default();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::collections::hash_map::Entry::<'a, K, V, A>::or_insert_with` which can panic",
+      "source": "states .entry(key.clone()) .or_insert_with(|| ProjectionFoldState { as_of_sequence: -1, state: default_state_json.to_owned(), owner: None, folded: false, });",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::collections::hash_map::Entry::<'a, K, V>::or_default` which can panic",
+      "source": "grouped .entry(row.projection_name) .or_default()",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_field3_finish` which can panic",
+      "source": "#[derive(Debug, Clone, PartialEq, Eq)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::fmt::Formatter::<'a>::debug_struct_fields_finish` which can panic",
       "source": "#[derive(Debug, Clone, PartialEq, Eq)]",
       "count": 1
     },
@@ -22368,6 +22242,12 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "let mut folded: Vec<(&str, &ProjectionFoldState)> = states .iter() .filter(|(_, s)| s.folded) .map(|(key, s)| (key.as_str(), s)) .collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "let names: Vec<&str> = wanted.iter().map(|w| w.0).collect();",
       "count": 1
     },
@@ -22386,7 +22266,31 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `std::slice::<impl [T]>::sort_by` which can panic",
+      "source": "event_types.sort_by(|a, b| a.name.cmp(&b.name));",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::slice::<impl [T]>::sort_by` which can panic",
+      "source": "headers.sort_by(|a, b| a.name.cmp(&b.name));",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::slice::<impl [T]>::sort_by` which can panic",
       "source": "projections.sort_by(|a, b| a.name.cmp(&b.name));",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::slice::<impl [T]>::to_vec` which can panic",
+      "source": "let mut lock_keys = keys.to_vec();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::dedup` which can panic",
+      "source": "lock_keys.dedup();",
       "count": 1
     },
     {
@@ -22398,13 +22302,31 @@
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "event_types.push(require_event_type(pool, bounded_context, &event_type_name).await?);",
-      "count": 2
+      "source": "as_of_sequences.push(state.as_of_sequence);",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_records.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "projections.push(Projection { bounded_context: bc.clone(), name: row.name, schema: row.schema, schema_version: row.schema_version, consumed_event_types: consumed, sync: row.sync, caught_up_to: row.caught_up_to, owner_tag_key: row.owner_tag_key, requires_capability: row.requires_capability, });",
+      "source": "folded_states.push(state.state.as_str());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
+      "source": "grouped .entry(row.projection_name) .or_default() .push(row.event_type.into_domain(bc.clone()));",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
+      "source": "keys.push(key);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_records.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
+      "source": "owners.push(state.owner.as_deref());",
       "count": 1
     },
     {

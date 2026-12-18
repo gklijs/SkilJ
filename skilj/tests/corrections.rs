@@ -2853,3 +2853,58 @@ fn the_doubt_type_names_are_reserved() {
         assert_eq!(error.code(), "reserved_event_type_name", "{error}");
     });
 }
+
+#[test]
+fn snapshot_retraction_refold_is_single_write() {
+    runtime().block_on(async {
+        let Some(crm) = crm().await else {
+            return;
+        };
+        let pool1 = db::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*crm.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let snap_stats = || {
+            let pool1 = pool1.clone();
+            let bc = crm.bc.clone();
+            async move {
+                sqlx::query("SELECT pg_stat_force_next_flush()")
+                    .execute(&pool1)
+                    .await
+                    .unwrap();
+                let row: Option<(i64, i64)> = sqlx::query_as(
+                    "SELECT COALESCE(n_tup_ins, 0)::bigint, COALESCE(n_tup_upd, 0)::bigint \
+                     FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = 'snapshots'",
+                )
+                .bind(format!("bc_{bc}"))
+                .fetch_optional(&pool1)
+                .await
+                .unwrap();
+                row.unwrap_or((0, 0))
+            }
+        };
+
+        let (customer, positions) = crm.customer_with_claims(2).await;
+        // 2 snapshots (ClaimCount + PartitionedClaimCount) -> 2 inserts, 0 updates.
+        let before = snap_stats().await;
+        db::catch_up_snapshots(&pool1, &crm.bc, &*crm.skilj.snapshot_dispatcher())
+            .await
+            .unwrap();
+        let after = snap_stats().await;
+        assert_eq!((after.0 - before.0, after.1 - before.1), (2, 0));
+
+        // Retract claim 1 and refold -> 0 inserts, 2 updates (1 per snapshot row).
+        assert_eq!(crm.retract(positions[1]).await, "accepted");
+        let before = snap_stats().await;
+        db::catch_up_snapshots(&pool1, &crm.bc, &*crm.skilj.snapshot_dispatcher())
+            .await
+            .unwrap();
+        let after = snap_stats().await;
+        assert_eq!((after.0 - before.0, after.1 - before.1), (0, 2));
+        for snapshot in ["ClaimCount", "PartitionedClaimCount"] {
+            assert_eq!(crm.stored_count(snapshot, &customer).await.0, 1);
+        }
+        crm.shutdown().await;
+    });
+}

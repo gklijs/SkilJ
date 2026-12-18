@@ -129,10 +129,11 @@ pub(crate) async fn fetch_projection_result(
         return Err(not_found("Projection", name));
     }
 
-    let projection = skilj_core::db::get_projection(&state.pool, bounded_context_name, name)
-        .await
-        .map_err(to_graphql_error)?
-        .ok_or_else(|| not_found("Projection", name))?;
+    let _projection =
+        skilj_core::db::get_projection_header(&state.pool, bounded_context_name, name)
+            .await
+            .map_err(to_graphql_error)?
+            .ok_or_else(|| not_found("Projection", name))?;
 
     // docs/architecture.md §88: `waitForSequence` names a sequence the
     // caller already knows, i.e. one already committed. One past the
@@ -174,7 +175,6 @@ pub(crate) async fn fetch_projection_result(
     projection_instance(
         state,
         access_mapping,
-        &projection,
         bounded_context_name,
         name,
         key,
@@ -189,7 +189,7 @@ pub(crate) async fn fetch_projection_result(
 /// One projection instance as `projection(...)` answers it, from its
 /// stored `(state, owner)` row (`None` when it has none): the default
 /// state for a missing row, sensitive fields decrypted for a granted
-/// caller, and `query_projection`'s access checks. Shared by
+/// caller, and `query_projection_for_context`'s access checks. Shared by
 /// [`fetch_projection_result`] and `_entities`, which reads a whole page
 /// of rows at once (docs/architecture.md §199).
 #[allow(
@@ -199,7 +199,6 @@ pub(crate) async fn fetch_projection_result(
 async fn projection_instance(
     state: &GraphqlState,
     access_mapping: &RoleAccessMapping,
-    projection: &skilj_core::projections::Projection,
     bounded_context_name: &str,
     name: &str,
     key: &str,
@@ -261,9 +260,9 @@ async fn projection_instance(
     };
     let state_json = skilj_core::projections::read_projection(&state_json, &data_keys);
 
-    let result = skilj_core::projections::query_projection(
+    let result = skilj_core::projections::query_projection_for_context(
         access_mapping,
-        projection,
+        bounded_context_name,
         key,
         wait_for_sequence,
         caught_up,
@@ -307,7 +306,7 @@ pub(crate) async fn require_admitted(
     else {
         return Ok(());
     };
-    skilj_core::db::get_projection(&state.pool, bounded_context_name, name)
+    skilj_core::db::get_projection_header(&state.pool, bounded_context_name, name)
         .await
         .map_err(to_graphql_error)?
         .ok_or_else(|| not_found("Projection", name))?;
@@ -456,8 +455,8 @@ pub fn entity_resolver(ctx: async_graphql::dynamic::ResolverContext<'_>) -> Fiel
             ) {
                 return Err(not_found("Projection", &name));
             }
-            let projection =
-                skilj_core::db::get_projection(&state.pool, &bounded_context_name, &name)
+            let _projection =
+                skilj_core::db::get_projection_header(&state.pool, &bounded_context_name, &name)
                     .await
                     .map_err(to_graphql_error)?
                     .ok_or_else(|| not_found("Projection", &name))?;
@@ -473,7 +472,6 @@ pub fn entity_resolver(ctx: async_graphql::dynamic::ResolverContext<'_>) -> Fiel
                 let answer = projection_instance(
                     state,
                     &access_mapping,
-                    &projection,
                     &bounded_context_name,
                     &name,
                     &key,

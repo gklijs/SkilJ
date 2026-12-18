@@ -2298,27 +2298,29 @@ pub(super) async fn fold_event_into_sync_projections_in_tx(
     let bounded_context = &event.bounded_context.name;
     let schema = schema_ident(bounded_context);
     for projection_name in sync_projections {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE"
-        )))
-        .bind(projection_name)
-        .execute(&mut **tx)
-        .await?;
-        if live_fold_paused(tx, bounded_context, projection_name, dispatcher).await? {
+        let Some(locked) = lock_projection_and_check_paused(
+            tx,
+            bounded_context,
+            projection_name,
+            dispatcher,
+            false,
+        )
+        .await?
+        else {
+            return Err(crate::error::Error::row_not_found());
+        };
+        if locked.live_fold_paused {
             return Err(crate::projections::Error::LiveFoldPaused(projection_name.clone()).into());
         }
         // `Some(vec![])` - registered, but this event's type isn't
-        // consumed - falls through to an empty loop below: zero instances
-        // touched, `caught_up_to` still advancing after it (§9's "keyed /
-        // multi-row Projections" pass). `None` - this instance doesn't
-        // declare the projection - can't be folded here at all. If it
-        // consumes this event the write is refused: committed, the
-        // projection would skip the event for good (docs/architecture.md
-        // §160).
-        if dispatcher
-            .default_state(bounded_context, projection_name)
-            .is_none()
-        {
+        // consumed - falls through to no keys touched, `caught_up_to` still
+        // advancing after it (§9's "keyed / multi-row Projections" pass).
+        // `None` - this instance doesn't declare the projection - can't be
+        // folded here at all. If it consumes this event the write is refused:
+        // committed, the projection would skip the event for good
+        // (docs/architecture.md §160).
+        let Some(default_state_json) = dispatcher.default_state(bounded_context, projection_name)
+        else {
             let consumes: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT EXISTS (SELECT 1 FROM {schema}.projection_consumed_event_types \
                  WHERE projection_name = $1 AND event_type_name = $2)"
@@ -2333,63 +2335,34 @@ pub(super) async fn fold_event_into_sync_projections_in_tx(
                 )
                 .into());
             }
-        }
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2"
+            )))
+            .bind(event.sequence)
+            .bind(projection_name)
+            .execute(&mut **tx)
+            .await?;
+            continue;
+        };
         let keys = dispatcher
             .keys(bounded_context, projection_name, event)
-            .unwrap_or_default();
-        let default_state_json = dispatcher
-            .default_state(bounded_context, projection_name)
             .unwrap_or_default();
         let owner_tag_key = dispatcher
             .owner_tag_key(bounded_context, projection_name)
             .flatten();
 
-        for key in &keys {
-            // `as_of_sequence` guard (issue #25's investigation
-            // finding) - unreachable in practice on this particular path
-            // (every call here shares the one transaction that also
-            // holds `insert_event`'s own bounded-context `sequence` row
-            // lock, already fully serializing concurrent instances for
-            // the whole bc, per `insert_event_via_the_locked_path`'s own
-            // doc comment), kept anyway so this call site stays
-            // structurally identical to the two genuinely-concurrent
-            // ones below rather than being the one exception mid-fix.
-            let (as_of_sequence, current_state) = get_or_create_projection_state_for_update(
-                &mut **tx,
-                &schema,
-                projection_name,
-                key,
-                &default_state_json,
-            )
-            .await?;
-            if as_of_sequence >= event.sequence {
-                continue;
-            }
-
-            let new_state = match dispatcher.project(
-                bounded_context,
-                projection_name,
-                &current_state,
-                event,
-                key,
-            ) {
-                Some(result) => result?,
-                None => current_state,
-            };
-
-            apply_projection_fold_update(
-                &mut **tx,
-                &schema,
-                "projection_state",
-                "",
-                projection_name,
-                key,
-                &new_state,
-                owner_tag_key,
-                event,
-            )
-            .await?;
-        }
+        fold_single_event_into_projection_states(
+            tx,
+            &schema,
+            bounded_context,
+            projection_name,
+            dispatcher,
+            &default_state_json,
+            owner_tag_key,
+            &keys,
+            event,
+        )
+        .await?;
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2"

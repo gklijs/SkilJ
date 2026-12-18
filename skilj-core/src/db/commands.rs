@@ -2685,13 +2685,18 @@ pub(super) async fn fold_events_into_sync_projections_in_tx(
     };
     let schema = schema_ident(bounded_context);
     for projection_name in sync_projections {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE"
-        )))
-        .bind(projection_name)
-        .execute(&mut **tx)
-        .await?;
-        if live_fold_paused(tx, bounded_context, projection_name, dispatcher).await? {
+        let Some(locked) = lock_projection_and_check_paused(
+            tx,
+            bounded_context,
+            projection_name,
+            dispatcher,
+            false,
+        )
+        .await?
+        else {
+            return Err(crate::error::Error::row_not_found());
+        };
+        if locked.live_fold_paused {
             return Err(crate::projections::Error::LiveFoldPaused(projection_name.clone()).into());
         }
         // As in `fold_event_into_sync_projections_in_tx`: a projection
@@ -2747,90 +2752,31 @@ pub(super) async fn fold_events_into_sync_projections_in_tx(
         }
 
         if !keys.is_empty() {
-            // Get-or-create-with-lock, every key at once - see
-            // `get_or_create_projection_state_for_update`.
-            let rows: Vec<(String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO {schema}.projection_state (projection_name, key, state, updated_at) \
-                 SELECT $1, key, $3, now() FROM unnest($2::text[]) AS key \
-                 ON CONFLICT (projection_name, key) DO UPDATE SET \
-                 state = {schema}.projection_state.state \
-                 RETURNING key, as_of_sequence, state"
-            )))
-            .bind(projection_name)
-            .bind(&keys)
-            .bind(&default_state_json)
-            .fetch_all(&mut **tx)
+            keys.sort_unstable();
+            let mut states = lock_projection_states(
+                tx,
+                &schema,
+                false,
+                projection_name,
+                &keys,
+                &default_state_json,
+            )
             .await?;
-            let mut states: std::collections::HashMap<String, CatchUpChunkState> = rows
-                .into_iter()
-                .map(|(key, as_of_sequence, state)| {
-                    (
-                        key,
-                        CatchUpChunkState {
-                            as_of_sequence,
-                            state,
-                            owner: None,
-                            folded: false,
-                        },
-                    )
-                })
-                .collect();
 
             for (event, event_keys) in &touched {
                 let owner = event_owner(owner_tag_key, event);
-                for key in event_keys {
-                    let entry = states
-                        .get_mut(key)
-                        .expect("every touched key's row was just read");
-                    if entry.as_of_sequence >= event.sequence {
-                        continue;
-                    }
-                    if let Some(result) = dispatcher.project(
-                        bounded_context,
-                        projection_name,
-                        &entry.state,
-                        event,
-                        key,
-                    ) {
-                        entry.state = result?;
-                    }
-                    entry.as_of_sequence = event.sequence;
-                    if owner.is_some() {
-                        entry.owner.clone_from(&owner);
-                    }
-                    entry.folded = true;
-                }
+                fold_into_projection_states(
+                    dispatcher,
+                    bounded_context,
+                    projection_name,
+                    &mut states,
+                    event_keys,
+                    event,
+                    &owner,
+                )?;
             }
 
-            let mut folded_keys = Vec::new();
-            let mut folded_states = Vec::new();
-            let mut owners = Vec::new();
-            let mut as_of_sequences = Vec::new();
-            for (key, folded) in states.iter().filter(|(_, s)| s.folded) {
-                folded_keys.push(key.as_str());
-                folded_states.push(folded.state.as_str());
-                owners.push(folded.owner.as_deref());
-                as_of_sequences.push(folded.as_of_sequence);
-            }
-            if !folded_keys.is_empty() {
-                // A `NULL` owner leaves the stored one as it is - see
-                // `apply_projection_fold_update`.
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "UPDATE {schema}.projection_state AS s SET state = u.state, \
-                     owner = COALESCE(u.owner, s.owner), as_of_sequence = u.as_of_sequence, \
-                     updated_at = now() \
-                     FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[]) \
-                     AS u(key, state, owner, as_of_sequence) \
-                     WHERE s.projection_name = $1 AND s.key = u.key"
-                )))
-                .bind(projection_name)
-                .bind(&folded_keys)
-                .bind(&folded_states)
-                .bind(&owners)
-                .bind(&as_of_sequences)
-                .execute(&mut **tx)
-                .await?;
-            }
+            write_projection_states(tx, &schema, false, projection_name, &states).await?;
         }
 
         sqlx::query(sqlx::AssertSqlSafe(format!(

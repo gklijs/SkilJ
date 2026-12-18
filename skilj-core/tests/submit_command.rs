@@ -2663,3 +2663,181 @@ fn submit_command_batch_refuses_alone_a_command_prepared_for_a_deleted_bounded_c
         }
     });
 }
+
+struct KeyedOrderProjectionDispatcher;
+
+impl ProjectionDispatcher for KeyedOrderProjectionDispatcher {
+    fn keys(
+        &self,
+        _bounded_context: &str,
+        projection_name: &str,
+        event: &Event,
+    ) -> Option<Vec<String>> {
+        if projection_name == "OrderShipCounts" && event.event_type.name == "OrderShipped" {
+            let payload: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
+            Some(vec![payload["order_id"].as_str().unwrap().to_string()])
+        } else {
+            None
+        }
+    }
+
+    fn project(
+        &self,
+        _bounded_context: &str,
+        projection_name: &str,
+        state_json: &str,
+        _event: &Event,
+        _key: &str,
+    ) -> Option<skilj_core::error::Result<String>> {
+        (projection_name == "OrderShipCounts")
+            .then(|| Ok((state_json.parse::<i64>().unwrap() + 1).to_string()))
+    }
+
+    fn default_state(&self, _bounded_context: &str, projection_name: &str) -> Option<String> {
+        (projection_name == "OrderShipCounts").then(|| "0".to_string())
+    }
+
+    fn owner_tag_key(
+        &self,
+        _bounded_context: &str,
+        projection_name: &str,
+    ) -> Option<Option<&'static str>> {
+        (projection_name == "OrderShipCounts").then_some(None)
+    }
+}
+
+#[test]
+fn submit_command_batch_sync_projection_fold_is_single_write_per_key() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = db::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let table_stats = |bc_name: String| {
+            let pool1 = pool1.clone();
+            async move {
+                sqlx::query("SELECT pg_stat_force_next_flush()")
+                    .execute(&pool1)
+                    .await
+                    .unwrap();
+                let row: Option<(i64, i64)> = sqlx::query_as(
+                    "SELECT COALESCE(n_tup_ins, 0)::bigint, COALESCE(n_tup_upd, 0)::bigint \
+                     FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = 'projection_state'",
+                )
+                .bind(format!("bc_{bc_name}"))
+                .fetch_optional(&pool1)
+                .await
+                .unwrap();
+                row.unwrap_or((0, 0))
+            }
+        };
+
+        let bc = seed_bounded_context(&pool1).await;
+        let et = seed_order_shipped_event_type(&pool1, &bc).await;
+        let ct = seed_command_type(&pool1, &bc, "ShipOrder").await;
+        db::upsert_projection(
+            &pool1,
+            &Projection {
+                bounded_context: bc.clone(),
+                name: "OrderShipCounts".to_string(),
+                schema: r#"{"properties":{}}"#.to_string(),
+                schema_version: 1,
+                consumed_event_types: vec![et],
+                sync: true,
+                caught_up_to: None,
+                owner_tag_key: None,
+                requires_capability: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let dispatcher = TestCommandDispatcher::new();
+        let make_cmd = |order: &str, tag_key: &str| {
+            let payload = format!(r#"{{"order_id":"{order}"}}"#);
+            let decision = dispatcher
+                .dispatch(&bc.name, &ct.name, &payload, &[])
+                .unwrap()
+                .unwrap();
+            batched(
+                &ct,
+                &payload,
+                decision,
+                vec![Tag {
+                    key: "order".to_string(),
+                    value: Some(tag_key.to_string()),
+                }],
+            )
+        };
+
+        // Batch 1: 3 commands hitting 2 new keys ("A" twice via distinct tags, "B" once) -> (2 ins, 0 upd).
+        let before = table_stats(bc.name.clone()).await;
+        db::submit_command_batch(
+            &pool1,
+            &dispatcher,
+            &KeyedOrderProjectionDispatcher,
+            None,
+            &bc.name,
+            vec![
+                make_cmd("A", "t1"),
+                make_cmd("B", "t2"),
+                make_cmd("A", "t3"),
+            ],
+        )
+        .await
+        .unwrap();
+        let after = table_stats(bc.name.clone()).await;
+        assert_eq!((after.0 - before.0, after.1 - before.1), (2, 0));
+        assert_eq!(
+            db::get_projection_state(&pool1, &bc.name, "OrderShipCounts", "A")
+                .await
+                .unwrap(),
+            Some("2".to_string())
+        );
+
+        // Batch 2: updates existing key "A" and inserts new key "C" -> (1 ins, 1 upd) and "A" ctid advances once.
+        let schema = format!("\"bc_{}\"", bc.name);
+        let ctid_a_0: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'OrderShipCounts' AND key = 'A'"
+        )))
+        .fetch_one(&pool1)
+        .await
+        .unwrap();
+        let before = table_stats(bc.name.clone()).await;
+        db::submit_command_batch(
+            &pool1,
+            &dispatcher,
+            &KeyedOrderProjectionDispatcher,
+            None,
+            &bc.name,
+            vec![make_cmd("A", "t4"), make_cmd("C", "t5")],
+        )
+        .await
+        .unwrap();
+        let after = table_stats(bc.name.clone()).await;
+        assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
+        let ctid_a_1: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'OrderShipCounts' AND key = 'A'"
+        )))
+        .fetch_one(&pool1)
+        .await
+        .unwrap();
+        assert_ne!(ctid_a_0, ctid_a_1);
+        assert_eq!(
+            db::get_projection_state(&pool1, &bc.name, "OrderShipCounts", "A")
+                .await
+                .unwrap(),
+            Some("3".to_string())
+        );
+        assert_eq!(
+            db::get_projection_state(&pool1, &bc.name, "OrderShipCounts", "C")
+                .await
+                .unwrap(),
+            Some("1".to_string())
+        );
+    });
+}
