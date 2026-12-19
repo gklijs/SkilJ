@@ -476,6 +476,21 @@ fn extra_event_index_matches_all_query_item_shapes_and_dedups() {
 #[derive(Clone, Default)]
 struct QueryLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
+impl QueryLog {
+    /// Empties the log and makes sure the next statements reach it.
+    ///
+    /// `tracing` caches each callsite's interest globally. When another
+    /// test, on another thread, first hits a `sqlx::query` callsite while
+    /// this test's capturing dispatcher is being registered, that callsite
+    /// can be cached as uninteresting to every dispatcher, and the log
+    /// then stays empty. Rebuilding the cache while the capturing
+    /// dispatcher is alive settles it.
+    fn reset(&self) {
+        self.0.lock().unwrap().clear();
+        tracing::callsite::rebuild_interest_cache();
+    }
+}
+
 #[derive(Default)]
 struct SqlFields {
     summary: String,
@@ -944,7 +959,7 @@ fn write_command_batch_as_set_statement_batching_and_single_item_non_regression(
             let leader = begin_command_batch_leader_tx(&pool, &bc.name, None)
                 .await
                 .unwrap();
-            log.0.lock().unwrap().clear();
+            log.reset();
             let out = commit_command_batch(
                 leader,
                 &disp,
@@ -1032,7 +1047,7 @@ fn write_command_batch_as_set_statement_batching_and_single_item_non_regression(
                     dedupe,
                 }
             };
-            log.0.lock().unwrap().clear();
+            log.reset();
             let one_ext = create_and_insert_external_events(
                 &pool,
                 &CompatTwoSync,
@@ -1067,7 +1082,7 @@ fn write_command_batch_as_set_statement_batching_and_single_item_non_regression(
             // (c) External 2-item batch (PLAN-1): 1 bulk cursor pre-fetch, 1 bulk key
             // pre-fetch, 1 bulk FOR SHARE blob lookup, 1 sequence bump, 1 unnest insert,
             // 1 projections lock query.
-            log.0.lock().unwrap().clear();
+            log.reset();
             let two_ext = create_and_insert_external_events(
                 &pool,
                 &CompatTwoSync,
@@ -1175,7 +1190,7 @@ fn write_command_batch_as_set_statement_batching_and_single_item_non_regression(
             let leader1 = begin_command_batch_leader_tx(&pool, &bc1.name, None)
                 .await
                 .unwrap();
-            log.0.lock().unwrap().clear();
+            log.reset();
             let out1 = commit_command_batch(leader1, &NoRedispatch, &CompatTwoSync, None, vec![one_item], None)
                 .await
                 .unwrap();
@@ -1595,7 +1610,7 @@ fn fold_events_into_sync_projections_missing_row_and_lock_order() {
                 origin: EventOrigin::DirectlyCreated,
             };
             let mut tx = pool.begin().await.unwrap();
-            log.0.lock().unwrap().clear();
+            log.reset();
             let err = fold_events_into_sync_projections_in_tx(
                 &mut tx,
                 &bc.name,
