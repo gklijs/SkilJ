@@ -7,6 +7,12 @@ mod sequence_pool;
 use sequence_pool::SequencePool;
 mod batch_leader;
 pub use batch_leader::begin_command_batch_leader_tx;
+mod batch_set;
+pub(in crate::db) use batch_set::{
+    ensure_leader_tx_usable, fold_events_into_sync_projections_in_tx, AsSetSavepoint,
+    BatchPhaseTiming, ExtraCommittedEvents, AS_SET_SAVEPOINT,
+};
+use batch_set::{stale_generation, write_command_batch_as_set};
 
 /// What `submit_command` below settles on - either governs a real insert
 /// (`Accepted`, already persisted by the time this returns) or a
@@ -591,7 +597,7 @@ impl Stance {
 async fn is_retracted(
     conn: &mut sqlx::PgConnection,
     schema: &str,
-    extra_committed_events: &[Event],
+    extra_committed_events: ExtraCommittedEvents<'_>,
     retracted_here: &std::collections::HashSet<i64>,
     position: i64,
 ) -> crate::error::Result<bool> {
@@ -600,12 +606,7 @@ async fn is_retracted(
         return Ok(true);
     }
     let position_tag = position.to_string();
-    if extra_committed_events.iter().any(|event| {
-        event.event_type.name == RETRACTED_EVENT_TYPE
-            && event.tags.iter().any(|tag| {
-                tag.key == RETRACTS_TAG_KEY && tag.value.as_deref() == Some(position_tag.as_str())
-            })
-    }) {
+    if extra_committed_events.is_retracted(&position_tag) {
         return Ok(true);
     }
     Ok(sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
@@ -625,7 +626,7 @@ async fn is_retracted(
 async fn doubt_is_open(
     conn: &mut sqlx::PgConnection,
     schema: &str,
-    extra_committed_events: &[Event],
+    extra_committed_events: ExtraCommittedEvents<'_>,
     doubt_here: &std::collections::HashMap<i64, bool>,
     position: i64,
 ) -> crate::error::Result<bool> {
@@ -634,13 +635,8 @@ async fn doubt_is_open(
         return Ok(*open);
     }
     let position_tag = position.to_string();
-    let in_batch = extra_committed_events.iter().rev().find(|event| {
-        event.tags.iter().any(|tag| {
-            tag.key == DOUBTS_TAG_KEY && tag.value.as_deref() == Some(position_tag.as_str())
-        })
-    });
-    if let Some(event) = in_batch {
-        return Ok(event.event_type.name == DOUBTED_EVENT_TYPE);
+    if let Some(open) = extra_committed_events.latest_doubt_is_open(&position_tag) {
+        return Ok(open);
     }
     let latest = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         "SELECT event_type_name FROM {schema}.event_tags \
@@ -666,7 +662,7 @@ async fn resolve_stances(
     consistency_tags: &[Tag],
     event_specs: &mut [crate::shared::EventSpec],
     event_types_by_name: &std::collections::HashMap<String, EventType>,
-    extra_committed_events: &[Event],
+    extra_committed_events: ExtraCommittedEvents<'_>,
 ) -> crate::error::Result<Result<StanceTags, StanceRefusal>> {
     use crate::retraction::{
         DOUBTED_EVENT_TYPE, DOUBTS_TAG_KEY, DOUBT_LIFTED_EVENT_TYPE, RETRACTED_EVENT_TYPE,
@@ -690,11 +686,8 @@ async fn resolve_stances(
         };
         let position = stance.position();
         let position_tag = position.to_string();
-        let target = match extra_committed_events
-            .iter()
-            .find(|event| event.sequence == position)
-        {
-            Some(event) => Some((event.event_type.name.clone(), event.tags.clone())),
+        let target = match extra_committed_events.find_by_sequence(position) {
+            Some(found) => Some(found),
             None => sqlx::query_as::<_, (String, Json<Vec<Tag>>)>(sqlx::AssertSqlSafe(format!(
                 "SELECT event_type_name, tags FROM {schema}.events WHERE sequence = $1"
             )))
@@ -959,13 +952,14 @@ pub(super) async fn decide_command_in_tx(
     snapshot_states: &[crate::plugin::SnapshotState],
     idempotency_key: Option<&str>,
     locked_highest: i64,
-    extra_committed_events: &[Event],
+    extra_committed_events: ExtraCommittedEvents<'_>,
     mut event_types_by_name: std::collections::HashMap<String, EventType>,
     covered_through: Option<i64>,
     batch_idempotency_keys: Option<&BatchIdempotencyKeys>,
     batch_delta: Option<&[Event]>,
     slow: Option<&crate::slow_command::SlowCommandWarnings>,
     context: &crate::plugin::DecisionContext,
+    refresh_blind: bool,
 ) -> crate::error::Result<DecideOutcome> {
     let bounded_context_name = command_type.bounded_context.name.clone();
     let schema = schema_ident(&bounded_context_name);
@@ -982,20 +976,17 @@ pub(super) async fn decide_command_in_tx(
     // still-uncommitted batch claimed: that command's savepoint was
     // released into this same transaction.
     if let Some(key) = idempotency_key {
-        // A key an earlier command in this batch claimed, when the batch
-        // decides everything before writing anything (docs/architecture.md
-        // §196) - not in the table yet.
-        let claimed = batch_idempotency_keys.and_then(|claimed| {
-            claimed
+        // When `batch_idempotency_keys` is `Some`, the set path already
+        // pre-fetched every stored key in one query under the sequence lock
+        // (docs/architecture.md §196, §277), so a miss needs no DB lookup.
+        let triggered = match batch_idempotency_keys {
+            Some(claimed) => claimed
                 .get(&(
                     command_type.name.clone(),
                     client_id.to_string(),
                     key.to_string(),
                 ))
-                .cloned()
-        });
-        let triggered = match claimed {
-            Some(sequences) => Some(sequences),
+                .cloned(),
             None => {
                 lookup_idempotency_key(&mut *conn, &schema, &command_type.name, client_id, key)
                     .await?
@@ -1021,7 +1012,9 @@ pub(super) async fn decide_command_in_tx(
     // these cover it too.
     let blind = dispatcher.blind_index();
     if blind.declares_any(&bounded_context_name) {
-        refresh_blind_generations(&mut *conn, &bounded_context_name, &blind).await?;
+        if refresh_blind {
+            refresh_blind_generations(&mut *conn, &bounded_context_name, &blind).await?;
+        }
         let current = crate::event_store::derive_tags(
             &command_type.tag_mappings,
             payload,
@@ -1173,12 +1166,7 @@ pub(super) async fn decide_command_in_tx(
     } else {
         Vec::new()
     };
-    delta.extend(
-        extra_committed_events
-            .iter()
-            .filter(|e| e.sequence > covered && crate::event_store::query_matches(&query, e))
-            .cloned(),
-    );
+    delta.extend(extra_committed_events.matching_after(&query, covered));
 
     if delta.is_empty() {
         decision_history(
@@ -1680,13 +1668,14 @@ pub(super) async fn submit_one_command_in_tx(
         snapshot_states,
         idempotency_key,
         locked_highest,
-        extra_committed_events,
+        ExtraCommittedEvents::Slice(extra_committed_events),
         event_types_by_name,
         covered_through,
         None,
         None,
         None,
         context,
+        true,
     )
     .await?
     {
@@ -1970,826 +1959,6 @@ pub async fn commit_command_batch(
     Ok(results)
 }
 
-/// Where a batch's time under the lock went, for `commit_command_batch`'s
-/// one timing line per batch (issue #32, round four).
-#[derive(Default)]
-pub(super) struct BatchPhaseTiming {
-    /// Whether the batch was written as a set (docs/architecture.md §196)
-    /// rather than one command at a time.
-    pub(super) as_set: bool,
-    pub(super) decide: std::time::Duration,
-    pub(super) sequence: std::time::Duration,
-    pub(super) persist: std::time::Duration,
-}
-
-/// The savepoint the set path writes under, so a failed write rolls back
-/// to before it and the batch is replayed one command at a time.
-pub(super) const AS_SET_SAVEPOINT: &str = "skilj_batch_as_set";
-
-/// Fails the batch when a command's `Err` left the leader's transaction
-/// aborted (`decide_command_in_tx`'s reads run on it directly, outside any
-/// savepoint). An aborted transaction refuses every statement, so a
-/// trivial one tells the two apart; it only runs on an error path, never
-/// for a batch where every command decides cleanly.
-///
-/// Returning `Err` here matters because Postgres turns a `COMMIT` of an
-/// aborted transaction into a `ROLLBACK` without an error, and sqlx's
-/// `commit()` does not look at the reply: the batch would be reported
-/// committed with nothing written.
-pub(super) async fn ensure_leader_tx_usable(
-    tx: &mut sqlx::PgConnection,
-    cause: &crate::error::Error,
-) -> crate::error::Result<()> {
-    match sqlx::raw_sql("SELECT 1").execute(&mut *tx).await {
-        Ok(_) => Ok(()),
-        Err(probe) => {
-            tracing::warn!(
-                error = %cause,
-                probe_error = %probe,
-                "command batch: a command's failure aborted the shared transaction - failing the batch"
-            );
-            Err(crate::error::Error::batch_failed(cause))
-        }
-    }
-}
-
-/// Whether the set path has opened [`AS_SET_SAVEPOINT`] yet. It is opened
-/// with the first write, in the same round trip, and never released:
-/// `COMMIT` keeps what was written under it, and a batch that writes
-/// nothing - every command rejected or deduplicated - never opens it
-/// (docs/architecture.md §196).
-#[derive(Default)]
-pub(super) struct AsSetSavepoint {
-    pub(super) open: bool,
-}
-
-impl AsSetSavepoint {
-    /// `statement` - a plain statement with no parameters, or none - run in
-    /// the same round trip as opening the savepoint, if it isn't open yet.
-    pub(super) async fn write(
-        &mut self,
-        tx: &mut Transaction<'_, Postgres>,
-        statement: Option<String>,
-    ) -> crate::error::Result<()> {
-        let sql = match (self.open, statement) {
-            (true, None) => return Ok(()),
-            (true, Some(statement)) => statement,
-            (false, None) => format!("SAVEPOINT {AS_SET_SAVEPOINT}"),
-            (false, Some(statement)) => format!("SAVEPOINT {AS_SET_SAVEPOINT}; {statement}"),
-        };
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-            .execute(&mut **tx)
-            .await?;
-        self.open = true;
-        Ok(())
-    }
-}
-
-/// One accepted command of a batch written as a set, built in memory
-/// before anything is written (docs/architecture.md §196).
-pub(super) struct PlannedCommand {
-    /// Its position in the batch, where its result goes.
-    pub(super) index: usize,
-    pub(super) command: Command,
-    pub(super) events: Vec<Event>,
-    pub(super) command_key_ids: Vec<i64>,
-    pub(super) event_key_ids: Vec<Vec<i64>>,
-    pub(super) idempotency_key: Option<String>,
-    pub(super) now: Timestamp,
-    /// Its blob references, already checked (docs/architecture.md §239).
-    pub(super) blob_claims: Vec<BlobClaim>,
-}
-
-/// Whether `item`'s keys were resolved in another lifetime of the bounded
-/// context than `generation`, the one the batch holds locked: a command
-/// prepared before its bounded context was deleted and created again
-/// under the same name (docs/architecture.md §230).
-pub(super) fn stale_generation(item: &BatchedCommand, generation: &ContextGeneration) -> bool {
-    item.generation
-        .as_ref()
-        .is_some_and(|prepared| prepared != generation)
-}
-
-/// `commit_command_batch`'s set path (docs/architecture.md §196): decides
-/// every command in `batch` first, in order, without writing anything
-/// but the encryption keys a redispatch newly needs, then writes every
-/// accepted command with a handful of multi-row statements instead of
-/// several statements per command.
-///
-/// Deciding first needs nothing written: a later command sees an earlier
-/// one's events through `extra_committed_events`, as in the per-command
-/// path, and its idempotency key through `claimed` instead of the table.
-/// The events get their sequence numbers in memory, from right after
-/// `locked_highest` - the lock is held, so nothing else takes one - and
-/// `{schema}.sequence` moves once by however many were used. A command
-/// whose decision or construction fails takes none, so the sequence stays
-/// gapless with no [`SequencePool`] to recycle draws.
-///
-/// `Err` means the batch couldn't be written this way; the caller rolls
-/// back the savepoint `tx` is and replays the batch one command at a time.
-/// A command's own failure to decide is not that: it is that command's
-/// result, as it would be in the per-command path.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "takes the engine's shared services (the pool, dispatchers and the like) as separate borrows, beside the call's own inputs"
-)]
-pub(super) async fn write_command_batch_as_set(
-    tx: &mut Transaction<'_, Postgres>,
-    savepoint: &mut AsSetSavepoint,
-    dispatcher: &dyn crate::plugin::CommandDispatcher,
-    projection_dispatcher: &dyn crate::plugin::ProjectionDispatcher,
-    key_service: Option<&KeyService>,
-    batch: &[BatchedCommand],
-    locked_highest: i64,
-    sync_projections: &[String],
-    generation: &ContextGeneration,
-    slow: Option<&crate::slow_command::SlowCommandWarnings>,
-    payload_limits: &crate::payload_limits::PayloadLimits,
-) -> crate::error::Result<(Vec<BatchedCommandResult>, BatchPhaseTiming)> {
-    let mut timing = BatchPhaseTiming {
-        as_set: true,
-        ..BatchPhaseTiming::default()
-    };
-    let mut results: Vec<Option<BatchedCommandResult>> = Vec::with_capacity(batch.len());
-    let mut planned: Vec<PlannedCommand> = Vec::new();
-    let mut extra_committed_events: Vec<Event> = Vec::new();
-    let mut claimed: BatchIdempotencyKeys = std::collections::HashMap::new();
-    let mut highest_assigned = locked_highest;
-
-    let decide_started = std::time::Instant::now();
-    let batch_delta = batch_recheck_delta(tx, dispatcher, batch, locked_highest).await?;
-    for (index, item) in batch.iter().enumerate() {
-        // Prepared for a bounded context deleted since: refused alone,
-        // before it is decided or takes a sequence number.
-        if stale_generation(item, generation) {
-            results.push(Some(Err(crate::error::Error::row_not_found())));
-            continue;
-        }
-        let context = crate::plugin::DecisionContext::at(item.now);
-        let decided = decide_command_in_tx(
-            tx,
-            dispatcher,
-            &item.command_type,
-            &item.payload,
-            &item.client_id,
-            &item.bounded_context_events,
-            &item.consistency_tags,
-            &item.matching_events,
-            item.initial_decision.clone(),
-            item.snapshot.as_ref().map(|s| SnapshotContext {
-                state_json: &s.state_json,
-                as_of_sequence: s.as_of_sequence,
-            }),
-            &item.snapshot_states,
-            item.idempotency_key.as_deref(),
-            locked_highest,
-            &extra_committed_events,
-            item.event_types_by_name.clone(),
-            item.covered_through,
-            Some(&claimed),
-            Some(batch_delta.as_deref().unwrap_or(&[])),
-            slow,
-            &context,
-        )
-        .await;
-        let AcceptedDecision {
-            event_specs,
-            consistency_boundary,
-            consistency_query,
-            event_types_by_name,
-            blind,
-            stance_tags,
-        } = match decided {
-            Ok(DecideOutcome::Terminal(outcome)) => {
-                results.push(Some(Ok(outcome)));
-                continue;
-            }
-            Ok(DecideOutcome::Accepted(decided)) => decided,
-            Err(e) => {
-                ensure_leader_tx_usable(tx, &e).await?;
-                results.push(Some(Err(e)));
-                continue;
-            }
-        };
-
-        let mut resolved = item.resolved.clone();
-        let needed_subjects = match missing_encryption_subjects(
-            &item.command_type,
-            &item.payload,
-            &event_specs,
-            &event_types_by_name,
-            &resolved,
-        ) {
-            Ok(subjects) => subjects,
-            Err(error) => {
-                results.push(Some(Err(error)));
-                continue;
-            }
-        };
-        if !needed_subjects.is_empty() {
-            savepoint.write(tx, None).await?;
-            provision_encryption_subjects(
-                tx,
-                &item.command_type,
-                needed_subjects,
-                &mut resolved,
-                Some(generation),
-                key_service,
-            )
-            .await?;
-        }
-
-        let command_id = match crate::shared::try_generate_token_id() {
-            Ok(id) => id,
-            Err(error) => {
-                results.push(Some(Err(error.into())));
-                continue;
-            }
-        };
-        let mut assigned = highest_assigned;
-        let processed = crate::event_store::process_command_at_boundary(
-            command_id,
-            &item.command_type,
-            &item.payload,
-            &item.client_id,
-            item.correlation_id.as_deref(),
-            item.causation_id.as_deref(),
-            consistency_query,
-            consistency_boundary,
-            crate::shared::CommandDecision::Accepted {
-                events: event_specs,
-            },
-            |name| event_types_by_name.get(name).cloned(),
-            || {
-                assigned += 1;
-                assigned
-            },
-            item.now,
-            |subject_key, subject_value| {
-                let (key, _, data_key) = resolved
-                    .get(&(subject_key.to_string(), subject_value.to_string()))
-                    .expect(
-                        "provision_missing_encryption_keys resolved every subject \
-                         sensitive_field_subjects named",
-                    );
-                (key.clone(), data_key.clone())
-            },
-            &blind,
-        );
-        let mut result = match processed {
-            Ok(result) => result,
-            Err(e) => {
-                results.push(Some(Err(e)));
-                continue;
-            }
-        };
-        apply_stance_tags(&mut result.events, stance_tags);
-        // Refused alone, before its sequence numbers are taken
-        // (docs/architecture.md §238).
-        if let Err(e) = payload_limits.check_command(&result.command, &result.events) {
-            results.push(Some(Err(e)));
-            continue;
-        }
-        // Checked here, refused alone; recorded with the writes below
-        // (docs/architecture.md §239). The savepoint first, so a failed
-        // read rolls back like a failed write and the batch is replayed.
-        let blob_claims = match command_blob_claims(&result.command, &result.events) {
-            Ok(claims) => claims,
-            Err(e) => {
-                results.push(Some(Err(e)));
-                continue;
-            }
-        };
-        if !blob_claims.is_empty() {
-            savepoint.write(tx, None).await?;
-            if let Err(e) =
-                check_blob_claims(tx, &item.command_type.bounded_context.name, &blob_claims).await
-            {
-                if matches!(e, crate::error::Error::Database(_)) {
-                    return Err(e);
-                }
-                results.push(Some(Err(e)));
-                continue;
-            }
-        }
-        highest_assigned = assigned;
-
-        if let Some(key) = &item.idempotency_key {
-            claimed.insert(
-                (
-                    item.command_type.name.clone(),
-                    item.client_id.clone(),
-                    key.clone(),
-                ),
-                result.events.iter().map(|e| e.sequence).collect(),
-            );
-        }
-        extra_committed_events.extend(result.events.iter().cloned());
-        results.push(None);
-        planned.push(PlannedCommand {
-            index,
-            command_key_ids: encryption_key_ids(&result.command.encryption_keys, &resolved),
-            event_key_ids: result
-                .events
-                .iter()
-                .map(|event| encryption_key_ids(&event.encryption_keys, &resolved))
-                .collect(),
-            command: result.command,
-            events: result.events,
-            idempotency_key: item.idempotency_key.clone(),
-            now: item.now,
-            blob_claims,
-        });
-    }
-    timing.decide = decide_started.elapsed();
-
-    let persist_started = std::time::Instant::now();
-    if let Some(first) = batch.first() {
-        write_planned_commands(
-            tx,
-            savepoint,
-            &first.command_type.bounded_context.name,
-            &planned,
-            highest_assigned - locked_highest,
-            projection_dispatcher,
-            sync_projections,
-        )
-        .await?;
-    }
-    timing.persist = persist_started.elapsed();
-
-    for planned in planned {
-        COMMANDS_PROCESSED.add(
-            1,
-            &[
-                KeyValue::new(
-                    "bounded_context",
-                    planned.command.bounded_context.name.clone(),
-                ),
-                KeyValue::new("command_type", planned.command.command_type.name.clone()),
-                KeyValue::new("outcome", "accepted"),
-            ],
-        );
-        results[planned.index] = Some(Ok(SubmitCommandOutcome::Accepted {
-            command: Box::new(planned.command),
-            events: planned.events,
-        }));
-    }
-    Ok((
-        results
-            .into_iter()
-            .map(|result| result.expect("every accepted command was written above"))
-            .collect(),
-        timing,
-    ))
-}
-
-/// Writes every command `write_command_batch_as_set` planned: the
-/// sequence, then one multi-row `INSERT` each for the commands, their
-/// events, both encryption-key link tables and the idempotency keys,
-/// then the sync projections, event by event in sequence order. A few
-/// round trips per batch, where the per-command path makes several per
-/// command (docs/architecture.md §196).
-pub(super) async fn write_planned_commands(
-    tx: &mut Transaction<'_, Postgres>,
-    savepoint: &mut AsSetSavepoint,
-    bounded_context: &str,
-    planned: &[PlannedCommand],
-    sequences_used: i64,
-    projection_dispatcher: &dyn crate::plugin::ProjectionDispatcher,
-    sync_projections: &[String],
-) -> crate::error::Result<()> {
-    if planned.is_empty() {
-        return Ok(());
-    }
-    let schema = schema_ident(bounded_context);
-    // The savepoint opens in the same round trip as the first write. A
-    // plain statement for that, so `sequences_used` - a count this
-    // function computed, never caller input - is inlined.
-    savepoint
-        .write(
-            tx,
-            (sequences_used > 0).then(|| {
-                format!("UPDATE {schema}.sequence SET next_value = next_value + {sequences_used}")
-            }),
-        )
-        .await?;
-
-    let commands: Vec<&Command> = planned.iter().map(|p| &p.command).collect();
-    let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {schema}.commands ({COMMAND_COLUMNS}) \
-         SELECT external_id, command_type_name, payload, metadata_type, metadata_version, \
-                client_id, created_at, correlation_id, causation_id, consistency_tags::jsonb, \
-                consistency_boundary, consistency_query::jsonb \
-         FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::text[], \
-                     $7::timestamptz[], $8::text[], $9::text[], $10::text[], $11::bigint[], \
-                     $12::text[]) \
-              AS u(external_id, command_type_name, payload, metadata_type, metadata_version, \
-                   client_id, created_at, correlation_id, causation_id, consistency_tags, \
-                   consistency_boundary, consistency_query) \
-         RETURNING id, external_id"
-    )))
-    .bind(commands.iter().map(|c| c.id.as_str()).collect::<Vec<_>>())
-    .bind(
-        commands
-            .iter()
-            .map(|c| c.command_type.name.as_str())
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| c.payload.as_str())
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| c.metadata.r#type.as_str())
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| c.metadata.version)
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| c.metadata.client_id.as_str())
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| c.metadata.created_at)
-            .map(ToSqlx::to_sqlx)
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| c.metadata.correlation_id.as_deref())
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| c.metadata.causation_id.as_deref())
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| {
-                serde_json::to_string(&c.consistency_tags).expect("Tag serialisation is infallible")
-            })
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| c.consistency_boundary)
-            .collect::<Vec<_>>(),
-    )
-    .bind(
-        commands
-            .iter()
-            .map(|c| {
-                serde_json::to_string(&c.consistency_query)
-                    .expect("QueryItem serialisation is infallible")
-            })
-            .collect::<Vec<_>>(),
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-    let ids: std::collections::HashMap<String, i64> = rows
-        .into_iter()
-        .map(|(id, external_id)| (external_id, id))
-        .collect();
-    let command_id = |command: &Command| {
-        *ids.get(&command.id)
-            .expect("every inserted command came back from RETURNING")
-    };
-
-    let events: Vec<(&Event, i64)> = planned
-        .iter()
-        .flat_map(|p| {
-            let id = command_id(&p.command);
-            p.events.iter().map(move |event| (event, id))
-        })
-        .collect();
-    if !events.is_empty() {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {schema}.events (sequence, event_type_name, payload, metadata_type, \
-             metadata_version, metadata_client_id, metadata_created_at, metadata_correlation_id, \
-             metadata_causation_id, tags, origin_kind, origin_source_content, \
-             origin_source_context, origin_command_id) \
-             SELECT sequence, event_type_name, payload, metadata_type, metadata_version, \
-                    client_id, created_at, correlation_id, causation_id, tags::jsonb, \
-                    'command_triggered', NULL, NULL, command_id \
-             FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[], $5::bigint[], \
-                         $6::text[], $7::timestamptz[], $8::text[], $9::text[], $10::text[], \
-                         $11::bigint[]) \
-                  AS u(sequence, event_type_name, payload, metadata_type, metadata_version, \
-                       client_id, created_at, correlation_id, causation_id, tags, command_id)"
-        )))
-        .bind(events.iter().map(|(e, _)| e.sequence).collect::<Vec<_>>())
-        .bind(
-            events
-                .iter()
-                .map(|(e, _)| e.event_type.name.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            events
-                .iter()
-                .map(|(e, _)| e.payload.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            events
-                .iter()
-                .map(|(e, _)| e.metadata.r#type.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            events
-                .iter()
-                .map(|(e, _)| e.metadata.version)
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            events
-                .iter()
-                .map(|(e, _)| e.metadata.client_id.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            events
-                .iter()
-                .map(|(e, _)| e.metadata.created_at.to_sqlx())
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            events
-                .iter()
-                .map(|(e, _)| e.metadata.correlation_id.as_deref())
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            events
-                .iter()
-                .map(|(e, _)| e.metadata.causation_id.as_deref())
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            events
-                .iter()
-                .map(|(e, _)| {
-                    serde_json::to_string(&e.tags).expect("Tag serialisation is infallible")
-                })
-                .collect::<Vec<_>>(),
-        )
-        .bind(events.iter().map(|(_, id)| *id).collect::<Vec<_>>())
-        .execute(&mut **tx)
-        .await?;
-    }
-
-    let (key_commands, command_keys): (Vec<i64>, Vec<i64>) = planned
-        .iter()
-        .flat_map(|p| {
-            let id = command_id(&p.command);
-            p.command_key_ids.iter().map(move |key| (id, *key))
-        })
-        .unzip();
-    if !key_commands.is_empty() {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {schema}.command_encryption_keys (command_id, encryption_key_id) \
-             SELECT * FROM unnest($1::bigint[], $2::bigint[])"
-        )))
-        .bind(&key_commands)
-        .bind(&command_keys)
-        .execute(&mut **tx)
-        .await?;
-    }
-    let (key_events, event_keys): (Vec<i64>, Vec<i64>) = planned
-        .iter()
-        .flat_map(|p| {
-            p.events
-                .iter()
-                .zip(&p.event_key_ids)
-                .flat_map(|(event, keys)| keys.iter().map(move |key| (event.sequence, *key)))
-        })
-        .unzip();
-    if !key_events.is_empty() {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {schema}.event_encryption_keys (event_sequence, encryption_key_id) \
-             SELECT * FROM unnest($1::bigint[], $2::bigint[])"
-        )))
-        .bind(&key_events)
-        .bind(&event_keys)
-        .execute(&mut **tx)
-        .await?;
-    }
-
-    let keyed: Vec<(&PlannedCommand, &str)> = planned
-        .iter()
-        .filter_map(|p| p.idempotency_key.as_deref().map(|key| (p, key)))
-        .collect();
-    if !keyed.is_empty() {
-        // `triggered_event_sequences` is an array per row, which `unnest`
-        // can't take as an array of arrays of different lengths - so each
-        // row's goes as a JSON array.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {schema}.idempotency_keys \
-             (command_type_name, client_id, idempotency_key, triggered_event_sequences, created_at) \
-             SELECT command_type_name, client_id, idempotency_key, \
-                    ARRAY(SELECT jsonb_array_elements_text(sequences::jsonb)::bigint), created_at \
-             FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::timestamptz[]) \
-                  AS u(command_type_name, client_id, idempotency_key, sequences, created_at)"
-        )))
-        .bind(
-            keyed
-                .iter()
-                .map(|(p, _)| p.command.command_type.name.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            keyed
-                .iter()
-                .map(|(p, _)| p.command.metadata.client_id.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .bind(keyed.iter().map(|(_, key)| *key).collect::<Vec<_>>())
-        .bind(
-            keyed
-                .iter()
-                .map(|(p, _)| {
-                    serde_json::to_string(
-                        &p.events.iter().map(|e| e.sequence).collect::<Vec<_>>(),
-                    )
-                    .expect("a list of numbers serialises")
-                })
-                .collect::<Vec<_>>(),
-        )
-        .bind(keyed.iter().map(|(p, _)| p.now).map(ToSqlx::to_sqlx)
-            .collect::<Vec<_>>())
-        .execute(&mut **tx)
-        .await?;
-    }
-
-    let blob_claims: Vec<(&BlobClaim, Option<i64>)> = planned
-        .iter()
-        .flat_map(|p| {
-            let id = command_id(&p.command);
-            p.blob_claims.iter().map(move |claim| (claim, Some(id)))
-        })
-        .collect();
-    if let Some(first) = planned.first() {
-        record_blob_claims_by_command(tx, bounded_context, &blob_claims, first.now).await?;
-    }
-
-    if !sync_projections.is_empty() {
-        let events: Vec<&Event> = events.iter().map(|(event, _)| *event).collect();
-        fold_events_into_sync_projections_in_tx(
-            tx,
-            bounded_context,
-            &events,
-            projection_dispatcher,
-            sync_projections,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-/// Folds a batch's `events`, already inserted on `tx` and in sequence
-/// order, into every one of `sync_projections` at once - what folding
-/// them one by one with [`fold_event_into_sync_projections_in_tx`] does,
-/// with a few statements per projection instead of two per key per event
-/// (docs/architecture.md §196), the way the async catch-up folds a chunk
-/// (§182): every row the events touch is read and locked in one
-/// statement, the events are folded into them in memory, in order, each
-/// row is written back in one statement, and `caught_up_to` moves once.
-pub(super) async fn fold_events_into_sync_projections_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    bounded_context: &str,
-    events: &[&Event],
-    dispatcher: &dyn crate::plugin::ProjectionDispatcher,
-    sync_projections: &[String],
-) -> crate::error::Result<()> {
-    let Some(last) = events.last() else {
-        return Ok(());
-    };
-    let schema = schema_ident(bounded_context);
-    for projection_name in sync_projections {
-        let Some(locked) = lock_projection_and_check_paused(
-            tx,
-            bounded_context,
-            projection_name,
-            dispatcher,
-            false,
-        )
-        .await?
-        else {
-            return Err(crate::error::Error::row_not_found());
-        };
-        if locked.live_fold_paused {
-            return Err(crate::projections::Error::LiveFoldPaused(projection_name.clone()).into());
-        }
-        // As in `fold_event_into_sync_projections_in_tx`: a projection
-        // this instance doesn't declare can't be folded here, and a write
-        // that it consumes is refused (docs/architecture.md §160).
-        let Some(default_state_json) = dispatcher.default_state(bounded_context, projection_name)
-        else {
-            let mut types: Vec<&str> = events.iter().map(|e| e.event_type.name.as_str()).collect();
-            types.sort_unstable();
-            types.dedup();
-            let consumes: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT EXISTS (SELECT 1 FROM {schema}.projection_consumed_event_types \
-                 WHERE projection_name = $1 AND event_type_name = ANY($2))"
-            )))
-            .bind(projection_name)
-            .bind(&types)
-            .fetch_one(&mut **tx)
-            .await?;
-            if consumes {
-                return Err(crate::event_store::Error::SyncProjectionNotDeclared(
-                    projection_name.clone(),
-                )
-                .into());
-            }
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2"
-            )))
-            .bind(last.sequence)
-            .bind(projection_name)
-            .execute(&mut **tx)
-            .await?;
-            continue;
-        };
-        let owner_tag_key = dispatcher
-            .owner_tag_key(bounded_context, projection_name)
-            .flatten();
-
-        let mut touched: Vec<(&Event, Vec<String>)> = Vec::new();
-        let mut keys: Vec<String> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for event in events {
-            let event_keys = dispatcher
-                .keys(bounded_context, projection_name, event)
-                .unwrap_or_default();
-            for key in &event_keys {
-                if seen.insert(key.clone()) {
-                    keys.push(key.clone());
-                }
-            }
-            if !event_keys.is_empty() {
-                touched.push((event, event_keys));
-            }
-        }
-
-        if !keys.is_empty() {
-            keys.sort_unstable();
-            let mut states = lock_projection_states(
-                tx,
-                &schema,
-                false,
-                projection_name,
-                &keys,
-                &default_state_json,
-            )
-            .await?;
-
-            for (event, event_keys) in &touched {
-                let owner = event_owner(owner_tag_key, event);
-                fold_into_projection_states(
-                    dispatcher,
-                    bounded_context,
-                    projection_name,
-                    &mut states,
-                    event_keys,
-                    event,
-                    &owner,
-                )?;
-            }
-
-            write_projection_states(tx, &schema, false, projection_name, &states).await?;
-        }
-
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {schema}.projections SET caught_up_to = $1 WHERE name = $2"
-        )))
-        .bind(last.sequence)
-        .bind(projection_name)
-        .execute(&mut **tx)
-        .await?;
-    }
-    Ok(())
-}
-
 /// `commit_command_batch`'s per-command path: every command in `batch`, in
 /// order, decided and written in its own savepoint, so a command that
 /// fails rolls back alone. Since docs/architecture.md §196 it is the
@@ -2858,13 +2027,14 @@ pub(super) async fn commit_command_batch_per_command(
             &item.snapshot_states,
             item.idempotency_key.as_deref(),
             locked_highest,
-            &extra_committed_events,
+            ExtraCommittedEvents::Slice(&extra_committed_events),
             item.event_types_by_name,
             item.covered_through,
             None,
             None,
             slow,
             &context,
+            true,
         )
         .await;
         decide_total += decide_started.elapsed();
@@ -3276,7 +2446,7 @@ pub async fn dry_run_command(
                     &consistency_tags,
                     &mut specs,
                     &event_types,
-                    &[],
+                    ExtraCommittedEvents::Empty,
                 )
                 .await?
                 {

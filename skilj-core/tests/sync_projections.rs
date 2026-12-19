@@ -762,3 +762,402 @@ fn sync_single_event_folds_are_single_write_per_modified_key() {
         assert_eq!(pass_row.as_of_sequence, seq_b);
     });
 }
+
+// --- skilj-274: batched sync-projection lock & READ COMMITTED EvalPlanQual ---
+
+async fn scan_count(pool: &Pool, bc_name: &str, table: &str) -> i64 {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT COALESCE(seq_scan, 0)::bigint + COALESCE(idx_scan, 0)::bigint \
+         FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2",
+    )
+    .bind(format!("bc_{bc_name}"))
+    .bind(table)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+    .flatten()
+    .unwrap_or(0)
+}
+
+struct ConfigurableSyncDispatcher {
+    beta_compatible: bool,
+    beta_schema: Option<String>,
+    declare_gamma: bool,
+}
+
+impl ProjectionDispatcher for ConfigurableSyncDispatcher {
+    fn keys(&self, _bc: &str, name: &str, event: &Event) -> Option<Vec<String>> {
+        match name {
+            "Alpha" | "Beta" => Some(if event.event_type.name == "MoneyDeposited" {
+                vec![String::new()]
+            } else {
+                Vec::new()
+            }),
+            "Gamma" if self.declare_gamma => Some(if event.event_type.name == "MoneyDeposited" {
+                vec![String::new()]
+            } else {
+                Vec::new()
+            }),
+            _ => None,
+        }
+    }
+
+    fn project(
+        &self,
+        _bc: &str,
+        name: &str,
+        state_json: &str,
+        event: &Event,
+        _key: &str,
+    ) -> Option<skilj_core::error::Result<String>> {
+        match name {
+            "Alpha" | "Beta" | "Gamma" if event.event_type.name == "MoneyDeposited" => {
+                let cur: i64 = state_json.parse().unwrap();
+                let v: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
+                Some(Ok((cur + v["amount"].as_i64().unwrap()).to_string()))
+            }
+            "Alpha" | "Beta" | "Gamma" => Some(Ok(state_json.to_string())),
+            _ => None,
+        }
+    }
+
+    fn default_state(&self, _bc: &str, name: &str) -> Option<String> {
+        match name {
+            "Alpha" | "Beta" => Some("0".to_string()),
+            "Gamma" if self.declare_gamma => Some("0".to_string()),
+            _ => None,
+        }
+    }
+
+    fn owner_tag_key(&self, _bc: &str, name: &str) -> Option<Option<&'static str>> {
+        match name {
+            "Alpha" | "Beta" => Some(None),
+            "Gamma" if self.declare_gamma => Some(None),
+            _ => None,
+        }
+    }
+
+    fn state_schema(&self, _bc: &str, name: &str) -> Option<&str> {
+        if name == "Beta" {
+            self.beta_schema.as_deref()
+        } else {
+            None
+        }
+    }
+
+    fn live_fold_compatible(&self, _bc: &str, name: &str) -> bool {
+        match name {
+            "Alpha" | "Gamma" => true,
+            "Beta" => self.beta_compatible,
+            _ => false,
+        }
+    }
+}
+
+/// skilj-274 (PLAN-1): `fold_events_into_sync_projections_in_tx` locks active
+/// sync projections together in `ORDER BY name FOR NO KEY UPDATE`, skips the
+/// `projection_rebuilds` statement completely (0 scans) when every locked
+/// projection is either `live_fold_compatible` or already mismatched on
+/// `state_schema`, enforces `LiveFoldPaused` when a matching/unknown schema has
+/// a staged rebuild, and still enforces `SyncProjectionNotDeclared`.
+#[test]
+fn multi_sync_projections_fold_and_skip_rebuild_check_when_compatible_or_mismatched() {
+    use skilj_core::error::SkiljRejection;
+    use skilj_core::projections::{ProjectionRebuild, ProjectionRebuildStatus};
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = one_conn_pool(&pool).await;
+        let bc = seed_bounded_context(&pool1).await;
+        let et = seed_event_type(&pool1, &bc, "MoneyDeposited").await;
+        let other = seed_event_type(&pool1, &bc, "OtherEvent").await;
+        let _alpha = seed_sync_projection(&pool1, &bc, "Alpha", vec![et.clone()]).await;
+        let beta = seed_sync_projection(&pool1, &bc, "Beta", vec![et.clone()]).await;
+        let _gamma = seed_sync_projection(&pool1, &bc, "Gamma", vec![et.clone()]).await;
+
+        // Stage a rebuild for Beta.
+        db::upsert_projection_rebuild(
+            &pool1,
+            &ProjectionRebuild {
+                projection: beta.clone(),
+                schema: r#"{"properties":{"v":{"type":"number"}}}"#.to_string(),
+                schema_version: 2,
+                consumed_event_types: vec![et.clone()],
+                sync: true,
+                caught_up_to: None,
+                status: ProjectionRebuildStatus::Pending,
+            },
+        )
+        .await
+        .unwrap();
+
+        // 1. All compatible: folds cleanly with 0 scans on `projection_rebuilds`.
+        let compat_disp = ConfigurableSyncDispatcher {
+            beta_compatible: true,
+            beta_schema: None,
+            declare_gamma: true,
+        };
+        let seq = db::next_sequence(&pool1, &bc.name).await.unwrap();
+        let before = scan_count(&pool1, &bc.name, "projection_rebuilds").await;
+        db::insert_event_and_update_sync_projections(
+            &pool1,
+            &event(&bc, &et, seq, 10),
+            None,
+            &compat_disp,
+            &[],
+            &skilj_core::event_store::EventBroadcaster::new(16),
+            &skilj_core::event_cache::EventCache::new(1000),
+        )
+        .await
+        .unwrap();
+        let after = scan_count(&pool1, &bc.name, "projection_rebuilds").await;
+        assert_eq!(
+            after - before,
+            0,
+            "compatible sync projections must not query projection_rebuilds"
+        );
+        for name in ["Alpha", "Beta", "Gamma"] {
+            assert_eq!(
+                db::get_projection_state(&pool1, &bc.name, name, "")
+                    .await
+                    .unwrap(),
+                Some("10".to_string())
+            );
+        }
+
+        // 2. Beta incompatible with mismatched compiled state_schema: pauses
+        // immediately with `live_fold_paused` and 0 scans on `projection_rebuilds`.
+        let mismatch_disp = ConfigurableSyncDispatcher {
+            beta_compatible: false,
+            beta_schema: Some(r#"{"properties":{"different":{"type":"string"}}}"#.to_string()),
+            declare_gamma: true,
+        };
+        let seq2 = db::next_sequence(&pool1, &bc.name).await.unwrap();
+        let before = scan_count(&pool1, &bc.name, "projection_rebuilds").await;
+        let err = db::insert_event_and_update_sync_projections(
+            &pool1,
+            &event(&bc, &et, seq2, 5),
+            None,
+            &mismatch_disp,
+            &[],
+            &skilj_core::event_store::EventBroadcaster::new(16),
+            &skilj_core::event_cache::EventCache::new(1000),
+        )
+        .await
+        .unwrap_err();
+        let after = scan_count(&pool1, &bc.name, "projection_rebuilds").await;
+        assert_eq!(err.code(), "live_fold_paused");
+        assert!(err.to_string().contains("Beta"));
+        assert_eq!(
+            after - before,
+            0,
+            "mismatched state_schema must skip projection_rebuilds query"
+        );
+
+        // 3. Beta incompatible with matching compiled state_schema and staged
+        // rebuild: queries `projection_rebuilds` and refuses with `live_fold_paused`.
+        let match_disp = ConfigurableSyncDispatcher {
+            beta_compatible: false,
+            beta_schema: Some(beta.schema.clone()),
+            declare_gamma: true,
+        };
+        let seq3 = db::next_sequence(&pool1, &bc.name).await.unwrap();
+        let err = db::insert_event_and_update_sync_projections(
+            &pool1,
+            &event(&bc, &et, seq3, 5),
+            None,
+            &match_disp,
+            &[],
+            &skilj_core::event_store::EventBroadcaster::new(16),
+            &skilj_core::event_cache::EventCache::new(1000),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), "live_fold_paused");
+        assert!(err.to_string().contains("Beta"));
+
+        // 4. Gamma undeclared refuses consumed event, allows unconsumed event.
+        let undecl_disp = ConfigurableSyncDispatcher {
+            beta_compatible: true,
+            beta_schema: None,
+            declare_gamma: false,
+        };
+        let seq4 = db::next_sequence(&pool1, &bc.name).await.unwrap();
+        let err = db::insert_event_and_update_sync_projections(
+            &pool1,
+            &event(&bc, &et, seq4, 5),
+            None,
+            &undecl_disp,
+            &[],
+            &skilj_core::event_store::EventBroadcaster::new(16),
+            &skilj_core::event_cache::EventCache::new(1000),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), "sync_projection_not_declared");
+        assert!(err.to_string().contains("Gamma"));
+
+        let seq5 = db::next_sequence(&pool1, &bc.name).await.unwrap();
+        db::insert_event_and_update_sync_projections(
+            &pool1,
+            &event(&bc, &other, seq5, 0),
+            None,
+            &undecl_disp,
+            &[],
+            &skilj_core::event_store::EventBroadcaster::new(16),
+            &skilj_core::event_cache::EventCache::new(1000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            db::get_projection(&pool1, &bc.name, "Gamma")
+                .await
+                .unwrap()
+                .unwrap()
+                .caught_up_to,
+            Some(seq5)
+        );
+        pool1.close().await;
+    });
+}
+
+/// skilj-274 (docs/architecture.md §276): under `READ COMMITTED`, a staged
+/// `projection_rebuilds` row committed concurrently while the writer waits on
+/// `{schema}.projections ... FOR NO KEY UPDATE` (without updating the
+/// `projections` row itself) MUST still be observed by the separate
+/// `projection_rebuilds` query under the held lock, returning `LiveFoldPaused`
+/// instead of folding stale state. Runs on the binary's shared multi-worker
+/// Tokio runtime so `TEST_DB` is never bound to a dropped per-test runtime.
+#[test]
+fn sync_projection_concurrent_staged_rebuild_pauses_live_fold_under_read_committed() {
+    use skilj_core::error::SkiljRejection;
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        let et = seed_event_type(&pool, &bc, "MoneyDeposited").await;
+        seed_sync_projection(&pool, &bc, "Alpha", vec![et.clone()]).await;
+        let beta = seed_sync_projection(&pool, &bc, "Beta", vec![et.clone()]).await;
+
+        let disp = std::sync::Arc::new(ConfigurableSyncDispatcher {
+            beta_compatible: false,
+            beta_schema: None,
+            declare_gamma: true,
+        });
+
+        let seq0 = db::next_sequence(&pool, &bc.name).await.unwrap();
+        db::insert_event_and_update_sync_projections(
+            &pool,
+            &event(&bc, &et, seq0, 10),
+            None,
+            disp.as_ref(),
+            &[],
+            &skilj_core::event_store::EventBroadcaster::new(16),
+            &skilj_core::event_cache::EventCache::new(1000),
+        )
+        .await
+        .unwrap();
+
+        // Session 1 holds `FOR NO KEY UPDATE` on Beta and stages a rebuild
+        // without updating `{schema}.projections` (the §276 EvalPlanQual case).
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT 1 FROM {schema}.projections WHERE name = 'Beta' FOR NO KEY UPDATE"
+        )))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.projection_rebuilds \
+             (projection_name, schema, schema_version, sync, caught_up_to, status) \
+             VALUES ('Beta', $1, 2, true, NULL, 'pending')"
+        )))
+        .bind(&beta.schema)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+        let writer_pool = pool.clone();
+        let writer_bc = bc.clone();
+        let writer_et = et.clone();
+        let writer_disp = disp.clone();
+        let writer = tokio::spawn(async move {
+            let seq1 = db::next_sequence(&writer_pool, &writer_bc.name)
+                .await
+                .unwrap();
+            db::insert_event_and_update_sync_projections(
+                &writer_pool,
+                &event(&writer_bc, &writer_et, seq1, 25),
+                None,
+                writer_disp.as_ref(),
+                &[],
+                &skilj_core::event_store::EventBroadcaster::new(16),
+                &skilj_core::event_cache::EventCache::new(1000),
+            )
+            .await
+        });
+
+        // Wait until the writer is genuinely blocked on Postgres's row lock.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pg_stat_activity \
+                     WHERE datname = current_database() \
+                       AND wait_event_type = 'Lock' \
+                       AND query LIKE $1 \
+                 )",
+            )
+            .bind(format!("%{schema}.projections%"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "writer never blocked on {schema}.projections row lock"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // Commit the staged rebuild and release Beta's lock.
+        db::commit(holder).await.unwrap();
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), writer)
+            .await
+            .expect("writer did not finish after lock release")
+            .unwrap();
+        let err = outcome.expect_err("writer must observe concurrently staged rebuild");
+        assert_eq!(err.code(), "live_fold_paused");
+        assert!(err.to_string().contains("Beta"));
+
+        // Neither projection advanced past seq0.
+        for name in ["Alpha", "Beta"] {
+            assert_eq!(
+                db::get_projection(&pool, &bc.name, name)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .caught_up_to,
+                Some(seq0)
+            );
+            assert_eq!(
+                db::get_projection_state(&pool, &bc.name, name, "")
+                    .await
+                    .unwrap(),
+                Some("10".to_string())
+            );
+        }
+    });
+}
