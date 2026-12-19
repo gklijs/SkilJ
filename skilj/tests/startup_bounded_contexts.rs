@@ -2655,6 +2655,12 @@ fn encryption_keys_by_subject_is_built_concurrently_and_foreign_left_alone() {
             }
         };
 
+        // Ensure `admin` and `SCHEMA_LEVEL` are recorded even when this test
+        // wins `SERIAL` first on a freshly migrated `test_database()`.
+        skilj::preflight::migrate(&database_url, &skilj::preflight::MigrateOptions::new())
+            .await
+            .unwrap();
+
         // 1. Missing index: pending work, preflight lazy + SHARE UPDATE EXCLUSIVE,
         //    Refuse starts without building, background task builds it concurrently.
         drop_index().await;

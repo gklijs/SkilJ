@@ -1563,6 +1563,48 @@ async fn single_connection_pool(pool: &Pool) -> (Pool, i32) {
     (single, pid)
 }
 
+/// Serializes tests that intentionally hold locks on `public.roles` across
+/// awaits so two deletion-lock tests cannot form a 3-party lock-queue cycle
+/// invisible to Postgres's deadlock detector.
+static ROLES_LOCK_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Waits until `pid` is blocked on a row lock inside `public.bounded_contexts`
+/// (holding a granted lock on that relation while waiting on `Lock`), rather
+/// than returning early if `pid` is queued behind another test on `public.roles`.
+async fn wait_until_blocked_on_bounded_contexts_row(pool: &Pool, pid: i32) {
+    for attempt in 0.. {
+        let waiting: Option<(i32,)> = sqlx::query_as(
+            "SELECT a.pid FROM pg_stat_activity a \
+             WHERE a.pid = $1 AND a.wait_event_type = 'Lock' \
+               AND EXISTS ( \
+                   SELECT 1 FROM pg_locks l \
+                   WHERE l.pid = a.pid \
+                     AND l.relation = 'public.bounded_contexts'::regclass \
+                     AND l.granted \
+               )",
+        )
+        .bind(pid)
+        .fetch_optional(pool)
+        .await
+        .unwrap();
+        if waiting.is_some() {
+            return;
+        }
+        if attempt >= 3000 {
+            let waiting: Vec<(i32, String)> = sqlx::query_as(
+                "SELECT pid, query FROM pg_stat_activity WHERE wait_event_type = 'Lock'",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap();
+            panic!(
+                "pid {pid} never waited on a public.bounded_contexts row lock; waiting: {waiting:?}"
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// `DROP SCHEMA ... CASCADE` locks the bounded context's tables, then
 /// `public.roles` for the foreign keys into it. `get_command_type` once
 /// locked `roles` before the context's `command_types`, so a command
@@ -1576,6 +1618,7 @@ fn a_command_type_lookup_does_not_deadlock_with_deleting_its_context() {
         let Some(pool) = test_pool().await else {
             return;
         };
+        let _roles_serial = ROLES_LOCK_SERIAL.lock().await;
         let bc = seed_bounded_context(&pool).await;
         let ct = seed_command_type(&pool, &bc).await;
         let schema = format!("\"bc_{}\"", bc.name);
@@ -1586,6 +1629,7 @@ fn a_command_type_lookup_does_not_deadlock_with_deleting_its_context() {
         let (control, _) = single_connection_pool(&pool).await;
         let (deletion_pool, _) = single_connection_pool(&pool).await;
         let (lookup_pool, lookup_pid) = single_connection_pool(&pool).await;
+        let lookup_pool_close = lookup_pool.clone();
         let mut deletion = deletion_pool.begin().await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "LOCK TABLE {schema}.command_types IN ACCESS EXCLUSIVE MODE"
@@ -1621,6 +1665,9 @@ fn a_command_type_lookup_does_not_deadlock_with_deleting_its_context() {
             .unwrap()
             .expect("the lookup deadlocked with the deletion");
         assert_eq!(loaded, None, "a deleted context has no command type");
+        lookup_pool_close.close().await;
+        deletion_pool.close().await;
+        control.close().await;
     });
 }
 
@@ -1634,6 +1681,7 @@ fn a_command_type_lookup_during_a_deletion_reads_as_missing() {
         let Some(pool) = test_pool().await else {
             return;
         };
+        let _roles_serial = ROLES_LOCK_SERIAL.lock().await;
         let bc = seed_bounded_context(&pool).await;
         let ct = seed_command_type(&pool, &bc).await;
         let schema = format!("\"bc_{}\"", bc.name);
@@ -1642,7 +1690,9 @@ fn a_command_type_lookup_during_a_deletion_reads_as_missing() {
         let (control, _) = single_connection_pool(&pool).await;
         let (reader_pool, _) = single_connection_pool(&pool).await;
         let (deletion_pool, _) = single_connection_pool(&pool).await;
+        let deletion_pool_close = deletion_pool.clone();
         let (lookup_pool, lookup_pid) = single_connection_pool(&pool).await;
+        let lookup_pool_close = lookup_pool.clone();
         let mut reader = reader_pool.begin().await.unwrap();
         sqlx::query("SELECT count(*) FROM public.roles")
             .execute(&mut *reader)
@@ -1671,6 +1721,10 @@ fn a_command_type_lookup_during_a_deletion_reads_as_missing() {
         deletion.await.unwrap().expect("the deletion failed");
         let loaded = lookup.await.unwrap().expect("the lookup failed");
         assert_eq!(loaded, None, "a deleted context has no command type");
+        lookup_pool_close.close().await;
+        deletion_pool_close.close().await;
+        reader_pool.close().await;
+        control.close().await;
     });
 }
 
@@ -1694,6 +1748,7 @@ async fn assert_the_drop_locks_the_context_before_roles(trail: bool) {
     let Some(pool) = test_pool().await else {
         return;
     };
+    let _roles_serial = ROLES_LOCK_SERIAL.lock().await;
     let bc = seed_bounded_context(&pool).await;
     let actor = seed_role(&pool, true).await;
     let schema = format!("\"bc_{}\"", bc.name);
@@ -1703,6 +1758,7 @@ async fn assert_the_drop_locks_the_context_before_roles(trail: bool) {
     let (gate_pool, _) = single_connection_pool(&pool).await;
     let (reader_pool, _) = single_connection_pool(&pool).await;
     let (deletion_pool, deletion_pid) = single_connection_pool(&pool).await;
+    let deletion_pool_close = deletion_pool.clone();
 
     // The trail variant reads `roles` (`require_admin_bounded_context`)
     // before it locks the `bounded_contexts` row. Holding that row first
@@ -1733,7 +1789,7 @@ async fn assert_the_drop_locks_the_context_before_roles(trail: bool) {
         }
     });
     if trail {
-        wait_until_blocked(&control, Some(deletion_pid), None).await;
+        wait_until_blocked_on_bounded_contexts_row(&control, deletion_pid).await;
         reader = Some(hold_roles(&reader_pool).await);
     }
     skilj_core::db::commit(gate).await.unwrap();
@@ -1775,6 +1831,10 @@ async fn assert_the_drop_locks_the_context_before_roles(trail: bool) {
         db::get_bounded_context(&pool, &bc.name).await.unwrap(),
         None
     );
+    deletion_pool_close.close().await;
+    reader_pool.close().await;
+    gate_pool.close().await;
+    control.close().await;
 }
 
 #[test]
@@ -1806,6 +1866,7 @@ async fn assert_the_drop_locks_event_types_before(junction: &str) {
     let (control, _) = single_connection_pool(&pool).await;
     let (reader_pool, _) = single_connection_pool(&pool).await;
     let (deletion_pool, _) = single_connection_pool(&pool).await;
+    let deletion_pool_close = deletion_pool.clone();
 
     let mut reader = reader_pool.begin().await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1856,6 +1917,9 @@ async fn assert_the_drop_locks_event_types_before(junction: &str) {
         Some(false),
         "the drop waits for the context's {junction}"
     );
+    deletion_pool_close.close().await;
+    reader_pool.close().await;
+    control.close().await;
 }
 
 #[test]

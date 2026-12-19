@@ -414,6 +414,12 @@ fn a_lost_listener_connection_ends_live_event_subscriptions() {
         )
         .await;
 
+        // Let the subscription start before anything is committed.
+        assert_eq!(
+            ws_try_recv_json(&mut ws, Duration::from_millis(300)).await,
+            None
+        );
+
         // The subscription is live: an event reaches it.
         let response = graphql_request(
             &router,

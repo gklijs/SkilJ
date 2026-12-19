@@ -2841,3 +2841,985 @@ fn submit_command_batch_sync_projection_fold_is_single_write_per_key() {
         );
     });
 }
+
+// --- skilj-274: batched set-write path checks ---
+
+async fn table_scan_count(pool: &Pool, bc_name: &str, table: &str) -> i64 {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT COALESCE(seq_scan, 0)::bigint + COALESCE(idx_scan, 0)::bigint \
+         FROM pg_stat_user_tables WHERE schemaname = $1 AND relname = $2",
+    )
+    .bind(format!("bc_{bc_name}"))
+    .bind(table)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+    .flatten()
+    .unwrap_or(0)
+}
+
+struct MultiTypeShipDispatcher;
+
+impl CommandDispatcher for MultiTypeShipDispatcher {
+    fn dispatch(
+        &self,
+        _bounded_context: &str,
+        command_type: &str,
+        payload: &str,
+        matching_events: &[Event],
+    ) -> Option<skilj_core::error::Result<CommandDecision>> {
+        match command_type {
+            "ShipOrder" | "ShipOrderAlt" => {
+                if matching_events.is_empty() {
+                    Some(Ok(CommandDecision::Accepted {
+                        events: vec![EventSpec {
+                            event_type: "OrderShipped".to_string(),
+                            payload: serde_json::from_str(payload).unwrap(),
+                        }],
+                    }))
+                } else {
+                    Some(Ok(CommandDecision::Rejected {
+                        reason: "already shipped".to_string(),
+                        kind: "already_shipped".to_string(),
+                    }))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn required_role(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+        Some(None)
+    }
+
+    fn snapshot_name(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+        Some(None)
+    }
+
+    fn dispatch_from_snapshot(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &[Event],
+        _: &skilj_core::plugin::DecisionContext,
+    ) -> Option<skilj_core::error::Result<CommandDecision>> {
+        unreachable!("no snapshot in this fixture")
+    }
+}
+
+/// skilj-274 (PLAN-1): bulk `idempotency_keys` pre-fetch handles pre-existing
+/// keys scoped by `(command_type_name, client_id, idempotency_key)`, tracks
+/// intra-batch claims in order, and performs 0 scans on `idempotency_keys` when
+/// no command in the batch supplies an idempotency key.
+#[test]
+fn submit_command_batch_prefetches_idempotency_keys_scoped_by_type_and_client() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = db::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let bc = seed_bounded_context(&pool1).await;
+        seed_order_shipped_event_type(&pool1, &bc).await;
+        let ct_a = seed_command_type(&pool1, &bc, "ShipOrder").await;
+        let ct_b = seed_command_type(&pool1, &bc, "ShipOrderAlt").await;
+        let dispatcher = MultiTypeShipDispatcher;
+
+        let make_cmd = |ct: &CommandType, client: &str, order: &str, key: Option<&str>| {
+            let payload = format!(r#"{{"order_id":"{order}"}}"#);
+            let decision = dispatcher
+                .dispatch(&bc.name, &ct.name, &payload, &[])
+                .unwrap()
+                .unwrap();
+            let mut item = batched(
+                ct,
+                &payload,
+                decision,
+                vec![Tag {
+                    key: "order".to_string(),
+                    value: Some(order.to_string()),
+                }],
+            );
+            item.client_id = client.to_string();
+            item.idempotency_key = key.map(str::to_string);
+            item
+        };
+
+        // Zero scans on `idempotency_keys` when no command carries a key.
+        let before_scans = table_scan_count(&pool1, &bc.name, "idempotency_keys").await;
+        let no_key_res = db::submit_command_batch(
+            &pool1,
+            &dispatcher,
+            &TestProjectionDispatcher,
+            None,
+            &bc.name,
+            vec![
+                make_cmd(&ct_a, "client-a", "nk-1", None),
+                make_cmd(&ct_a, "client-a", "nk-2", None),
+                make_cmd(&ct_b, "client-b", "nk-3", None),
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(no_key_res
+            .iter()
+            .all(|r| matches!(r, Ok(SubmitCommandOutcome::Accepted { .. }))));
+        let after_scans = table_scan_count(&pool1, &bc.name, "idempotency_keys").await;
+        assert_eq!(
+            after_scans - before_scans,
+            0,
+            "a batch without idempotency keys must not query idempotency_keys"
+        );
+
+        // Pre-seed three distinct scopes sharing `"shared-key"`.
+        let seeded = db::submit_command_batch(
+            &pool1,
+            &dispatcher,
+            &TestProjectionDispatcher,
+            None,
+            &bc.name,
+            vec![
+                make_cmd(&ct_a, "client-a", "s-a", Some("shared-key")),
+                make_cmd(&ct_b, "client-a", "s-alt", Some("shared-key")),
+                make_cmd(&ct_a, "client-b", "s-b", Some("shared-key")),
+            ],
+        )
+        .await
+        .unwrap();
+        let seq_of = |r: &db::BatchedCommandResult| match r {
+            Ok(SubmitCommandOutcome::Accepted { events, .. }) => events[0].sequence,
+            other => panic!("expected Accepted, got {other:?}"),
+        };
+        let (seq_a, seq_alt, seq_b) = (seq_of(&seeded[0]), seq_of(&seeded[1]), seq_of(&seeded[2]));
+
+        // Mixed pre-existing retries + intra-batch claims across scopes.
+        let res = db::submit_command_batch(
+            &pool1,
+            &dispatcher,
+            &TestProjectionDispatcher,
+            None,
+            &bc.name,
+            vec![
+                make_cmd(&ct_a, "client-a", "retry-a", Some("shared-key")),
+                make_cmd(&ct_b, "client-a", "retry-alt", Some("shared-key")),
+                make_cmd(&ct_a, "client-b", "retry-b", Some("shared-key")),
+                make_cmd(&ct_a, "client-a", "intra-1", Some("intra-key")),
+                make_cmd(&ct_a, "client-a", "intra-dup", Some("intra-key")),
+                make_cmd(&ct_b, "client-a", "intra-alt", Some("intra-key")),
+                make_cmd(&ct_a, "client-b", "intra-b", Some("intra-key")),
+                make_cmd(&ct_a, "client-a", "plain", None),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.len(), 8);
+        match &res[0] {
+            Ok(SubmitCommandOutcome::Deduplicated {
+                triggered_event_sequences,
+            }) => {
+                assert_eq!(triggered_event_sequences, &vec![seq_a]);
+            }
+            other => panic!("expected Deduplicated(seq_a), got {other:?}"),
+        }
+        match &res[1] {
+            Ok(SubmitCommandOutcome::Deduplicated {
+                triggered_event_sequences,
+            }) => {
+                assert_eq!(triggered_event_sequences, &vec![seq_alt]);
+            }
+            other => panic!("expected Deduplicated(seq_alt), got {other:?}"),
+        }
+        match &res[2] {
+            Ok(SubmitCommandOutcome::Deduplicated {
+                triggered_event_sequences,
+            }) => {
+                assert_eq!(triggered_event_sequences, &vec![seq_b]);
+            }
+            other => panic!("expected Deduplicated(seq_b), got {other:?}"),
+        }
+        let intra_seq = seq_of(&res[3]);
+        match &res[4] {
+            Ok(SubmitCommandOutcome::Deduplicated {
+                triggered_event_sequences,
+            }) => {
+                assert_eq!(triggered_event_sequences, &vec![intra_seq]);
+            }
+            other => panic!("expected Deduplicated(intra_seq), got {other:?}"),
+        }
+        let intra_alt_seq = seq_of(&res[5]);
+        let intra_b_seq = seq_of(&res[6]);
+        let plain_seq = seq_of(&res[7]);
+        assert_eq!(
+            [intra_alt_seq, intra_b_seq, plain_seq],
+            [intra_seq + 1, intra_seq + 2, intra_seq + 3]
+        );
+    });
+}
+
+/// skilj-274 (PLAN-1): zero queries on `{schema}.blobs` when no command or
+/// emitted event claims blobs, and exact per-command refusal isolation when a
+/// batch mixes valid and invalid command/event blob claims (no sequence gap,
+/// no leaked idempotency key, no uncommitted events exposed to later commands
+/// sharing the same consistency tag).
+#[test]
+fn submit_command_batch_zero_blob_queries_and_isolates_invalid_blob_claims() {
+    use futures_util::StreamExt;
+    use skilj_core::blob::{BlobField, BlobRef, DEFAULT_MAX_BLOB_BYTES};
+    use skilj_core::error::SkiljRejection;
+
+    struct BlobCmdDispatcher {
+        mismatched_event_blob: BlobRef,
+    }
+
+    impl CommandDispatcher for BlobCmdDispatcher {
+        fn dispatch(
+            &self,
+            _bc: &str,
+            command_type: &str,
+            payload: &str,
+            matching_events: &[Event],
+        ) -> Option<skilj_core::error::Result<CommandDecision>> {
+            if !matching_events.is_empty() {
+                return Some(Ok(CommandDecision::Rejected {
+                    reason: "already recorded".to_string(),
+                    kind: "already_recorded".to_string(),
+                }));
+            }
+            let v: serde_json::Value = serde_json::from_str(payload).unwrap();
+            let doc = match command_type {
+                "SignBadEvent" => serde_json::to_value(&self.mismatched_event_blob).unwrap(),
+                _ => v["document"].clone(),
+            };
+            Some(Ok(CommandDecision::Accepted {
+                events: vec![EventSpec {
+                    event_type: "ContractSigned".to_string(),
+                    payload: serde_json::json!({
+                        "order_id": v["order_id"],
+                        "document": doc,
+                    }),
+                }],
+            }))
+        }
+        fn required_role(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn snapshot_name(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn dispatch_from_snapshot(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[Event],
+            _: &skilj_core::plugin::DecisionContext,
+        ) -> Option<skilj_core::error::Result<CommandDecision>> {
+            unreachable!()
+        }
+    }
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let pool1 = db::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+
+        // Part A: zero blob queries when no command/event declares blob fields.
+        let bc_plain = seed_bounded_context(&pool1).await;
+        seed_order_shipped_event_type(&pool1, &bc_plain).await;
+        let ct_plain = seed_command_type(&pool1, &bc_plain, "ShipOrder").await;
+        let plain_disp = TestCommandDispatcher::new();
+        let before_scans = table_scan_count(&pool1, &bc_plain.name, "blobs").await;
+        let res = db::submit_command_batch(
+            &pool1,
+            &plain_disp,
+            &TestProjectionDispatcher,
+            None,
+            &bc_plain.name,
+            (0..4)
+                .map(|i| {
+                    let payload = format!(r#"{{"order_id":"o-{i}"}}"#);
+                    let dec = plain_disp
+                        .dispatch(&bc_plain.name, "ShipOrder", &payload, &[])
+                        .unwrap()
+                        .unwrap();
+                    batched(
+                        &ct_plain,
+                        &payload,
+                        dec,
+                        vec![Tag {
+                            key: "order".to_string(),
+                            value: Some(format!("o-{i}")),
+                        }],
+                    )
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+        assert!(res
+            .iter()
+            .all(|r| matches!(r, Ok(SubmitCommandOutcome::Accepted { .. }))));
+        let after_scans = table_scan_count(&pool1, &bc_plain.name, "blobs").await;
+        assert_eq!(
+            after_scans - before_scans,
+            0,
+            "zero blob queries expected without blob claims"
+        );
+
+        // Part B: mixed valid + invalid command/event blob claims.
+        let bc = seed_bounded_context(&pool1).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        let et = EventType {
+            bounded_context: bc.clone(),
+            name: "ContractSigned".to_string(),
+            schema: r#"{"properties":{"order_id":{"type":"string"},"document":{"type":"object"}}}"#
+                .to_string(),
+            schema_version: 1,
+            tag_mappings: vec![TagMapping {
+                key: "order".to_string(),
+                field: "order_id".to_string(),
+                blind: false,
+            }],
+            owner_tag_key: None,
+            sensitive_fields: Vec::new(),
+            private_fields: Vec::new(),
+            blob_fields: vec![BlobField::new("document")],
+            external_creation_allowed: false,
+            direct_creation_allowed: true,
+            system_triggered_allowed: false,
+            system_triggered_schedule: None,
+            missed_occurrence_policy: None,
+            schedule_position: None,
+            last_fired_at: None,
+            event_read_allowed: true,
+        };
+        db::upsert_event_type(&pool1, &et).await.unwrap();
+        let make_ct = |name: &str, blob_fields: Vec<BlobField>| CommandType {
+            bounded_context: bc.clone(),
+            name: name.to_string(),
+            schema: r#"{"properties":{"order_id":{"type":"string"},"document":{"type":"object"}}}"#
+                .to_string(),
+            schema_version: 1,
+            tag_mappings: vec![TagMapping {
+                key: "order".to_string(),
+                field: "order_id".to_string(),
+                blind: false,
+            }],
+            owner_tag_key: None,
+            sensitive_fields: Vec::new(),
+            private_fields: Vec::new(),
+            blob_fields,
+            rest_trigger_allowed: true,
+        };
+        let ct = make_ct("SignContract", vec![BlobField::new("document")]);
+        let ct_ev_only = make_ct("SignBadEvent", Vec::new());
+        db::upsert_command_type(&pool1, &ct).await.unwrap();
+        db::upsert_command_type(&pool1, &ct_ev_only).await.unwrap();
+
+        let store = db::PostgresBlobStore::new(pool1.clone());
+        let upload = |bytes: &'static [u8]| {
+            let pool1 = pool1.clone();
+            let store = store.clone();
+            let bc_name = bc.name.clone();
+            async move {
+                db::upload_blob(
+                    &pool1,
+                    &store,
+                    &bc_name,
+                    "application/pdf",
+                    futures_util::stream::iter(vec![Ok(bytes.to_vec())]).boxed(),
+                    DEFAULT_MAX_BLOB_BYTES,
+                    None,
+                    test_now(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let blob_ok_1 = upload(b"ok-1").await;
+        let blob_ok_2 = upload(b"ok-2").await;
+        let blob_deleted = upload(b"gone").await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.blobs SET state = 'deleted', deleted_at = now() WHERE id = $1"
+        )))
+        .bind(&blob_deleted.id)
+        .execute(&pool1)
+        .await
+        .unwrap();
+        let mut blob_missing = blob_ok_1.clone();
+        blob_missing.id = "does-not-exist".to_string();
+        let mut blob_bad_sha = blob_ok_2.clone();
+        blob_bad_sha.sha256 = "f".repeat(64);
+
+        let disp = BlobCmdDispatcher {
+            mismatched_event_blob: blob_bad_sha,
+        };
+        let build_cmd = |cmd_type: &CommandType, order: &str, doc: Option<&BlobRef>, key: &str| {
+            let payload = match doc {
+                Some(doc) => serde_json::json!({ "order_id": order, "document": doc }).to_string(),
+                None => serde_json::json!({ "order_id": order }).to_string(),
+            };
+            let dec = disp
+                .dispatch(&bc.name, &cmd_type.name, &payload, &[])
+                .unwrap()
+                .unwrap();
+            let mut item = batched(
+                cmd_type,
+                &payload,
+                dec,
+                vec![Tag {
+                    key: "order".to_string(),
+                    value: Some(order.to_string()),
+                }],
+            );
+            item.idempotency_key = Some(key.to_string());
+            item
+        };
+
+        let results = db::submit_command_batch(
+            &pool1,
+            &disp,
+            &TestProjectionDispatcher,
+            None,
+            &bc.name,
+            vec![
+                build_cmd(&ct, "ord-1", Some(&blob_ok_1), "k-ok-1"),
+                build_cmd(&ct, "ord-2", Some(&blob_missing), "k-bad-missing"),
+                build_cmd(&ct, "ord-2", Some(&blob_deleted), "k-bad-deleted"),
+                build_cmd(&ct_ev_only, "ord-2", None, "k-bad-event-blob"),
+                build_cmd(&ct, "ord-2", Some(&blob_ok_2), "k-ok-2"),
+            ],
+        )
+        .await
+        .unwrap();
+        match &results[0] {
+            Ok(SubmitCommandOutcome::Accepted { events, .. }) => assert_eq!(events[0].sequence, 0),
+            other => panic!("cmd 0 must accept at seq 0, got {other:?}"),
+        }
+        assert_eq!(
+            results[1].as_ref().unwrap_err().code(),
+            "blob_reference_invalid"
+        );
+        assert_eq!(
+            results[2].as_ref().unwrap_err().code(),
+            "blob_reference_invalid"
+        );
+        assert_eq!(
+            results[3].as_ref().unwrap_err().code(),
+            "blob_reference_invalid"
+        );
+        match &results[4] {
+            Ok(SubmitCommandOutcome::Accepted { events, .. }) => assert_eq!(events[0].sequence, 1),
+            other => {
+                panic!("cmd 4 sharing tag ord-2 must accept gaplessly at seq 1, got {other:?}")
+            }
+        }
+
+        // Failed commands must not have claimed their idempotency keys.
+        let retry_res = db::submit_command_batch(
+            &pool1,
+            &disp,
+            &TestProjectionDispatcher,
+            None,
+            &bc.name,
+            vec![
+                build_cmd(&ct, "ord-3", Some(&blob_ok_1), "k-bad-missing"),
+                build_cmd(&ct, "ord-4", Some(&blob_ok_2), "k-bad-deleted"),
+                build_cmd(&ct, "ord-5", Some(&blob_ok_2), "k-bad-event-blob"),
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(retry_res
+            .iter()
+            .all(|r| matches!(r, Ok(SubmitCommandOutcome::Accepted { .. }))));
+        assert_eq!(db::next_sequence(&pool1, &bc.name).await.unwrap(), 5);
+    });
+}
+
+/// skilj-274: `refresh_blind_generations` runs once per batch under the held
+/// sequence lock and still compares each command's derived consistency tags
+/// against its pre-lock tags, refusing every stale command with
+/// `Error::Blind(Rotated)` (`code() == "blind_tags_rotated"`).
+#[test]
+fn submit_command_batch_blind_tag_rotation_detects_stale_pre_lock_tags() {
+    use skilj_core::blind::{BlindIndex, BlindIndexKey, BlindTagDeclaration, Erasure, Normalizer};
+    use skilj_core::error::SkiljRejection;
+
+    struct BlindDispatcher {
+        blind: BlindIndex,
+    }
+
+    impl CommandDispatcher for BlindDispatcher {
+        fn dispatch(
+            &self,
+            _bc: &str,
+            _ct: &str,
+            payload: &str,
+            matching_events: &[Event],
+        ) -> Option<skilj_core::error::Result<CommandDecision>> {
+            if matching_events.is_empty() {
+                Some(Ok(CommandDecision::Accepted {
+                    events: vec![EventSpec {
+                        event_type: "EmailRegistered".to_string(),
+                        payload: serde_json::from_str(payload).unwrap(),
+                    }],
+                }))
+            } else {
+                Some(Ok(CommandDecision::Rejected {
+                    reason: "email taken".to_string(),
+                    kind: "email_taken".to_string(),
+                }))
+            }
+        }
+        fn required_role(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn snapshot_name(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn dispatch_from_snapshot(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[Event],
+            _: &skilj_core::plugin::DecisionContext,
+        ) -> Option<skilj_core::error::Result<CommandDecision>> {
+            unreachable!()
+        }
+        fn blind_index(&self) -> BlindIndex {
+            self.blind.clone()
+        }
+    }
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let key0 = BlindIndexKey::from_bytes([1; 32]);
+        let key1 = BlindIndexKey::from_bytes([2; 32]);
+        let blind = BlindIndex::new(
+            key1,
+            [(
+                bc.name.clone(),
+                "email".to_string(),
+                skilj_core::blind::normalize::email as Normalizer,
+            )],
+        )
+        .with_previous_keys([key0]);
+
+        let fp0 = blind.fingerprint(&bc.name, "email", 0).unwrap();
+        let fp1 = blind.fingerprint(&bc.name, "email", 1).unwrap();
+        db::register_blind_tag(
+            &pool,
+            &bc.name,
+            &BlindTagDeclaration {
+                tag_key: "email".to_string(),
+                normalizer_version: 1,
+                erasure: Erasure::Keep,
+                key_fingerprint: Some(fp0),
+                key_generation: 0,
+            },
+            test_now(),
+        )
+        .await
+        .unwrap();
+
+        let et = EventType {
+            bounded_context: bc.clone(),
+            name: "EmailRegistered".to_string(),
+            schema: r#"{"properties":{"email":{"type":"string"}}}"#.to_string(),
+            schema_version: 1,
+            tag_mappings: vec![TagMapping {
+                key: "email".to_string(),
+                field: "email".to_string(),
+                blind: true,
+            }],
+            owner_tag_key: None,
+            sensitive_fields: Vec::new(),
+            private_fields: Vec::new(),
+            blob_fields: Vec::new(),
+            external_creation_allowed: false,
+            direct_creation_allowed: true,
+            system_triggered_allowed: false,
+            system_triggered_schedule: None,
+            missed_occurrence_policy: None,
+            schedule_position: None,
+            last_fired_at: None,
+            event_read_allowed: true,
+        };
+        db::upsert_event_type(&pool, &et).await.unwrap();
+        let ct = CommandType {
+            bounded_context: bc.clone(),
+            name: "RegisterEmail".to_string(),
+            schema: r#"{"properties":{"email":{"type":"string"}}}"#.to_string(),
+            schema_version: 1,
+            tag_mappings: vec![TagMapping {
+                key: "email".to_string(),
+                field: "email".to_string(),
+                blind: true,
+            }],
+            owner_tag_key: None,
+            sensitive_fields: Vec::new(),
+            private_fields: Vec::new(),
+            blob_fields: Vec::new(),
+            rest_trigger_allowed: true,
+        };
+        db::upsert_command_type(&pool, &ct).await.unwrap();
+
+        // Pre-lock tags derived at generation 0.
+        blind.observe_generation(&bc.name, "email", 0);
+        let disp = BlindDispatcher {
+            blind: blind.clone(),
+        };
+        let make_cmd = |email: &str| {
+            let payload = serde_json::json!({ "email": email }).to_string();
+            let tag_val = blind.blind(&bc.name, "email", email).unwrap();
+            let dec = disp
+                .dispatch(&bc.name, &ct.name, &payload, &[])
+                .unwrap()
+                .unwrap();
+            batched(
+                &ct,
+                &payload,
+                dec,
+                vec![Tag {
+                    key: "email".to_string(),
+                    value: Some(tag_val),
+                }],
+            )
+        };
+        let stale_batch = vec![make_cmd("alice@example.com"), make_cmd("bob@example.com")];
+
+        // Rotate in DB to generation 1 while `blind` still caches generation 0.
+        let rotated = db::rotate_blind_tag(
+            &pool,
+            &bc.name,
+            "email",
+            0,
+            &|tag| blind.wrap(&bc.name, "email", 1, tag).map_err(Into::into),
+            &fp1,
+        )
+        .await
+        .unwrap();
+        assert!(rotated);
+
+        let res = db::submit_command_batch(
+            &pool,
+            &disp,
+            &TestProjectionDispatcher,
+            None,
+            &bc.name,
+            stale_batch,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.len(), 2);
+        assert_eq!(res[0].as_ref().unwrap_err().code(), "blind_tags_rotated");
+        assert_eq!(res[1].as_ref().unwrap_err().code(), "blind_tags_rotated");
+        assert!(db::list_events_for_bounded_context(&pool, &bc.name)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Now `blind` has observed generation 1: two commands with the same
+        // normalized email conflict cleanly inside the batch.
+        let fresh_batch = vec![make_cmd("Alice@Example.com"), make_cmd("alice@example.com")];
+        let res = db::submit_command_batch(
+            &pool,
+            &disp,
+            &TestProjectionDispatcher,
+            None,
+            &bc.name,
+            fresh_batch,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(res[0], Ok(SubmitCommandOutcome::Accepted { .. })));
+        assert!(matches!(res[1], Ok(SubmitCommandOutcome::Rejected { .. })));
+    });
+}
+
+/// skilj-274: `decision_history` Phase 1 batches active `encryption_keys`
+/// lookups per bounded context in deterministic `(subject_key, subject_value)`
+/// order while decrypting `[bob, alice, carol]` for redispatch only (keeping
+/// stored events encrypted) and reporting exact `SensitiveHistoryUnavailable`
+/// for erased or missing subject keys.
+#[test]
+fn submit_command_batch_multi_subject_encrypted_decision_history() {
+    use skilj_core::encryption::{InMemoryKeyProvider, KeyService};
+    use skilj_core::error::SkiljRejection;
+    use skilj_core::shared::SensitiveField;
+
+    struct SecretHistoryDispatcher {
+        key_service: KeyService,
+        seen_secrets: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl CommandDispatcher for SecretHistoryDispatcher {
+        fn key_service(&self) -> Option<&KeyService> {
+            Some(&self.key_service)
+        }
+        fn dispatch(
+            &self,
+            _bc: &str,
+            _ct: &str,
+            _payload: &str,
+            matching_events: &[Event],
+        ) -> Option<skilj_core::error::Result<CommandDecision>> {
+            let mut seen = self.seen_secrets.lock().unwrap();
+            seen.clear();
+            for ev in matching_events {
+                let v: serde_json::Value = serde_json::from_str(&ev.payload).unwrap();
+                if let Some(s) = v["secret"].as_str() {
+                    seen.push(s.to_string());
+                }
+            }
+            Some(Ok(CommandDecision::Rejected {
+                reason: "inspected".to_string(),
+                kind: "inspected".to_string(),
+            }))
+        }
+        fn required_role(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn snapshot_name(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn dispatch_from_snapshot(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[Event],
+            _: &skilj_core::plugin::DecisionContext,
+        ) -> Option<skilj_core::error::Result<CommandDecision>> {
+            unreachable!()
+        }
+    }
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        let et = EventType {
+            bounded_context: bc.clone(),
+            name: "SecretRecorded".to_string(),
+            schema: r#"{"properties":{"order_id":{"type":"string"},"customer_id":{"type":"string"},"secret":{"type":"string"}}}"#.to_string(),
+            schema_version: 1,
+            tag_mappings: vec![TagMapping {
+                key: "order".to_string(),
+                field: "order_id".to_string(),
+                blind: false,
+            }],
+            owner_tag_key: None,
+            sensitive_fields: vec![SensitiveField::new("secret", "customer", "customer_id")],
+            private_fields: Vec::new(),
+            blob_fields: Vec::new(),
+            external_creation_allowed: false,
+            direct_creation_allowed: true,
+            system_triggered_allowed: false,
+            system_triggered_schedule: None,
+            missed_occurrence_policy: None,
+            schedule_position: None,
+            last_fired_at: None,
+            event_read_allowed: true,
+        };
+        db::upsert_event_type(&pool, &et).await.unwrap();
+        let ct = seed_command_type(&pool, &bc, "InspectSecrets").await;
+
+        let key_service = KeyService::new(InMemoryKeyProvider::from_bytes([9; 32]));
+        let mut seqs = Vec::new();
+        for (customer, secret) in [
+            ("bob", "bob-secret"),
+            ("alice", "alice-secret"),
+            ("carol", "carol-secret"),
+        ] {
+            let (enc_key, key_id, data_key) =
+                db::get_or_create_encryption_key(&pool, &bc.name, "customer", customer, &key_service)
+                    .await
+                    .unwrap();
+            let raw_payload = serde_json::json!({
+                "order_id": "shared-order",
+                "customer_id": customer,
+                "secret": secret,
+            })
+            .to_string();
+            let protected = skilj_core::event_store::try_protect_sensitive_fields(
+                &et.sensitive_fields,
+                &raw_payload,
+                |_, _| (enc_key.clone(), data_key.clone()),
+            )
+            .unwrap();
+            let seq = db::next_sequence(&pool, &bc.name).await.unwrap();
+            let ev = Event {
+                bounded_context: bc.clone(),
+                event_type: et.clone(),
+                payload: protected.payload,
+                metadata: Metadata {
+                    r#type: et.name.clone(),
+                    version: et.schema_version,
+                    client_id: "seed".to_string(),
+                    created_at: test_now(),
+                    correlation_id: None,
+                    causation_id: None,
+                },
+                sequence: seq,
+                tags: vec![Tag { key: "order".to_string(), value: Some("shared-order".to_string()) }],
+                encryption_keys: protected.encryption_keys,
+                origin: EventOrigin::DirectlyCreated,
+            };
+            db::insert_event(&pool, &ev, None).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {schema}.event_encryption_keys (event_sequence, encryption_key_id) VALUES ($1, $2)"
+            )))
+            .bind(seq)
+            .bind(key_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            seqs.push(seq);
+        }
+        let (_bob_seq, alice_seq, carol_seq) = (seqs[0], seqs[1], seqs[2]);
+
+        let disp = SecretHistoryDispatcher {
+            key_service: key_service.clone(),
+            seen_secrets: std::sync::Mutex::new(Vec::new()),
+        };
+        let make_stale_cmd = || {
+            let mut item = batched(
+                &ct,
+                r#"{"order_id":"shared-order"}"#,
+                CommandDecision::Accepted { events: Vec::new() },
+                vec![Tag { key: "order".to_string(), value: Some("shared-order".to_string()) }],
+            );
+            item.covered_through = Some(-1);
+            item
+        };
+
+        let res = db::submit_command_batch(
+            &pool,
+            &disp,
+            &TestProjectionDispatcher,
+            Some(&key_service),
+            &bc.name,
+            vec![make_stale_cmd()],
+        )
+        .await
+        .unwrap();
+        assert!(matches!(res[0], Ok(SubmitCommandOutcome::Rejected { .. })));
+        assert_eq!(
+            *disp.seen_secrets.lock().unwrap(),
+            vec!["bob-secret", "alice-secret", "carol-secret"]
+        );
+
+        // Stored events must remain encrypted.
+        for ev in db::list_events_for_bounded_context(&pool, &bc.name).await.unwrap() {
+            assert!(!ev.payload.contains("-secret"));
+        }
+
+        // Erase alice -> SensitiveHistoryUnavailable naming alice_seq.
+        db::destroy_encryption_key(&pool, &bc.name, "customer", "alice", test_now())
+            .await
+            .unwrap();
+        let res = db::submit_command_batch(
+            &pool,
+            &disp,
+            &TestProjectionDispatcher,
+            Some(&key_service),
+            &bc.name,
+            vec![make_stale_cmd()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(res[0].as_ref().unwrap_err().code(), "sensitive_history_unavailable");
+        assert!(res[0].as_ref().unwrap_err().to_string().contains(&format!("event {alice_seq}")));
+
+        // Delete carol's key row while filtering out alice via a tag? Use a
+        // fresh context so carol is the sole missing subject.
+        let bc2 = seed_bounded_context(&pool).await;
+        let schema2 = format!("\"bc_{}\"", bc2.name);
+        let mut et2 = et.clone();
+        et2.bounded_context = bc2.clone();
+        db::upsert_event_type(&pool, &et2).await.unwrap();
+        let mut ct2 = ct.clone();
+        ct2.bounded_context = bc2.clone();
+        db::upsert_command_type(&pool, &ct2).await.unwrap();
+        let (enc_key, _key_id, data_key) =
+            db::get_or_create_encryption_key(&pool, &bc2.name, "customer", "carol", &key_service)
+                .await
+                .unwrap();
+        let protected = skilj_core::event_store::try_protect_sensitive_fields(
+            &et2.sensitive_fields,
+            r#"{"order_id":"shared-order","customer_id":"carol","secret":"carol-secret"}"#,
+            |_, _| (enc_key.clone(), data_key.clone()),
+        )
+        .unwrap();
+        let missing_seq = db::next_sequence(&pool, &bc2.name).await.unwrap();
+        let ev2 = Event {
+            bounded_context: bc2.clone(),
+            event_type: et2,
+            payload: protected.payload,
+            metadata: Metadata {
+                r#type: "SecretRecorded".to_string(),
+                version: 1,
+                client_id: "seed".to_string(),
+                created_at: test_now(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence: missing_seq,
+            tags: vec![Tag { key: "order".to_string(), value: Some("shared-order".to_string()) }],
+            encryption_keys: protected.encryption_keys,
+            origin: EventOrigin::DirectlyCreated,
+        };
+        db::insert_event(&pool, &ev2, None).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {schema2}.encryption_keys WHERE subject_key = 'customer' AND subject_value = 'carol'"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut item2 = batched(
+            &ct2,
+            r#"{"order_id":"shared-order"}"#,
+            CommandDecision::Accepted { events: Vec::new() },
+            vec![Tag { key: "order".to_string(), value: Some("shared-order".to_string()) }],
+        );
+        item2.covered_through = Some(-1);
+        let res2 = db::submit_command_batch(
+            &pool,
+            &disp,
+            &TestProjectionDispatcher,
+            Some(&key_service),
+            &bc2.name,
+            vec![item2],
+        )
+        .await
+        .unwrap();
+        assert_eq!(res2[0].as_ref().unwrap_err().code(), "sensitive_history_unavailable");
+        assert!(res2[0].as_ref().unwrap_err().to_string().contains(&format!("event {missing_seq}")));
+        let _ = carol_seq;
+    });
+}

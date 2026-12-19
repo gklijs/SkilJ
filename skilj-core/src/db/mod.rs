@@ -537,6 +537,10 @@ pub use authorized_events::*;
 
 mod events;
 pub use events::*;
+mod external_batch;
+use external_batch::{
+    create_and_insert_external_event_impl, create_and_insert_external_events_impl,
+};
 mod recent_events;
 pub use recent_events::list_recent_events_matching;
 mod blobs;

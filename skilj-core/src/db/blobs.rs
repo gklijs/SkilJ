@@ -697,12 +697,13 @@ pub(super) fn claims_from_value(
 }
 
 /// Lock mode used when fetching blob rows for verification.
-enum BlobLockMode {
-    ForShare,
-    ForUpdate,
+pub(super) enum BlobLockMode {
+    Share,
+    ShareNoWait,
+    Update,
 }
 
-async fn fetch_blob_records(
+pub(super) async fn fetch_blob_records(
     conn: &mut sqlx::PgConnection,
     bounded_context: &str,
     ids: &[&str],
@@ -713,8 +714,9 @@ async fn fetch_blob_records(
     }
     let schema = schema_ident(bounded_context);
     let lock_clause = match lock_mode {
-        BlobLockMode::ForShare => "FOR SHARE",
-        BlobLockMode::ForUpdate => "ORDER BY id FOR UPDATE",
+        BlobLockMode::Share => "ORDER BY id FOR SHARE",
+        BlobLockMode::ShareNoWait => "ORDER BY id FOR SHARE NOWAIT",
+        BlobLockMode::Update => "ORDER BY id FOR UPDATE",
     };
     let rows: Vec<BlobRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {BLOB_COLUMNS} FROM {schema}.blobs WHERE id = ANY($1) {lock_clause}"
@@ -731,7 +733,7 @@ async fn fetch_blob_records(
 
 /// Why `claim` doesn't match its blob in `stored`, or `None` when it does.
 /// The parking path drops a refused claim; an append refuses the payload.
-fn claim_refusal(
+pub(super) fn claim_refusal(
     claim: &BlobClaim,
     stored: &std::collections::HashMap<String, BlobRecord>,
 ) -> Option<&'static str> {
@@ -771,7 +773,7 @@ pub(super) async fn check_blob_claims(
         return Ok(());
     }
     let ids: Vec<&str> = claims.iter().map(|c| c.reference.id.as_str()).collect();
-    let stored = fetch_blob_records(conn, bounded_context, &ids, BlobLockMode::ForShare).await?;
+    let stored = fetch_blob_records(conn, bounded_context, &ids, BlobLockMode::Share).await?;
     for claim in claims {
         if let Some(reason) = claim_refusal(claim, &stored) {
             return Err(crate::event_store::Error::BlobReferenceInvalid {
@@ -814,18 +816,33 @@ pub(super) async fn record_blob_claims_by_command(
     claims: &[(&BlobClaim, Option<i64>)],
     now: Timestamp,
 ) -> crate::error::Result<()> {
+    let stamped: Vec<(&BlobClaim, Option<i64>, Timestamp)> = claims
+        .iter()
+        .map(|(claim, command_id)| (*claim, *command_id, now))
+        .collect();
+    record_blob_claims_with_timestamps(conn, bounded_context, &stamped).await
+}
+
+/// Records `claims` from a batch in one round trip while stamping each
+/// transitioned `blobs.referenced_at` with the timestamp of the first claim
+/// in batch order that referenced that blob (docs/architecture.md §277).
+pub(super) async fn record_blob_claims_with_timestamps(
+    conn: &mut sqlx::PgConnection,
+    bounded_context: &str,
+    claims: &[(&BlobClaim, Option<i64>, Timestamp)],
+) -> crate::error::Result<()> {
     if claims.is_empty() {
         return Ok(());
     }
     let schema = schema_ident(bounded_context);
     let blob_ids: Vec<&str> = claims
         .iter()
-        .map(|(c, _)| c.reference.id.as_str())
+        .map(|(c, _, _)| c.reference.id.as_str())
         .collect();
-    let sequences: Vec<Option<i64>> = claims.iter().map(|(c, _)| c.event_sequence).collect();
+    let sequences: Vec<Option<i64>> = claims.iter().map(|(c, _, _)| c.event_sequence).collect();
     let command_ids: Vec<Option<i64>> = claims
         .iter()
-        .map(|(c, id)| {
+        .map(|(c, id, _)| {
             if c.event_sequence.is_some() {
                 None
             } else {
@@ -833,20 +850,34 @@ pub(super) async fn record_blob_claims_by_command(
             }
         })
         .collect();
-    let fields: Vec<&str> = claims.iter().map(|(c, _)| c.field.as_str()).collect();
+    let fields: Vec<&str> = claims.iter().map(|(c, _, _)| c.field.as_str()).collect();
+    let referenced_ats: Vec<jiff_sqlx::Timestamp> =
+        claims.iter().map(|(_, _, ts)| ts.to_sqlx()).collect();
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "WITH recorded AS ( \
+        "WITH input AS ( \
+             SELECT u.blob_id, u.event_sequence, u.command_id, u.field, u.referenced_at, u.ord \
+             FROM unnest($1::text[], $2::bigint[], $3::bigint[], $4::text[], $5::timestamptz[]) \
+                  WITH ORDINALITY AS u(blob_id, event_sequence, command_id, field, referenced_at, ord) \
+         ), \
+         recorded AS ( \
              INSERT INTO {schema}.blob_references (blob_id, event_sequence, command_id, field) \
-             SELECT * FROM unnest($1::text[], $2::bigint[], $3::bigint[], $4::text[]) \
+             SELECT blob_id, event_sequence, command_id, field FROM input \
+         ), \
+         first_ref AS ( \
+             SELECT DISTINCT ON (blob_id) blob_id, referenced_at \
+             FROM input \
+             ORDER BY blob_id, ord \
          ) \
-         UPDATE {schema}.blobs SET state = 'referenced', referenced_at = $5 \
-         WHERE id = ANY($1) AND state = 'pending'"
+         UPDATE {schema}.blobs b \
+         SET state = 'referenced', referenced_at = first_ref.referenced_at \
+         FROM first_ref \
+         WHERE b.id = first_ref.blob_id AND b.state = 'pending'"
     )))
     .bind(&blob_ids)
     .bind(&sequences)
     .bind(&command_ids)
     .bind(&fields)
-    .bind(now.to_sqlx())
+    .bind(&referenced_ats)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -901,7 +932,7 @@ pub(super) async fn filter_and_hold_blobs_for_pin(
         return Ok(Vec::new());
     }
     let ids: Vec<&str> = claims.iter().map(|c| c.reference.id.as_str()).collect();
-    let stored = fetch_blob_records(tx, bounded_context, &ids, BlobLockMode::ForUpdate).await?;
+    let stored = fetch_blob_records(tx, bounded_context, &ids, BlobLockMode::Update).await?;
     let mut verified = Vec::new();
     for claim in claims {
         if claim_refusal(claim, &stored).is_none() && !verified.contains(&claim.reference.id) {

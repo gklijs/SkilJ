@@ -1184,6 +1184,24 @@ pub(super) struct LockedProjection {
     pub(super) live_fold_paused: bool,
 }
 
+fn paused_without_rebuild_check(
+    dispatcher: &dyn crate::plugin::ProjectionDispatcher,
+    bounded_context: &str,
+    name: &str,
+    live_schema: &str,
+) -> Option<bool> {
+    if dispatcher.live_fold_compatible(bounded_context, name) {
+        Some(false)
+    } else if dispatcher
+        .state_schema(bounded_context, name)
+        .is_some_and(|compiled| compiled != live_schema)
+    {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 /// Locks `{schema}.projections` for `name` with `FOR SHARE` (`share = true`)
 /// or `FOR NO KEY UPDATE` (`share = false`), returning `None` if the row does
 /// not exist.
@@ -1225,26 +1243,105 @@ pub(super) async fn lock_projection_and_check_paused(
     let Some((caught_up_to, sync, live_schema)) = row else {
         return Ok(None);
     };
-    let live_fold_paused = if dispatcher.live_fold_compatible(bounded_context, name) {
-        false
-    } else if dispatcher
-        .state_schema(bounded_context, name)
-        .is_some_and(|compiled| compiled != live_schema)
-    {
-        true
-    } else {
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+    let live_fold_paused =
+        match paused_without_rebuild_check(dispatcher, bounded_context, name, &live_schema) {
+            Some(paused) => paused,
+            None => {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {schema}.projection_rebuilds WHERE projection_name = $1)"
         )))
-        .bind(name)
-        .fetch_one(&mut *conn)
-        .await?
-    };
+                .bind(name)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+        };
     Ok(Some(LockedProjection {
         caught_up_to,
         sync,
         live_fold_paused,
     }))
+}
+
+/// Batched counterpart of [`lock_projection_and_check_paused`] for multi-projection
+/// sync folds (docs/architecture.md §276, §277).
+///
+/// Short-circuits empty `names` with zero queries and delegates a single name
+/// to [`lock_projection_and_check_paused`]. For multiple names, Statement 1
+/// locks rows in deterministic `ORDER BY name` order, and Statement 2 checks
+/// `projection_rebuilds` in a separate statement under the held locks **only**
+/// when at least one returned projection requires it, preserving `READ COMMITTED`
+/// EvalPlanQual semantics against `upsert_projection_rebuild`.
+pub(super) async fn lock_projections_and_check_paused(
+    conn: &mut sqlx::PgConnection,
+    bounded_context: &str,
+    names: &[String],
+    dispatcher: &dyn crate::plugin::ProjectionDispatcher,
+    share: bool,
+) -> crate::error::Result<std::collections::HashMap<String, LockedProjection>> {
+    let mut locked = std::collections::HashMap::new();
+    match names {
+        [] => return Ok(locked),
+        [name] => {
+            if let Some(entry) =
+                lock_projection_and_check_paused(conn, bounded_context, name, dispatcher, share)
+                    .await?
+            {
+                locked.insert(name.clone(), entry);
+            }
+            return Ok(locked);
+        }
+        _ => {}
+    }
+    let schema = schema_ident(bounded_context);
+    let lock_clause = if share {
+        "FOR SHARE"
+    } else {
+        "FOR NO KEY UPDATE"
+    };
+    let rows: Vec<(String, Option<i64>, bool, String)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT name, caught_up_to, sync, schema FROM {schema}.projections \
+             WHERE name = ANY($1) ORDER BY name {lock_clause}"
+        )))
+        .bind(names)
+        .fetch_all(&mut *conn)
+        .await?;
+
+    let mut preliminary = Vec::with_capacity(rows.len());
+    let mut needs_rebuild_check = Vec::new();
+    for (name, caught_up_to, sync, live_schema) in rows {
+        let paused = paused_without_rebuild_check(dispatcher, bounded_context, &name, &live_schema);
+        if paused.is_none() {
+            needs_rebuild_check.push(name.clone());
+        }
+        preliminary.push((name, caught_up_to, sync, paused));
+    }
+
+    let rebuilding: std::collections::HashSet<String> = if needs_rebuild_check.is_empty() {
+        std::collections::HashSet::new()
+    } else {
+        let found: Vec<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT DISTINCT projection_name FROM {schema}.projection_rebuilds \
+             WHERE projection_name = ANY($1)"
+        )))
+        .bind(&needs_rebuild_check)
+        .fetch_all(&mut *conn)
+        .await?;
+        found.into_iter().map(|(name,)| name).collect()
+    };
+
+    for (name, caught_up_to, sync, paused) in preliminary {
+        let live_fold_paused = paused.unwrap_or_else(|| rebuilding.contains(&name));
+        locked.insert(
+            name,
+            LockedProjection {
+                caught_up_to,
+                sync,
+                live_fold_paused,
+            },
+        );
+    }
+    Ok(locked)
 }
 
 /// Upsert **within `rebuild.status`'s own row** - matching

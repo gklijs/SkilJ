@@ -544,6 +544,12 @@ fn cross_instance_push_reaches_a_second_instance_sharing_one_database() {
         )
         .await;
 
+        // Let the subscription start before anything is committed.
+        assert_eq!(
+            ws_try_recv_json(&mut ws, Duration::from_millis(300)).await,
+            None
+        );
+
         let response = graphql_request(
             &router_a,
             Some(&admin_jwt),
@@ -912,6 +918,12 @@ fn same_instance_delivery_is_exactly_once_not_duplicated() {
             }),
         )
         .await;
+
+        // Let the subscription start before anything is committed.
+        assert_eq!(
+            ws_try_recv_json(&mut ws, Duration::from_millis(300)).await,
+            None
+        );
 
         let response = graphql_request(
             &router,
