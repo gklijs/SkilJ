@@ -3,6 +3,14 @@
 use super::*;
 use std::borrow::Cow;
 
+fn aliased_encryption_key_columns(alias: &str) -> String {
+    ENCRYPTION_KEY_COLUMNS
+        .split(',')
+        .map(|col| format!("{alias}.{}", col.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Decrypt copies only: the stored history, event cache, fold inputs and
 /// rejection history must never receive these plaintext payloads. The locked
 /// path uses its existing connection and retains subject key locks to commit.
@@ -21,12 +29,19 @@ pub(super) async fn decision_history<'a>(
     type Subject = (String, String, String);
     let mut decrypted = events.to_vec();
 
-    // Phase 1: parse the protected payloads and read (and, under the lock,
-    // lock) each distinct subject's key row, in history order.
+    // Phase 1a: parse protected payloads in history order and collect distinct
+    // subjects per bounded context. On the first parse, non-string-leaf,
+    // missing-subject, or reserved-key error, stop scanning without returning
+    // immediately so an earlier event's or field's missing/erased DB key still
+    // wins in history order.
     let mut parsed: Vec<Option<serde_json::Value>> = Vec::with_capacity(decrypted.len());
-    let mut rows: Vec<(Subject, EncryptionKeyRow)> = Vec::new();
+    let mut ordered_subjects: Vec<(Subject, crate::event_store::Error)> = Vec::new();
+    let mut subjects_by_bc: std::collections::BTreeMap<String, Vec<(String, String)>> =
+        std::collections::BTreeMap::new();
     let mut seen: std::collections::HashSet<Subject> = std::collections::HashSet::new();
-    for event in &decrypted {
+    let mut first_parse_err: Option<crate::event_store::Error> = None;
+
+    'scan: for event in &decrypted {
         // Mixed histories keep unprotected payloads byte-for-byte. They need
         // neither JSON conversion nor cryptographic validation. The slice API
         // still requires owning the complete vector when any event changes.
@@ -38,19 +53,30 @@ pub(super) async fn decision_history<'a>(
             sequence: event.sequence,
             event_type: event.event_type.name.clone(),
         };
-        let payload: serde_json::Value =
-            serde_json::from_str(&event.payload).map_err(|_| unavailable())?;
+        let payload: serde_json::Value = match serde_json::from_str(&event.payload) {
+            Ok(payload) => payload,
+            Err(_) => {
+                first_parse_err = Some(unavailable());
+                break 'scan;
+            }
+        };
         for field in &event.event_type.sensitive_fields {
             let Some(leaf) = crate::event_store::payload_field_value(&payload, &field.field)
                 .filter(|value| !value.is_null())
             else {
                 continue;
             };
-            leaf.as_str().ok_or_else(unavailable)?;
-            let subject_value =
+            if leaf.as_str().is_none() {
+                first_parse_err = Some(unavailable());
+                break 'scan;
+            }
+            let Some(subject_value) =
                 crate::event_store::payload_field_value(&payload, &field.subject_field)
                     .and_then(crate::event_store::json_scalar_to_string)
-                    .ok_or_else(unavailable)?;
+            else {
+                first_parse_err = Some(unavailable());
+                break 'scan;
+            };
             let subject = (
                 event.bounded_context.name.clone(),
                 field.subject_key.clone(),
@@ -60,23 +86,82 @@ pub(super) async fn decision_history<'a>(
                 continue;
             }
             if secrets::is_reserved_subject_key(&field.subject_key) {
-                return Err(unavailable().into());
+                first_parse_err = Some(unavailable());
+                break 'scan;
             }
-            let schema = schema_ident(&event.bounded_context.name);
-            let lock = if locked { " FOR NO KEY UPDATE" } else { "" };
-            let row: EncryptionKeyRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT {ENCRYPTION_KEY_COLUMNS} FROM {schema}.encryption_keys \
-                 WHERE subject_key = $1 AND subject_value = $2 AND status = 'active'{lock}"
-            )))
-            .bind(&field.subject_key)
-            .bind(&subject_value)
-            .fetch_optional(&mut *db.conn().await?)
-            .await?
-            .ok_or_else(unavailable)?;
             seen.insert(subject.clone());
-            rows.push((subject, row));
+            subjects_by_bc
+                .entry(event.bounded_context.name.clone())
+                .or_default()
+                .push((field.subject_key.clone(), subject_value));
+            ordered_subjects.push((subject, unavailable()));
         }
         parsed.push(Some(payload));
+    }
+
+    // Phase 1b: batch active key lookups per bounded context in deterministic
+    // `(subject_key, subject_value)` order (docs/architecture.md §277).
+    let mut db_rows: std::collections::HashMap<Subject, EncryptionKeyRow> =
+        std::collections::HashMap::with_capacity(ordered_subjects.len());
+    if !subjects_by_bc.is_empty() {
+        let k_cols = aliased_encryption_key_columns("k");
+        for (bc_name, mut pairs) in subjects_by_bc {
+            pairs.sort_unstable();
+            let schema = schema_ident(&bc_name);
+            let fetched: Vec<EncryptionKeyRow> =
+                if let [(subject_key, subject_value)] = pairs.as_slice() {
+                    let lock = if locked { " FOR NO KEY UPDATE" } else { "" };
+                    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                        "SELECT {ENCRYPTION_KEY_COLUMNS} FROM {schema}.encryption_keys \
+                     WHERE subject_key = $1 AND subject_value = $2 AND status = 'active'{lock}"
+                    )))
+                    .bind(subject_key)
+                    .bind(subject_value)
+                    .fetch_all(&mut *db.conn().await?)
+                    .await?
+                } else {
+                    let lock = if locked {
+                        " FOR NO KEY UPDATE OF k"
+                    } else {
+                        ""
+                    };
+                    let subject_keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
+                    let subject_values: Vec<&str> = pairs.iter().map(|(_, v)| v.as_str()).collect();
+                    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                        "SELECT {k_cols} \
+                     FROM unnest($1::text[], $2::text[]) AS u(subject_key, subject_value) \
+                     JOIN {schema}.encryption_keys k \
+                       ON k.subject_key = u.subject_key \
+                      AND k.subject_value = u.subject_value \
+                      AND k.status = 'active' \
+                     ORDER BY k.subject_key, k.subject_value{lock}"
+                    )))
+                    .bind(&subject_keys)
+                    .bind(&subject_values)
+                    .fetch_all(&mut *db.conn().await?)
+                    .await?
+                };
+            for row in fetched {
+                let key = (
+                    bc_name.clone(),
+                    row.subject_key.clone(),
+                    row.subject_value.clone(),
+                );
+                db_rows.insert(key, row);
+            }
+        }
+    }
+
+    // Phase 1c: preserve exact history-order failure reporting.
+    let mut rows: Vec<(Subject, EncryptionKeyRow)> = Vec::with_capacity(ordered_subjects.len());
+    for (subject, err) in ordered_subjects {
+        let Some(row) = db_rows.remove(&subject) else {
+            return Err(err.into());
+        };
+        rows.push((subject, row));
+    }
+    if let Some(err) = first_parse_err {
+        return Err(err.into());
     }
 
     // Phase 2: unwrap the data keys. Ordinary rows go to the provider

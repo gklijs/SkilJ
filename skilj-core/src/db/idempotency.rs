@@ -56,6 +56,67 @@ pub(super) async fn lookup_idempotency_key<'e>(
     Ok(row.map(|(sequences,)| sequences))
 }
 
+/// Bulk counterpart of [`lookup_idempotency_key`] for command batches
+/// (docs/architecture.md §277). Returns an empty map with zero queries when
+/// `triples` is empty, reuses [`lookup_idempotency_key`] for a single
+/// distinct triple, and deduplicates before binding `unnest(...)`.
+pub(super) async fn lookup_idempotency_keys<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    schema: &str,
+    triples: &[(&str, &str, &str)],
+) -> crate::error::Result<std::collections::HashMap<(String, String, String), Vec<i64>>> {
+    let mut found = std::collections::HashMap::new();
+    if triples.is_empty() {
+        return Ok(found);
+    }
+    let mut unique: Vec<(&str, &str, &str)> = triples.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    if let [(command_type_name, client_id, idempotency_key)] = unique.as_slice() {
+        if let Some(sequences) = lookup_idempotency_key(
+            executor,
+            schema,
+            command_type_name,
+            client_id,
+            idempotency_key,
+        )
+        .await?
+        {
+            found.insert(
+                (
+                    (*command_type_name).to_string(),
+                    (*client_id).to_string(),
+                    (*idempotency_key).to_string(),
+                ),
+                sequences,
+            );
+        }
+        return Ok(found);
+    }
+    let command_types: Vec<&str> = unique.iter().map(|(ct, _, _)| *ct).collect();
+    let client_ids: Vec<&str> = unique.iter().map(|(_, cid, _)| *cid).collect();
+    let keys: Vec<&str> = unique.iter().map(|(_, _, key)| *key).collect();
+    let rows: Vec<(String, String, String, Vec<i64>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT k.command_type_name, k.client_id, k.idempotency_key, k.triggered_event_sequences \
+         FROM unnest($1::text[], $2::text[], $3::text[]) \
+              AS u(command_type_name, client_id, idempotency_key) \
+         JOIN {schema}.idempotency_keys k \
+           ON k.command_type_name = u.command_type_name \
+          AND k.client_id = u.client_id \
+          AND k.idempotency_key = u.idempotency_key"
+    )))
+        .bind(&command_types)
+        .bind(&client_ids)
+        .bind(&keys)
+        .fetch_all(executor)
+        .await?;
+    for (ct, cid, key, sequences) in rows {
+        found.insert((ct, cid, key), sequences);
+    }
+    Ok(found)
+}
+
 /// Records a real `Accepted` outcome against its idempotency key, inside
 /// the same transaction as the `Command`/`Event` rows it describes - a
 /// later duplicate submission bearing this key from this same

@@ -374,3 +374,20 @@ statement text changed, so the six findings on those queries (three
 `sqlx::query_as`, three `bind`) are re-keyed one for one to the new source
 spans. No finding is added or removed; tool, configuration, lockfile and
 analysis gaps are unchanged.
+
+Issue #274's external-event batch set-writes and batched command-batch lookups
+(docs/architecture.md §277) review and re-record the baseline: 641 finding
+identities new, 275 gone, 7,215 to 7,605 potential panic occurrences.
+Set-write command-batch helpers moved from `db/commands.rs` to
+`db/commands/batch_set.rs`, and external-event dedupe and write bodies moved
+from `db/events.rs` to `db/external_batch.rs` (consolidating the three key
+lookup closures into `resolve_key_from`, returning `Result` from
+`resolve_key_ids` when `extra_resolved` is non-empty, replacing the
+external-batch `tags_json` `expect` with `map_err`, and replacing the outcome
+`expect` with `flatten`). The new paths are `lookup_idempotency_keys`,
+`lock_projections_and_check_paused`, batched `decision_history` Phase 1
+`encryption_keys` lookup, `record_blob_claims_with_timestamps`,
+`create_and_insert_external_events_as_set`, and `ExtraEventIndex` collection
+and drop paths. These remain potential panics, not a claim that they cannot
+occur; no production `unwrap`, `expect`, unchecked indexing or unsafe code is
+added. Tool, configuration, lockfile and the 3,354 analysis gaps are unchanged.

@@ -119,16 +119,38 @@ impl CommandDispatcher for Fixture {
     }
 }
 
-async fn pool() -> Option<Pool> {
-    static POOL: tokio::sync::OnceCell<Option<Pool>> = tokio::sync::OnceCell::const_new();
-    POOL.get_or_init(|| async {
+async fn db_url() -> Option<String> {
+    static URL: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
+    URL.get_or_init(|| async {
         let url = skilj_test_support::database_url("skilj_decision_history_test").await?;
-        let pool = connect(&url).await.unwrap();
+        let pool = connect_with(&url, PgPoolOptions::new().max_connections(1))
+            .await
+            .unwrap();
         migrate(&pool).await.unwrap();
-        Some(pool)
+        pool.close().await;
+        Some(url)
     })
     .await
     .clone()
+}
+
+async fn pool() -> Option<Pool> {
+    static POOL: tokio::sync::OnceCell<Option<Pool>> = tokio::sync::OnceCell::const_new();
+    POOL.get_or_init(|| async {
+        let url = db_url().await?;
+        Some(connect(&url).await.unwrap())
+    })
+    .await
+    .clone()
+}
+
+async fn local_pool() -> Option<Pool> {
+    let url = db_url().await?;
+    Some(
+        connect_with(&url, PgPoolOptions::new().max_connections(2))
+            .await
+            .unwrap(),
+    )
 }
 impl Fixture {
     async fn new(pool: Pool, count: usize, sensitive_every: usize, delay: Duration) -> Self {
@@ -249,7 +271,7 @@ impl Fixture {
             &[],
             None,
             locked_highest,
-            extra,
+            super::super::commands::ExtraCommittedEvents::Slice(extra),
             Default::default(),
             Some(self.events.len() as i64 - 1),
             None,
@@ -259,6 +281,7 @@ impl Fixture {
                 now: Timestamp::now(),
                 deadline: None,
             },
+            true,
         )
         .await
     }
@@ -578,5 +601,272 @@ fn mixed_history_preserves_unprotected_payload_bytes_and_source_ciphertext() {
             .await
             .unwrap();
         assert!(matches!(plain, Cow::Borrowed(_)));
+    });
+}
+
+#[test]
+fn batched_phase1_locks_all_subjects_and_reports_first_failure_in_history_order() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::Layer as _;
+
+    #[derive(Clone, Default)]
+    struct QueryLog(Arc<std::sync::Mutex<Vec<String>>>);
+    #[derive(Default)]
+    struct SqlFields {
+        summary: String,
+        statement: String,
+    }
+    impl tracing::field::Visit for SqlFields {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            match field.name() {
+                "summary" => self.summary = value.to_string(),
+                "db.statement" => self.statement = value.trim().to_string(),
+                _ => {}
+            }
+        }
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.record_str(field, &format!("{value:?}"));
+        }
+    }
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for QueryLog {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() != "sqlx::query" {
+                return;
+            }
+            let mut f = SqlFields::default();
+            event.record(&mut f);
+            let sql = if f.statement.is_empty() {
+                f.summary
+            } else {
+                f.statement
+            };
+            self.0.lock().unwrap().push(sql.replace('\n', " "));
+        }
+    }
+
+    let log = QueryLog::default();
+    let subscriber = tracing_subscriber::registry().with(
+        log.clone()
+            .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG),
+    );
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    tracing::dispatcher::with_default(&dispatch, || {
+        rt.block_on(async {
+            let Some(pool) = local_pool().await else {
+                eprintln!("skipping: no test database");
+                return;
+            };
+            let now = Timestamp::now();
+            let bc = BoundedContext {
+                name: format!("dhbat_{}", crate::shared::generate_token_id()),
+                status: BoundedContextStatus::Active,
+                created_at: now,
+                created_by: ContextCreator::SystemCreator,
+                template: None,
+            };
+            insert_bounded_context(&pool, &bc).await.unwrap();
+            let schema = schema_ident(&bc.name);
+            let service = KeyService::new(InMemoryKeyProvider::from_bytes([17; 32]));
+            let et = EventType {
+                bounded_context: bc.clone(),
+                name: "Secret".into(),
+                schema: "{}".into(),
+                schema_version: 1,
+                tag_mappings: vec![],
+                owner_tag_key: None,
+                sensitive_fields: vec![SensitiveField {
+                    field: "secret".into(),
+                    subject_key: "user".into(),
+                    subject_field: "user_id".into(),
+                }],
+                private_fields: vec![],
+                blob_fields: vec![],
+                external_creation_allowed: false,
+                direct_creation_allowed: true,
+                system_triggered_allowed: false,
+                system_triggered_schedule: None,
+                missed_occurrence_policy: None,
+                schedule_position: None,
+                last_fired_at: None,
+                event_read_allowed: true,
+            };
+            upsert_event_type(&pool, &et).await.unwrap();
+            let make_ev = |seq: i64, ev_type: &EventType, payload: String| Event {
+                bounded_context: bc.clone(),
+                event_type: ev_type.clone(),
+                payload,
+                metadata: Metadata {
+                    r#type: ev_type.name.clone(),
+                    version: 1,
+                    client_id: "t".into(),
+                    created_at: now,
+                    correlation_id: None,
+                    causation_id: None,
+                },
+                sequence: seq,
+                tags: vec![],
+                encryption_keys: vec![],
+                origin: EventOrigin::DirectlyCreated,
+            };
+
+            // Seed [bob, alice, carol] + unreferenced dave.
+            let mut events = Vec::new();
+            for (seq, user) in [(0, "bob"), (1, "alice"), (2, "carol")] {
+                let (_, _, key) =
+                    get_or_create_encryption_key(&pool, &bc.name, "user", user, &service)
+                        .await
+                        .unwrap();
+                let ct = encryption::encrypt_leaf(&key, &format!("{user}-plain"));
+                events.push(make_ev(
+                    seq,
+                    &et,
+                    serde_json::json!({ "user_id": user, "secret": ct }).to_string(),
+                ));
+            }
+            get_or_create_encryption_key(&pool, &bc.name, "user", "dave", &service)
+                .await
+                .unwrap();
+
+            // 1. Single batched `FOR NO KEY UPDATE OF k` query locks bob, alice, carol, not dave.
+            let mut tx = pool.begin().await.unwrap();
+            log.0.lock().unwrap().clear();
+            let hist = decision_history(&mut Db::Conn(&mut tx), &events, Some(&service))
+                .await
+                .unwrap();
+            assert_eq!(hist.len(), 3);
+            let key_queries: Vec<String> = log
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|q| q.contains(&schema) && q.contains(".encryption_keys"))
+                .cloned()
+                .collect();
+            assert_eq!(
+                key_queries.len(),
+                1,
+                "expected 1 batched encryption_keys query, got {key_queries:?}"
+            );
+            assert!(
+                key_queries[0].contains("unnest(")
+                    && key_queries[0].contains("ORDER BY k.subject_key, k.subject_value")
+                    && key_queries[0].contains("FOR NO KEY UPDATE OF k"),
+                "unexpected Phase 1 query shape: {}",
+                key_queries[0]
+            );
+            for locked_user in ["bob", "alice", "carol"] {
+                let mut eraser = pool.begin().await.unwrap();
+                sqlx::query("SET LOCAL lock_timeout = '100ms'")
+                    .execute(&mut *eraser)
+                    .await
+                    .unwrap();
+                let err = destroy_encryption_key_on(&mut *eraser, &schema, "user", locked_user, now)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(err, crate::error::Error::Database(ref e) if e.as_database_error().is_some_and(|de| de.code().as_deref() == Some("55P03"))),
+                    "subject {locked_user} must be locked, got {err:?}"
+                );
+                eraser.rollback().await.unwrap();
+            }
+            // Unreferenced dave is NOT locked.
+            let mut dave_tx = pool.begin().await.unwrap();
+            sqlx::query("SET LOCAL lock_timeout = '100ms'")
+                .execute(&mut *dave_tx)
+                .await
+                .unwrap();
+            destroy_encryption_key_on(&mut *dave_tx, &schema, "user", "dave", now)
+                .await
+                .unwrap();
+            dave_tx.rollback().await.unwrap();
+            tx.rollback().await.unwrap();
+
+            // 2. Earlier missing DB key wins over later malformed JSON.
+            let missing_ev = make_ev(
+                10,
+                &et,
+                serde_json::json!({ "user_id": "nobody", "secret": "cipher" }).to_string(),
+            );
+            let bad_json_ev = make_ev(11, &et, "{not-json".to_string());
+            let err = decision_history(
+                &mut Db::Pool(&pool),
+                &[missing_ev, bad_json_ev.clone()],
+                Some(&service),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code(), "sensitive_history_unavailable");
+            assert!(err.to_string().contains("event 10"), "got {err}");
+
+            // 3. Earlier malformed JSON runs 0 encryption_keys queries and wins over later missing key.
+            let missing_later = make_ev(
+                12,
+                &et,
+                serde_json::json!({ "user_id": "nobody", "secret": "cipher" }).to_string(),
+            );
+            log.0.lock().unwrap().clear();
+            let err = decision_history(
+                &mut Db::Pool(&pool),
+                &[bad_json_ev, missing_later],
+                Some(&service),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code(), "sensitive_history_unavailable");
+            assert!(err.to_string().contains("event 11"), "got {err}");
+            assert_eq!(
+                log.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|q| q.contains(".encryption_keys"))
+                    .count(),
+                0
+            );
+
+            // 4. Reserved subject key fails with SensitiveHistoryUnavailable and 0 DB queries.
+            let mut reserved_et = et.clone();
+            reserved_et.sensitive_fields[0].subject_key = crate::secrets::SUBJECT_KEY.to_string();
+            let reserved_ev = make_ev(
+                13,
+                &reserved_et,
+                serde_json::json!({ "user_id": "s1", "secret": "cipher" }).to_string(),
+            );
+            log.0.lock().unwrap().clear();
+            let err = decision_history(&mut Db::Pool(&pool), &[reserved_ev], Some(&service))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), "sensitive_history_unavailable");
+            assert!(err.to_string().contains("event 13"), "got {err}");
+            assert_eq!(
+                log.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|q| q.contains(".encryption_keys"))
+                    .count(),
+                0
+            );
+
+            // 5. Erased key returns SensitiveHistoryUnavailable for its exact event.
+            destroy_encryption_key(&pool, &bc.name, "user", "alice", now)
+                .await
+                .unwrap();
+            let err = decision_history(&mut Db::Pool(&pool), &events, Some(&service))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), "sensitive_history_unavailable");
+            assert!(err.to_string().contains("event 1"), "got {err}");
+            pool.close().await;
+        });
     });
 }
