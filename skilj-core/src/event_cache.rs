@@ -17,88 +17,70 @@
 //! every read it *can* answer returns exactly the same events a fresh
 //! Postgres query would.
 //!
-//! **Design, in one pass**: one [`VecDeque<Event>`] per bounded context,
-//! ascending by `sequence`, capped at a configured `capacity` (the
-//! spec's own "a configurable count that defaults to 1000" - a
-//! process-start knob, the identical register `SkiljBuilder::
-//! scheduler_poll_interval`/`async_projection_poll_interval` already
-//! live in, not a field on `BoundedContext`). Warmed once per bounded
+//! **Design, in one pass**: one `ContextShard` per bounded context
+//! (sharded under an outer read-mostly map so concurrent work on distinct
+//! contexts never contends on one global lock), each holding a
+//! [`VecDeque<Event>`] window ascending by `sequence`, capped at a
+//! configured `capacity` (defaulting to 1000). Warmed once per bounded
 //! context at startup ([`EventCache::warm`]) by fetching the most recent
 //! `capacity` events; appended to as events commit
-//! ([`EventCache::append`], called at the exact post-commit choke point
-//! `EventBroadcaster::publish` already is - see that type's own doc
-//! comment).
+//! ([`EventCache::append`] / `EventCache::append_batch`, acquiring each
+//! context's write lock once per batch).
 //!
-//! **Multi-instance freshness, deliberately real** - the spec's own
-//! top-level scope header excludes "Multi-instance / distributed
-//! deployment", but this session already built real multi-instance-safe
-//! mechanisms elsewhere (the admin `BoundedContext` seeding race fix,
-//! the scheduler's own `@guarantee ScheduleStateIsShared`) at the user's
-//! own explicit request, so the same bar applies here: a plain "trust
-//! whatever this process appended to its own copy" cache would silently
-//! violate `LatestEventsAlwaysAvailable` the moment a second instance
-//! commits an event this process never observed. Instead, the only two
-//! read entry points, [`EventCache::try_events_after`]/
-//! [`EventCache::try_event_by_sequence`], compare this window's own
-//! highest known `sequence` against a fresh `db::latest_sequence` read
-//! every time, and if it's behind, fetch the missing delta via the
-//! existing `db::list_events_for_bounded_context_from` (built for
-//! `catch_up_bounded_context`, reused unchanged here) before answering.
-//! One small, indexed query per cache-served read, never a full reload,
-//! is the price of that guarantee holding for real, not just under a
-//! single instance.
+//! **Linearizable per-context single-flight coalescing**: concurrent
+//! `freshen()` / `warm()` calls for the same bounded context coordinate
+//! through two slots (`active` via `run_lock`, plus one `pending`
+//! `watch::Receiver<Option<()>>` slot). Before calling
+//! `db::events_table_identity`, a batch leader promotes itself from
+//! `pending` to active while holding `run_lock`. Every caller whose
+//! `freshen_state` check runs *before* Flight 1's promotion shares Flight 1
+//! (`1` `events_table_identity` + `1` `refill`). Every caller whose
+//! `freshen_state` check runs *after* Flight 1's promotion while Flight 1
+//! holds `run_lock` joins the single `pending` Flight 2, whose leader waits
+//! on `run_lock` and cannot promote until Flight 1 finishes. Absent a
+//! racing re-registration/blind-tag erasure, table drop-and-recreate, or
+//! `> capacity` new commits during Flight 1, Flight 2 performs `0` extra
+//! `refill`s and `1` shared `events_table_identity` query (+ delta only if
+//! a write raced). Thus across callers whose `freshen_state` checks run
+//! before Flight 1's promotion or while Flight 1 holds `run_lock`, work is
+//! bounded to `1` `refill` and `1..=2` `events_table_identity` queries
+//! (preserving `@guarantee LatestEventsAlwaysAvailable`). An unpolled
+//! future whose first `freshen_state` check occurs after Flight 1 and any
+//! pending follow-up have already released `run_lock` starts a fresh
+//! identity check, while still performing `0` extra `refill`s on a warm
+//! window.
 //!
 //! **Coverage, not correctness, is what a request can fail**: once
 //! freshened, a window only ever holds events it has proven are
-//! complete back to `front().sequence` (nothing between that point and
-//! the true beginning was ever evicted without first being loaded, and
-//! nothing has been missed since). A request needing anything older than
-//! that returns `None` - a coverage miss, not a wrong answer - and its
-//! caller falls back to Postgres for the *whole* request, never a
-//! partial merge (see the note above `rule ProcessCommand`'s own call
-//! site in db/mod.rs for why a partial, tag-scoped completion was
-//! considered and deliberately not built).
+//! complete back to `front().sequence`. A request needing anything older
+//! returns `None` - a coverage miss, not a wrong answer - and its caller
+//! falls back to Postgres for the *whole* request.
 //!
-//! **Declarations are served current**: an event holds a copy of its
-//! type, and a type's declarations (`private_fields`, `owner_tag_key`)
-//! apply to its whole history the moment they change. So every event
-//! leaves a window with its bounded context's current registrations,
-//! reloaded whenever `freshen`'s stamp of them changes - see
-//! `Registrations` (docs/architecture.md §180).
+//! **Declarations are served current**: every event leaves a window with
+//! its bounded context's current registrations, reloaded whenever
+//! `freshen`'s stamp of them changes - see `Registrations`
+//! (docs/architecture.md §180).
 
 use crate::db::Pool;
 use crate::event_store::{Command, CommandType, Event, EventOrigin, EventType};
 use crate::shared::Tag;
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use tokio::sync::{watch, OwnedMutexGuard};
 
 /// One bounded context's own recent-events window.
 struct ContextWindow {
     /// Ascending by `sequence`, length capped at `EventCache::capacity`.
     events: VecDeque<Event>,
     /// The `events` table these came from (`db::events_table_identity`),
-    /// or `None` for a window only `append` has touched. A bounded context
-    /// hard-deleted and recreated under the same name has a new table, so
-    /// a mismatch means these events belong to its predecessor and the
-    /// window is refilled rather than served (docs/architecture.md §95).
-    /// The same goes for a new database epoch (§176): after a promotion the
-    /// table is the same but its log may end before events this window
-    /// holds, and later sequences are reused for different events.
+    /// or `None` for a window only `append` has touched.
     table: Option<crate::db::TableIdentity>,
     /// The bounded context's registrations as of `stamp`, or `None` until
-    /// the next `freshen` loads them. Every event leaves this window with
-    /// these copies of its type rather than the one it came in with
-    /// (docs/architecture.md §180).
+    /// the next `freshen` loads them (docs/architecture.md §180).
     registrations: Option<Registrations>,
 }
 
-/// The current `EventType`s and `CommandType`s of one bounded context. A
-/// declaration like `private_fields` or `owner_tag_key` applies to a
-/// type's whole history the moment it changes, but an event holds a copy
-/// of its type from when it was read or committed - so a window that kept
-/// handing those copies out rendered and scoped its events by an old
-/// registration until they were evicted, while the same read served from
-/// Postgres got the new one (docs/architecture.md §180).
+/// The current `EventType`s and `CommandType`s of one bounded context.
 struct Registrations {
     stamp: crate::db::RegistrationsStamp,
     event_types: HashMap<String, EventType>,
@@ -106,14 +88,6 @@ struct Registrations {
 }
 
 impl Registrations {
-    /// `event` with its own type, and its originating command's, replaced
-    /// by the current registration. A name not registered here (a command
-    /// from another bounded context) keeps the copy it has.
-    ///
-    /// Built field by field, so only the copy that is served gets cloned:
-    /// cloning the whole event first and then overwriting its type cloned
-    /// every type twice, on every read the cache serves
-    /// (docs/architecture.md §195).
     fn current(&self, event: &Event) -> Event {
         let origin = match &event.origin {
             EventOrigin::CommandTriggered { command }
@@ -159,7 +133,6 @@ impl Registrations {
 }
 
 impl ContextWindow {
-    /// How `event` is served out of this window - see [`Registrations`].
     fn serve(&self, event: &Event) -> Event {
         match &self.registrations {
             Some(r) => r.current(event),
@@ -167,8 +140,6 @@ impl ContextWindow {
         }
     }
 
-    /// Select borrowed records before materializing any owned event. A short
-    /// result is complete through the upper bound (or the window's end).
     fn select(
         &self,
         after_sequence: i64,
@@ -192,17 +163,10 @@ impl ContextWindow {
         self.events.back().map(|e| e.sequence)
     }
 
-    /// The earliest instant this window can vouch for completeness from -
-    /// `None` when the window is empty (nothing evicted, either a
-    /// genuinely empty bounded context or not yet warmed/touched).
     fn covers_from(&self) -> Option<i64> {
         self.events.front().map(|e| e.sequence)
     }
 
-    /// Adds an event read from Postgres as part of a complete range (a
-    /// `freshen` delta): anything past the highest known sequence. One
-    /// already here - a concurrent `append` or `freshen` got to it first -
-    /// is skipped rather than held twice (docs/architecture.md §89).
     fn push_from_database(&mut self, event: Event, capacity: usize) {
         if self
             .highest_known_sequence()
@@ -213,15 +177,6 @@ impl ContextWindow {
         self.push_unchecked(event, capacity);
     }
 
-    /// Adds an event this process just committed, only if it extends the
-    /// window without a hole: exactly one past the highest known
-    /// sequence (or into an empty window, which vouches for nothing
-    /// before its first event). Commits don't reach this in order - a
-    /// concurrent commit's append, or another instance's event this cache
-    /// never hears of, can sit in between - so an event further ahead is
-    /// dropped instead of claiming the window is complete up to it; the
-    /// next read's `freshen` fills the range from Postgres. One at or
-    /// below the highest is already here (§89).
     fn append_committed(&mut self, event: Event, capacity: usize) {
         match self.highest_known_sequence() {
             Some(highest) if event.sequence != highest + 1 => {}
@@ -237,71 +192,169 @@ impl ContextWindow {
     }
 }
 
-/// See this module's own doc comment for the full design. `Clone` is
-/// cheap - `Arc`-wrapped internals, the identical "hand out a cheap
-/// clone, not an `Arc<Skilj>`" reasoning `EventBroadcaster` already
-/// uses (its own `tokio::sync::broadcast::Sender` is internally `Arc`'d
-/// the same way).
+#[derive(Default)]
+struct FreshenState {
+    /// Waiters for the next refresh batch that has not yet called
+    /// `events_table_identity`.
+    pending: Option<(u64, watch::Receiver<Option<()>>)>,
+    next_batch_id: u64,
+    #[cfg(test)]
+    registered_waiters: usize,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct ShardTestHooks {
+    waiter_notify: tokio::sync::Notify,
+    pause_before_refill: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    failures_remaining: std::sync::atomic::AtomicUsize,
+}
+
+struct ContextShard {
+    window: RwLock<Option<ContextWindow>>,
+    /// Acquired only by designated batch leaders, never by followers.
+    run_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Poison-recovered, never held across `.await`.
+    freshen_state: Mutex<FreshenState>,
+    #[cfg(test)]
+    hooks: ShardTestHooks,
+}
+
+impl Default for ContextShard {
+    fn default() -> Self {
+        Self {
+            window: RwLock::new(None),
+            run_lock: Arc::new(tokio::sync::Mutex::new(())),
+            freshen_state: Mutex::new(FreshenState::default()),
+            #[cfg(test)]
+            hooks: ShardTestHooks::default(),
+        }
+    }
+}
+
+enum FreshenTicket {
+    Leader(FreshenLeaderGuard),
+    Follower(watch::Receiver<Option<()>>),
+}
+
+struct FreshenLeaderGuard {
+    shard: Arc<ContextShard>,
+    run_guard: Option<OwnedMutexGuard<()>>,
+    batch_id: u64,
+    promoted: bool,
+    tx: Option<watch::Sender<Option<()>>>,
+}
+
+impl FreshenLeaderGuard {
+    fn promote(&mut self) {
+        let mut state = self
+            .shard
+            .freshen_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state
+            .pending
+            .as_ref()
+            .is_some_and(|(id, _)| *id == self.batch_id)
+        {
+            state.pending = None;
+        }
+        self.promoted = true;
+    }
+
+    fn finish_ok(mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(()));
+        }
+        // Explicitly release `run_guard` only after signalling `tx`.
+        drop(self.run_guard.take());
+    }
+}
+
+impl Drop for FreshenLeaderGuard {
+    fn drop(&mut self) {
+        if !self.promoted {
+            let mut state = self
+                .shard
+                .freshen_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if state
+                .pending
+                .as_ref()
+                .is_some_and(|(id, _)| *id == self.batch_id)
+            {
+                state.pending = None;
+            }
+        }
+        // Drop sender before releasing `run_guard`, never caching errors.
+        drop(self.tx.take());
+        drop(self.run_guard.take());
+    }
+}
+
+/// See this module's own doc comment for the full design. `Clone` is cheap.
 #[derive(Clone)]
 pub struct EventCache {
     capacity: usize,
-    contexts: Arc<tokio::sync::RwLock<HashMap<String, ContextWindow>>>,
+    shards: Arc<RwLock<HashMap<String, Arc<ContextShard>>>>,
 }
 
 impl EventCache {
-    /// `capacity` is both the warm-up fetch size and the steady-state
-    /// cap every bounded context's own window is held to afterward -
-    /// see this module's own doc comment for why those are the same
-    /// number, not two separate knobs.
-    /// A zero `capacity` is a cache that's off: it holds nothing, and
-    /// every lookup misses (`Ok(None)`), so callers read Postgres. It used
-    /// to hold nothing yet report every bounded context as empty.
     fn is_disabled(&self) -> bool {
         self.capacity == 0
     }
 
+    /// Creates a cache keeping up to `capacity` recent events per bounded
+    /// context (`0` disables the cache so every read falls back to Postgres).
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
-            contexts: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            shards: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
-    /// Seeds `bounded_context`'s own window from Postgres - the most
-    /// recent `capacity` events, in ascending order. Called once per
-    /// bounded context in `SkiljBuilder::build()`, before the first
-    /// request can be served; safe to call again later (a fresh
-    /// re-warm, replacing whatever the window held) though nothing does
-    /// today - a newly created `BoundedContext` starts with an empty,
-    /// correctly-covers-from-the-beginning window the first
-    /// `try_events_after`/`append` call finds and treats identically to
-    /// one this function warmed.
+    fn shard_for(&self, bounded_context: &str) -> Arc<ContextShard> {
+        {
+            let shards = self.shards.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(shard) = shards.get(bounded_context) {
+                return shard.clone();
+            }
+        }
+        let mut shards = self.shards.write().unwrap_or_else(PoisonError::into_inner);
+        shards
+            .entry(bounded_context.to_string())
+            .or_default()
+            .clone()
+    }
+
+    fn existing_shard(&self, bounded_context: &str) -> Option<Arc<ContextShard>> {
+        let shards = self.shards.read().unwrap_or_else(PoisonError::into_inner);
+        shards.get(bounded_context).cloned()
+    }
+
+    /// Seeds `bounded_context`'s own window from Postgres - the most recent
+    /// `capacity` events, in ascending order.
     pub async fn warm(&self, pool: &Pool, bounded_context: &str) -> crate::error::Result<()> {
         if self.is_disabled() {
             return Ok(());
         }
-        let state = crate::db::events_table_identity(pool, bounded_context).await?;
-        self.refill(pool, bounded_context, state.table).await?;
-        self.refresh_registrations(pool, bounded_context, state.registrations)
+        let shard = self.shard_for(bounded_context);
+        self.run_coalesced(&shard, pool, bounded_context, true)
             .await
     }
 
-    /// Loads `bounded_context`'s registrations into its window unless the
-    /// window already holds them as of `stamp`. `stamp` is read before
-    /// the registrations, so a re-registration racing this leaves a window
-    /// stamped older than what it holds, which the next `freshen` reloads
-    /// - never one stamped current while holding an old registration.
     async fn refresh_registrations(
         &self,
+        shard: &ContextShard,
         pool: &Pool,
         bounded_context: &str,
         stamp: crate::db::RegistrationsStamp,
     ) -> crate::error::Result<()> {
         let current = {
-            let contexts = self.contexts.read().await;
-            match contexts.get(bounded_context) {
+            let window = shard.window.read().unwrap_or_else(PoisonError::into_inner);
+            match window.as_ref() {
                 Some(w) => w.registrations.as_ref().is_some_and(|r| r.stamp == stamp),
-                // Nothing to serve, so nothing to refresh.
                 None => true,
             }
         };
@@ -312,8 +365,8 @@ impl EventCache {
             crate::db::list_event_types_for_bounded_context(pool, bounded_context).await?;
         let command_types =
             crate::db::list_command_types_for_bounded_context(pool, bounded_context).await?;
-        let mut contexts = self.contexts.write().await;
-        if let Some(window) = contexts.get_mut(bounded_context) {
+        let mut window = shard.window.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(window) = window.as_mut() {
             window.registrations = Some(Registrations {
                 stamp,
                 event_types: event_types
@@ -329,12 +382,9 @@ impl EventCache {
         Ok(())
     }
 
-    /// Replaces `bounded_context`'s window with its most recent `capacity`
-    /// events, stamped with `table` - read by the caller *before* the
-    /// events, so a delete-and-recreate racing this leaves a stale stamp
-    /// the next `freshen` notices, never a fresh stamp on old events.
     async fn refill(
         &self,
+        shard: &ContextShard,
         pool: &Pool,
         bounded_context: &str,
         table: crate::db::TableIdentity,
@@ -342,102 +392,244 @@ impl EventCache {
         let recent =
             crate::db::list_recent_events_for_bounded_context(pool, bounded_context, self.capacity)
                 .await?;
-        let mut contexts = self.contexts.write().await;
-        contexts.insert(
-            bounded_context.to_string(),
-            ContextWindow {
-                events: recent.into(),
-                table: Some(table),
-                registrations: None,
-            },
-        );
+        let mut window = shard.window.write().unwrap_or_else(PoisonError::into_inner);
+        *window = Some(ContextWindow {
+            events: recent.into(),
+            table: Some(table),
+            registrations: None,
+        });
         Ok(())
     }
 
-    /// The post-commit hook - called at the identical choke point
-    /// `EventBroadcaster::publish` already is, once per event this process
-    /// committed. It only ever extends the window contiguously (see
-    /// `ContextWindow::append_committed`): anything else is left for the
-    /// next read's `freshen` to load from Postgres. A bounded context this
-    /// process has never warmed or touched before (a race with warm-up, or
-    /// a context created after `.build()` returned) starts its own window
-    /// here, vouching only for this event onward.
+    /// The post-commit hook for one event this process committed.
     pub async fn append(&self, event: &Event) {
+        self.append_batch(std::slice::from_ref(&event)).await;
+    }
+
+    /// Post-commit hook for a batch of events, acquiring each bounded
+    /// context's shard write lock once per batch rather than once per event.
+    pub(crate) async fn append_batch(&self, events: &[&Event]) {
         if self.is_disabled() {
             return;
         }
-        let mut contexts = self.contexts.write().await;
-        let window = contexts
-            .entry(event.bounded_context.name.clone())
-            .or_insert_with(|| ContextWindow {
+        let Some(first) = events.first() else {
+            return;
+        };
+        let first_bc = first.bounded_context.name.as_str();
+        if events.iter().all(|e| e.bounded_context.name == first_bc) {
+            let shard = self.shard_for(first_bc);
+            let mut slot = shard.window.write().unwrap_or_else(PoisonError::into_inner);
+            let window = slot.get_or_insert_with(|| ContextWindow {
                 events: VecDeque::new(),
                 table: None,
                 registrations: None,
             });
-        window.append_committed(event.clone(), self.capacity);
+            for event in events {
+                window.append_committed((*event).clone(), self.capacity);
+            }
+            return;
+        }
+
+        let mut grouped: HashMap<&str, Vec<&Event>> = HashMap::new();
+        for event in events {
+            grouped
+                .entry(event.bounded_context.name.as_str())
+                .or_default()
+                .push(*event);
+        }
+        for (bc, bc_events) in grouped {
+            let shard = self.shard_for(bc);
+            let mut slot = shard.window.write().unwrap_or_else(PoisonError::into_inner);
+            let window = slot.get_or_insert_with(|| ContextWindow {
+                events: VecDeque::new(),
+                table: None,
+                registrations: None,
+            });
+            for event in bc_events {
+                window.append_committed(event.clone(), self.capacity);
+            }
+        }
     }
 
-    /// Freshens `bounded_context`'s own window against Postgres (see
-    /// this module's own doc comment on why every call does this, not
-    /// just a cold one) and returns whether it now covers `sequence`.
-    async fn freshen(&self, pool: &Pool, bounded_context: &str) -> crate::error::Result<()> {
+    async fn run_coalesced(
+        &self,
+        shard: &Arc<ContextShard>,
+        pool: &Pool,
+        bounded_context: &str,
+        force_refill: bool,
+    ) -> crate::error::Result<()> {
+        let mut retried = false;
+        loop {
+            let ticket = {
+                let mut state = shard
+                    .freshen_state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                #[cfg(test)]
+                {
+                    state.registered_waiters = state.registered_waiters.saturating_add(1);
+                    shard.hooks.waiter_notify.notify_waiters();
+                }
+                if let Some((_, rx)) = &state.pending {
+                    FreshenTicket::Follower(rx.clone())
+                } else {
+                    let batch_id = state.next_batch_id;
+                    state.next_batch_id = state.next_batch_id.wrapping_add(1);
+                    let (tx, rx) = watch::channel(None);
+                    state.pending = Some((batch_id, rx));
+                    FreshenTicket::Leader(FreshenLeaderGuard {
+                        shard: shard.clone(),
+                        run_guard: None,
+                        batch_id,
+                        promoted: false,
+                        tx: Some(tx),
+                    })
+                }
+            };
+
+            match ticket {
+                FreshenTicket::Leader(mut guard) => {
+                    let run_guard = shard.run_lock.clone().lock_owned().await;
+                    guard.run_guard = Some(run_guard);
+                    // Linearizability cutoff: clear `pending` strictly before
+                    // reading `events_table_identity` so callers checking
+                    // `freshen_state` after this point form the single pending
+                    // follow-up batch rather than reusing an older snapshot.
+                    guard.promote();
+                    let result = self
+                        .freshen_once(shard, pool, bounded_context, force_refill)
+                        .await;
+                    if result.is_ok() {
+                        guard.finish_ok();
+                    }
+                    return result;
+                }
+                FreshenTicket::Follower(mut rx) => {
+                    if rx.borrow().is_some() {
+                        return Ok(());
+                    }
+                    match rx.changed().await {
+                        Ok(()) if rx.borrow().is_some() => return Ok(()),
+                        Err(_) if rx.borrow().is_some() => return Ok(()),
+                        Ok(()) | Err(_) => {
+                            if retried {
+                                return self
+                                    .freshen_once(shard, pool, bounded_context, force_refill)
+                                    .await;
+                            }
+                            retried = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn freshen(
+        &self,
+        pool: &Pool,
+        bounded_context: &str,
+    ) -> crate::error::Result<Arc<ContextShard>> {
+        let shard = self.shard_for(bounded_context);
+        self.run_coalesced(&shard, pool, bounded_context, false)
+            .await?;
+        Ok(shard)
+    }
+
+    async fn freshen_once(
+        &self,
+        shard: &ContextShard,
+        pool: &Pool,
+        bounded_context: &str,
+        force_refill: bool,
+    ) -> crate::error::Result<()> {
+        #[cfg(test)]
+        {
+            let mut remaining = shard
+                .hooks
+                .failures_remaining
+                .load(std::sync::atomic::Ordering::Acquire);
+            while let Some(next) = remaining.checked_sub(1) {
+                match shard.hooks.failures_remaining.compare_exchange_weak(
+                    remaining,
+                    next,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        return Err(crate::error::Error::Unsupported {
+                            what: "injected_freshen_failure",
+                        });
+                    }
+                    Err(actual) => remaining = actual,
+                }
+            }
+        }
         let state = crate::db::events_table_identity(pool, bounded_context).await?;
-        // A blind tag erasure rewrites the tags of events this window may
-        // hold, and bumps the registrations stamp in the same transaction
-        // (docs/architecture.md §205): a window stamped otherwise is
-        // refilled rather than extended. A re-registration refills it too -
-        // rare, and only costs the one read `warm` makes.
+        #[cfg(test)]
+        {
+            let hook = shard
+                .hooks
+                .pause_before_refill
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some((entered, release)) = hook {
+                entered.notify_one();
+                release.notified().await;
+            }
+        }
+        if force_refill {
+            self.refill(shard, pool, bounded_context, state.table)
+                .await?;
+            return self
+                .refresh_registrations(shard, pool, bounded_context, state.registrations)
+                .await;
+        }
         let stale = {
-            let contexts = self.contexts.read().await;
-            contexts
-                .get(bounded_context)
+            let window = shard.window.read().unwrap_or_else(PoisonError::into_inner);
+            window
+                .as_ref()
                 .and_then(|w| w.registrations.as_ref())
                 .is_some_and(|r| r.stamp != state.registrations)
         };
         if stale {
-            self.refill(pool, bounded_context, state.table).await?;
+            self.refill(shard, pool, bounded_context, state.table)
+                .await?;
         } else {
-            self.freshen_events(pool, bounded_context, state.table, state.latest)
+            self.freshen_events(shard, pool, bounded_context, state.table, state.latest)
                 .await?;
         }
-        self.refresh_registrations(pool, bounded_context, state.registrations)
+        self.refresh_registrations(shard, pool, bounded_context, state.registrations)
             .await
     }
 
-    /// `freshen`'s events half: brings the window up to `latest`.
     async fn freshen_events(
         &self,
+        shard: &ContextShard,
         pool: &Pool,
         bounded_context: &str,
         table: crate::db::TableIdentity,
         latest: Option<i64>,
     ) -> crate::error::Result<()> {
         let (known, known_table) = {
-            let contexts = self.contexts.read().await;
-            match contexts.get(bounded_context) {
+            let window = shard.window.read().unwrap_or_else(PoisonError::into_inner);
+            match window.as_ref() {
                 Some(w) => (w.highest_known_sequence(), w.table.clone()),
                 None => (None, None),
             }
         };
-        // docs/architecture.md §95: a window from another incarnation of
-        // this name - or one only `append` has started, which can't vouch
-        // for its table - is replaced wholesale.
         if known_table.as_ref().is_some_and(|t| *t != table)
             || (known_table.is_none() && known.is_some())
         {
-            return self.refill(pool, bounded_context, table).await;
+            return self.refill(shard, pool, bounded_context, table).await;
         }
         if known == latest {
             return Ok(());
         }
-        // A cold window (never warmed - e.g. a bounded context added at
-        // runtime) or one further behind than it can hold is refilled
-        // from the recent tail, as `warm` does, rather than loading every
-        // event since `known` (the whole history, when cold) only to keep
-        // the last `capacity` of them (docs/architecture.md §79).
         let behind_by = latest.map(|l| l - known.unwrap_or(-1)).unwrap_or(0);
         if known.is_none() || behind_by > i64::try_from(self.capacity).unwrap_or(i64::MAX) {
-            return self.refill(pool, bounded_context, table).await;
+            return self.refill(shard, pool, bounded_context, table).await;
         }
         let delta = crate::db::list_events_for_bounded_context_from(
             pool,
@@ -445,27 +637,19 @@ impl EventCache {
             known.unwrap_or(-1),
         )
         .await?;
-        let mut contexts = self.contexts.write().await;
-        let window = contexts
-            .entry(bounded_context.to_string())
-            .or_insert_with(|| ContextWindow {
-                events: VecDeque::new(),
-                table: Some(table),
-                registrations: None,
-            });
+        let mut slot = shard.window.write().unwrap_or_else(PoisonError::into_inner);
+        let window = slot.get_or_insert_with(|| ContextWindow {
+            events: VecDeque::new(),
+            table: Some(table),
+            registrations: None,
+        });
         for event in delta {
             window.push_from_database(event, self.capacity);
         }
         Ok(())
     }
 
-    /// The one read entry point every cache-served call site uses (see
-    /// this module's own doc comment for the full list). `after_sequence:
-    /// -1` asks for full history - `ProcessCommand`'s own DCB pre-check
-    /// and `CountEvents` both need this, since neither takes an
-    /// `after_sequence` of its own. `Ok(None)` is a coverage miss, not
-    /// an error or "nothing found" - the caller falls back to its own
-    /// unmodified Postgres query for the whole request.
+    /// Reads events after `after_sequence` when covered by the in-memory window.
     pub async fn try_events_after(
         &self,
         pool: &Pool,
@@ -478,11 +662,6 @@ impl EventCache {
             .map(|(events, _)| events))
     }
 
-    /// `try_events_after`, keeping only the events `keep` accepts, plus the
-    /// window's highest sequence (`-1` when it holds none). `keep` runs
-    /// before an event is served, so what it turns away is never cloned -
-    /// a tag read used to clone the whole window to return a handful of
-    /// it (docs/architecture.md §187).
     async fn try_events_where(
         &self,
         pool: &Pool,
@@ -501,10 +680,7 @@ impl EventCache {
         .await
     }
 
-    /// A coverage miss is `None`; `Some` contains at most `limit` matching
-    /// events, complete when short. Freshness, incarnation and registration
-    /// checks are identical to the unbounded read. Filtering and both bounds
-    /// precede `serve`, including its current-registration copies.
+    /// Bounded event read returning `None` on coverage miss.
     pub(crate) async fn try_events_bounded(
         &self,
         pool: &Pool,
@@ -517,60 +693,34 @@ impl EventCache {
         if self.is_disabled() {
             return Ok(None);
         }
-        self.freshen(pool, bounded_context).await?;
-        let contexts = self.contexts.read().await;
-        let Some(window) = contexts.get(bounded_context) else {
-            // Freshened and still nothing - a genuinely empty bounded
-            // context, which trivially covers everything from the
-            // beginning.
+        let shard = self.freshen(pool, bounded_context).await?;
+        let slot = shard.window.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(window) = slot.as_ref() else {
             return Ok(Some((Vec::new(), -1)));
         };
         match window.covers_from() {
-            None => Ok(Some((Vec::new(), -1))), // freshened, still empty - see above
+            None => Ok(Some((Vec::new(), -1))),
             Some(covers_from) if after_sequence >= covers_from - 1 => Ok(Some((
                 window.select(after_sequence, up_to, limit, keep),
                 window.highest_known_sequence().unwrap_or(-1),
             ))),
-            Some(_) => Ok(None), // after_sequence reaches further back than this window can prove
+            Some(_) => Ok(None),
         }
     }
 
-    /// Whether `bounded_context`'s window has already let go of the events
-    /// just after `after_sequence`, so it can't serve a read from there
-    /// however it is freshened: freshening only appends and evicts, and a
-    /// refill takes the most recent `capacity` events of a log already
-    /// longer than that, so the window's first event only ever moves on.
-    /// The exception is a refill onto another table (§95/§176), which needs
-    /// a window stamped with one, so a window only `append` has touched
-    /// never counts.
-    async fn has_evicted_past(&self, bounded_context: &str, after_sequence: i64) -> bool {
-        let contexts = self.contexts.read().await;
-        contexts.get(bounded_context).is_some_and(|w| {
+    fn has_evicted_past(&self, bounded_context: &str, after_sequence: i64) -> bool {
+        let Some(shard) = self.existing_shard(bounded_context) else {
+            return false;
+        };
+        let slot = shard.window.read().unwrap_or_else(PoisonError::into_inner);
+        slot.as_ref().is_some_and(|w| {
             w.table.is_some()
                 && w.covers_from()
                     .is_some_and(|front| front - 1 > after_sequence)
         })
     }
 
-    /// [docs/architecture.md §19](../../docs/architecture.md#optional-snapshotting-matching-events)'s "Problem 1" fix -
-    /// `db::list_events_for_bounded_context_matching_tags_cached`'s own
-    /// cache-first half: the events after `after_sequence` carrying any
-    /// of `tags` (the same union semantics
-    /// `consistency_boundary_and_matching_events` already uses), so a
-    /// caller gets the same already-tag-scoped shape whether this was
-    /// served from cache or fell through to the tag-indexed Postgres
-    /// query. `after_sequence` is `-1` for a command's whole history, or
-    /// its snapshot's `as_of_sequence`: a window that no longer reaches
-    /// the start can still serve the events since a recent snapshot
-    /// (docs/architecture.md §188). `Ok(None)` is a coverage miss,
-    /// identical convention to every other method here - the caller falls
-    /// back to `db::list_events_for_bounded_context_matching_tags`.
-    ///
-    /// Alongside the events, the position they are complete through: the
-    /// highest sequence the window held, matching or not (`-1` when there
-    /// is none) - every event at or below it was looked at. A command's
-    /// re-check under the lock only needs what came after it
-    /// (docs/architecture.md §178).
+    /// Reads events matching any of `tags` after `after_sequence` when covered.
     pub async fn try_events_matching_tags(
         &self,
         pool: &Pool,
@@ -578,13 +728,7 @@ impl EventCache {
         tags: &[Tag],
         after_sequence: i64,
     ) -> crate::error::Result<Option<(Vec<Event>, i64)>> {
-        // A window that has already evicted what this read needs misses
-        // whatever `freshen` does, so its round trip is skipped. Only a
-        // miss can come of skipping it: a window that ends up stale this
-        // way (its bounded context recreated) keeps sending these reads to
-        // Postgres until any other read freshens it (docs/architecture.md
-        // §187).
-        if self.has_evicted_past(bounded_context, after_sequence).await {
+        if self.has_evicted_past(bounded_context, after_sequence) {
             return Ok(None);
         }
         self.try_events_where(pool, bounded_context, after_sequence, |e| {
@@ -593,10 +737,7 @@ impl EventCache {
         .await
     }
 
-    /// [`Self::try_events_matching_tags`] for a consistency query
-    /// (docs/architecture.md §198): every event in the window after
-    /// `after_sequence` matching any item of `query`, however many of its
-    /// matches an item keeps - the caller selects the last ones from it.
+    /// Reads events matching any item of `query` after `after_sequence` when covered.
     pub async fn try_events_matching_query(
         &self,
         pool: &Pool,
@@ -604,7 +745,7 @@ impl EventCache {
         query: &[crate::shared::QueryItem],
         after_sequence: i64,
     ) -> crate::error::Result<Option<(Vec<Event>, i64)>> {
-        if self.has_evicted_past(bounded_context, after_sequence).await {
+        if self.has_evicted_past(bounded_context, after_sequence) {
             return Ok(None);
         }
         self.try_events_where(pool, bounded_context, after_sequence, |e| {
@@ -613,11 +754,7 @@ impl EventCache {
         .await
     }
 
-    /// `InspectEvent`'s own single-row lookup. `Ok(None)` is a cache
-    /// miss (this sequence isn't in the window right now - may still
-    /// exist further back in Postgres, or not exist at all), not
-    /// "doesn't exist" - the caller falls back to
-    /// `db::get_event_by_sequence` either way.
+    /// Looks up a single event by `sequence` when present in the window.
     pub async fn try_event_by_sequence(
         &self,
         pool: &Pool,
@@ -627,15 +764,537 @@ impl EventCache {
         if self.is_disabled() {
             return Ok(None);
         }
-        self.freshen(pool, bounded_context).await?;
-        let contexts = self.contexts.read().await;
-        let Some(window) = contexts.get(bounded_context) else {
+        let shard = self.freshen(pool, bounded_context).await?;
+        let slot = shard.window.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(window) = slot.as_ref() else {
             return Ok(None);
         };
         Ok(window
             .events
             .binary_search_by_key(&sequence, |e| e.sequence)
             .ok()
-            .map(|i| window.serve(&window.events[i])))
+            .and_then(|i| window.events.get(i).map(|e| window.serve(e))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bootstrap::ContextCreator;
+    use crate::event_store::{BoundedContext, BoundedContextStatus};
+    use crate::shared::Metadata;
+
+    fn test_event(bc_name: &str, sequence: i64) -> Event {
+        let bc = BoundedContext {
+            name: bc_name.to_string(),
+            status: BoundedContextStatus::Active,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        Event {
+            bounded_context: bc.clone(),
+            event_type: EventType {
+                bounded_context: bc,
+                name: "Ev".to_string(),
+                schema: "{}".to_string(),
+                schema_version: 1,
+                tag_mappings: Vec::new(),
+                owner_tag_key: None,
+                sensitive_fields: Vec::new(),
+                private_fields: Vec::new(),
+                blob_fields: Vec::new(),
+                external_creation_allowed: true,
+                direct_creation_allowed: true,
+                system_triggered_allowed: false,
+                system_triggered_schedule: None,
+                missed_occurrence_policy: None,
+                schedule_position: None,
+                last_fired_at: None,
+                event_read_allowed: true,
+            },
+            payload: format!(r#"{{"seq":{sequence}}}"#),
+            metadata: Metadata {
+                r#type: "Ev".to_string(),
+                version: 1,
+                client_id: "c".to_string(),
+                created_at: jiff::Timestamp::UNIX_EPOCH,
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence,
+            tags: Vec::new(),
+            encryption_keys: Vec::new(),
+            origin: EventOrigin::DirectlyCreated,
+        }
+    }
+
+    #[tokio::test]
+    async fn append_batch_updates_context_window_contiguously_and_groups_mixed_contexts() {
+        let disabled = EventCache::new(0);
+        let e1 = test_event("a", 1);
+        disabled.append_batch(&[&e1]).await;
+        assert!(disabled.existing_shard("a").is_none());
+
+        let cache = EventCache::new(3);
+        let a1 = test_event("a", 1);
+        let a2 = test_event("a", 2);
+        let a4_gap = test_event("a", 4);
+        let a3 = test_event("a", 3);
+        cache.append_batch(&[&a1, &a2, &a4_gap, &a3]).await;
+        {
+            let shard = cache.shard_for("a");
+            let w = shard.window.read().unwrap_or_else(PoisonError::into_inner);
+            let seqs: Vec<i64> = w
+                .as_ref()
+                .unwrap()
+                .events
+                .iter()
+                .map(|e| e.sequence)
+                .collect();
+            // Gap seq 4 is dropped; contiguous seq 3 appends cleanly.
+            assert_eq!(seqs, vec![1, 2, 3]);
+        }
+
+        // Mixed-context batch groups per context and enforces capacity.
+        let a4 = test_event("a", 4);
+        let b1 = test_event("b", 1);
+        let b2 = test_event("b", 2);
+        cache.append_batch(&[&a4, &b1, &b2]).await;
+        {
+            let a_shard = cache.shard_for("a");
+            let a_seqs: Vec<i64> = a_shard
+                .window
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .unwrap()
+                .events
+                .iter()
+                .map(|e| e.sequence)
+                .collect();
+            assert_eq!(a_seqs, vec![2, 3, 4]);
+
+            let b_shard = cache.shard_for("b");
+            let b_seqs: Vec<i64> = b_shard
+                .window
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .unwrap()
+                .events
+                .iter()
+                .map(|e| e.sequence)
+                .collect();
+            assert_eq!(b_seqs, vec![1, 2]);
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct QueryLog(Arc<Mutex<Vec<String>>>);
+
+    impl QueryLog {
+        fn reset(&self) {
+            self.0.lock().unwrap().clear();
+            tracing::callsite::rebuild_interest_cache();
+        }
+
+        fn snapshot(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[derive(Default)]
+    struct SqlFields {
+        summary: String,
+        statement: String,
+    }
+
+    impl tracing::field::Visit for SqlFields {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            match field.name() {
+                "summary" => self.summary = value.to_string(),
+                "db.statement" => self.statement = value.trim().to_string(),
+                _ => {}
+            }
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.record_str(field, &format!("{value:?}"));
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for QueryLog {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() != "sqlx::query" {
+                return;
+            }
+            let mut f = SqlFields::default();
+            event.record(&mut f);
+            let sql = if f.statement.is_empty() {
+                f.summary
+            } else {
+                f.statement
+            };
+            self.0.lock().unwrap().push(sql.replace('\n', " "));
+        }
+    }
+
+    async fn insert_raw_event(pool: &Pool, bc: &BoundedContext, et: &EventType, seq: i64) {
+        let schema = crate::db::schema_ident(&bc.name);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.events \
+             (event_type_name, sequence, payload, metadata_type, metadata_version, \
+              metadata_client_id, metadata_created_at, tags, origin_kind) \
+             VALUES ($1, $2, $3, $4, 1, 'c', $5, '[]'::jsonb, 'directly_created')"
+        )))
+        .bind(&et.name)
+        .bind(seq)
+        .bind(format!(r#"{{"n":{seq}}}"#))
+        .bind(&et.name)
+        .bind(jiff_sqlx::Timestamp::from(jiff::Timestamp::UNIX_EPOCH))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.sequence SET next_value = GREATEST(next_value, $1)"
+        )))
+        .bind(seq)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn wait_for_registered(shard: &ContextShard, target: usize) {
+        loop {
+            let notified = shard.hooks.waiter_notify.notified();
+            {
+                let state = shard
+                    .freshen_state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if state.registered_waiters >= target {
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    #[test]
+    fn concurrent_freshen_coalesces_per_context_and_stays_linearizable() {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::Layer as _;
+
+        let log = QueryLog::default();
+        let subscriber = tracing_subscriber::registry().with(
+            log.clone()
+                .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG),
+        );
+        let dispatch = tracing::Dispatch::new(subscriber);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        tracing::dispatcher::with_default(&dispatch, || {
+            rt.block_on(async {
+                let Some(url) = skilj_test_support::database_url("skilj_event_cache_sf_test").await
+                else {
+                    eprintln!("skipping: no test database");
+                    return;
+                };
+                let pool = match crate::db::connect_with(
+                    &url,
+                    crate::db::PgPoolOptions::new().max_connections(8),
+                )
+                .await
+                {
+                    Ok(pool) => pool,
+                    Err(e) => {
+                        eprintln!("skipping: connecting to the test database failed: {e}");
+                        return;
+                    }
+                };
+                crate::db::migrate(&pool)
+                    .await
+                    .expect("a migration failing is the code under test failing, never a skip");
+
+                let suffix = crate::shared::generate_token_id();
+                let bc_a = BoundedContext {
+                    name: format!("eca_{suffix}"),
+                    status: BoundedContextStatus::Active,
+                    created_at: jiff::Timestamp::UNIX_EPOCH,
+                    created_by: ContextCreator::SystemCreator,
+                    template: None,
+                };
+                crate::db::insert_bounded_context(&pool, &bc_a)
+                    .await
+                    .unwrap();
+                let et_a = EventType {
+                    bounded_context: bc_a.clone(),
+                    name: "Ev".to_string(),
+                    schema: r#"{"type":"object"}"#.to_string(),
+                    schema_version: 1,
+                    tag_mappings: Vec::new(),
+                    owner_tag_key: None,
+                    sensitive_fields: Vec::new(),
+                    private_fields: Vec::new(),
+                    blob_fields: Vec::new(),
+                    external_creation_allowed: true,
+                    direct_creation_allowed: true,
+                    system_triggered_allowed: false,
+                    system_triggered_schedule: None,
+                    missed_occurrence_policy: None,
+                    schedule_position: None,
+                    last_fired_at: None,
+                    event_read_allowed: true,
+                };
+                crate::db::upsert_event_type(&pool, &et_a).await.unwrap();
+                for seq in 0..10 {
+                    insert_raw_event(&pool, &bc_a, &et_a, seq).await;
+                }
+
+                let count_queries = |queries: &[String]| {
+                    let identity = queries
+                        .iter()
+                        .filter(|q| q.contains("::regclass::oid::bigint"))
+                        .count();
+                    let refills = queries
+                        .iter()
+                        .filter(|q| q.contains("ORDER BY sequence DESC LIMIT"))
+                        .count();
+                    (identity, refills)
+                };
+
+                // (a) Pre-cutoff deterministic coalescing: hold `run_lock` until all
+                // 8 callers have registered in `pending`, then release -> exact 1
+                // identity query and exact 1 refill.
+                let cache = EventCache::new(64);
+                let shard_a = cache.shard_for(&bc_a.name);
+                let held = shard_a.run_lock.clone().lock_owned().await;
+                log.reset();
+                let mut handles = Vec::new();
+                for _ in 0..8 {
+                    let c = cache.clone();
+                    let p = pool.clone();
+                    let name = bc_a.name.clone();
+                    handles.push(tokio::spawn(async move {
+                        c.try_events_after(&p, &name, -1).await.unwrap().unwrap()
+                    }));
+                }
+                wait_for_registered(&shard_a, 8).await;
+                drop(held);
+                for h in handles {
+                    assert_eq!(h.await.unwrap().len(), 10);
+                }
+                let (id_q, refill_q) = count_queries(&log.snapshot());
+                assert_eq!(id_q, 1, "pre-cutoff coalescing must run 1 identity query");
+                assert_eq!(refill_q, 1, "pre-cutoff coalescing must run 1 refill");
+
+                // Uncoordinated cold burst: exact 1 refill, 1..=8 identity queries
+                // (1..=2 for callers overlapping Flight 1 before run_lock release).
+                let cache_burst = EventCache::new(64);
+                log.reset();
+                let r = tokio::join!(
+                    cache_burst.try_events_after(&pool, &bc_a.name, -1),
+                    cache_burst.try_events_after(&pool, &bc_a.name, -1),
+                    cache_burst.try_events_after(&pool, &bc_a.name, -1),
+                    cache_burst.try_events_after(&pool, &bc_a.name, -1),
+                    cache_burst.try_events_after(&pool, &bc_a.name, -1),
+                    cache_burst.try_events_after(&pool, &bc_a.name, -1),
+                    cache_burst.try_events_after(&pool, &bc_a.name, -1),
+                    cache_burst.try_events_after(&pool, &bc_a.name, -1),
+                );
+                for res in [r.0, r.1, r.2, r.3, r.4, r.5, r.6, r.7] {
+                    assert_eq!(res.unwrap().unwrap().len(), 10);
+                }
+                let (id_q, refill_q) = count_queries(&log.snapshot());
+                assert_eq!(refill_q, 1, "cold burst must run exactly 1 refill");
+                assert!((1..=8).contains(&id_q), "identity queries={id_q}");
+
+                // (b) Post-cutoff mid-flight coalescing + racing write seq=10
+                // linearizability: Flight 1 pauses right after identity (past
+                // promotion cutoff), seq=10 commits, 8 mid-flight callers register
+                // in the single pending Flight 2, Flight 1 resumes -> 1 refill total,
+                // 2 identity queries total, and all 8 mid-flight callers see seq=10.
+                let cache_lin = EventCache::new(64);
+                let shard_lin = cache_lin.shard_for(&bc_a.name);
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let release = Arc::new(tokio::sync::Notify::new());
+                *shard_lin
+                    .hooks
+                    .pause_before_refill
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) =
+                    Some((entered.clone(), release.clone()));
+                log.reset();
+                let f1 = {
+                    let c = cache_lin.clone();
+                    let p = pool.clone();
+                    let name = bc_a.name.clone();
+                    tokio::spawn(async move {
+                        c.try_events_after(&p, &name, -1).await.unwrap().unwrap()
+                    })
+                };
+                entered.notified().await;
+                insert_raw_event(&pool, &bc_a, &et_a, 10).await;
+
+                let mut mid_handles = Vec::new();
+                for _ in 0..8 {
+                    let c = cache_lin.clone();
+                    let p = pool.clone();
+                    let name = bc_a.name.clone();
+                    mid_handles.push(tokio::spawn(async move {
+                        c.try_events_after(&p, &name, -1).await.unwrap().unwrap()
+                    }));
+                }
+                // Wait for Flight 1 (1) + all 8 mid-flight callers (9 total).
+                wait_for_registered(&shard_lin, 9).await;
+                release.notify_one();
+                let _ = f1.await.unwrap();
+                for h in mid_handles {
+                    let evs = h.await.unwrap();
+                    assert_eq!(
+                        evs.last().map(|e| e.sequence),
+                        Some(10),
+                        "every post-cutoff mid-flight caller must observe seq=10"
+                    );
+                }
+                let (id_q, refill_q) = count_queries(&log.snapshot());
+                assert_eq!(
+                    refill_q, 1,
+                    "post-cutoff Flight 2 must perform 0 extra refills"
+                );
+                assert_eq!(
+                    id_q, 2,
+                    "Flight 1 + coalesced Flight 2 must run exactly 2 identity queries"
+                );
+
+                // (c) Error recovery: injected leader failure wakes waiters without
+                // caching the error so a single retry succeeds, and a persistent
+                // error returns cleanly without looping.
+                let cache_err = EventCache::new(64);
+                let shard_err = cache_err.shard_for(&bc_a.name);
+                shard_err
+                    .hooks
+                    .failures_remaining
+                    .store(1, std::sync::atomic::Ordering::Release);
+                let (e1, e2) = tokio::join!(
+                    cache_err.try_events_after(&pool, &bc_a.name, -1),
+                    cache_err.try_events_after(&pool, &bc_a.name, -1),
+                );
+                assert!(e1.is_err() || e2.is_err());
+                assert!(e1.is_ok() || e2.is_ok());
+                assert_eq!(
+                    cache_err
+                        .try_events_after(&pool, &bc_a.name, -1)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .len(),
+                    11
+                );
+
+                // Persistent error surfaces without infinite retry loops.
+                shard_err
+                    .hooks
+                    .failures_remaining
+                    .store(4, std::sync::atomic::Ordering::Release);
+                let p_err = cache_err
+                    .try_events_after(&pool, &bc_a.name, -1)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(
+                    p_err,
+                    crate::error::Error::Unsupported {
+                        what: "injected_freshen_failure"
+                    }
+                ));
+                shard_err
+                    .hooks
+                    .failures_remaining
+                    .store(0, std::sync::atomic::Ordering::Release);
+
+                // Cancelled leader: dropping a leader future while holding run_lock
+                // clears pending / closes tx cleanly so subsequent callers succeed.
+                let cache_cancel = EventCache::new(64);
+                let shard_cancel = cache_cancel.shard_for(&bc_a.name);
+                let entered_c = Arc::new(tokio::sync::Notify::new());
+                let release_c = Arc::new(tokio::sync::Notify::new());
+                *shard_cancel
+                    .hooks
+                    .pause_before_refill
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) =
+                    Some((entered_c.clone(), release_c.clone()));
+                let f_cancel = {
+                    let c = cache_cancel.clone();
+                    let p = pool.clone();
+                    let name = bc_a.name.clone();
+                    tokio::spawn(async move { c.try_events_after(&p, &name, -1).await })
+                };
+                entered_c.notified().await;
+                f_cancel.abort();
+                let _ = f_cancel.await;
+                assert_eq!(
+                    cache_cancel
+                        .try_events_after(&pool, &bc_a.name, -1)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .len(),
+                    11
+                );
+
+                // (d) Cross-context isolation: a paused freshen on context A never
+                // blocks append / try_events_after on context B.
+                let bc_b = BoundedContext {
+                    name: format!("ecb_{suffix}"),
+                    status: BoundedContextStatus::Active,
+                    created_at: jiff::Timestamp::UNIX_EPOCH,
+                    created_by: ContextCreator::SystemCreator,
+                    template: None,
+                };
+                crate::db::insert_bounded_context(&pool, &bc_b)
+                    .await
+                    .unwrap();
+                let entered_iso = Arc::new(tokio::sync::Notify::new());
+                let release_iso = Arc::new(tokio::sync::Notify::new());
+                let shard_iso = cache_lin.shard_for(&bc_a.name);
+                *shard_iso
+                    .hooks
+                    .pause_before_refill
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) =
+                    Some((entered_iso.clone(), release_iso.clone()));
+                let slow_a = {
+                    let c = cache_lin.clone();
+                    let p = pool.clone();
+                    let name = bc_a.name.clone();
+                    tokio::spawn(async move { c.try_events_after(&p, &name, -1).await })
+                };
+                entered_iso.notified().await;
+                let b_ev = test_event(&bc_b.name, 1);
+                cache_lin.append(&b_ev).await;
+                let b_read = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    cache_lin.try_events_after(&pool, &bc_b.name, -1),
+                )
+                .await
+                .expect("context B must not block behind context A's freshen")
+                .unwrap()
+                .unwrap();
+                assert!(b_read.is_empty());
+                release_iso.notify_one();
+                slow_a.await.unwrap().unwrap();
+
+                pool.close().await;
+            })
+        });
     }
 }

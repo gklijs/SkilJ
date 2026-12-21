@@ -218,12 +218,34 @@ pub async fn route_approval_submission(
     payload_limits: PayloadLimits,
     now: Timestamp,
 ) -> crate::error::Result<ApprovalSubmission> {
+    route_approval_submission_parsed(
+        pool,
+        authorised,
+        None,
+        key,
+        key_service,
+        payload_limits,
+        now,
+    )
+    .await
+}
+
+pub(in crate::db) async fn route_approval_submission_parsed(
+    pool: &Pool,
+    authorised: &CommandAuthorised,
+    parsed_payload: Option<&serde_json::Value>,
+    key: Option<&str>,
+    key_service: Option<&KeyService>,
+    payload_limits: PayloadLimits,
+    now: Timestamp,
+) -> crate::error::Result<ApprovalSubmission> {
     let keys: Vec<_> = key.into_iter().collect();
     let routing =
         approval_routing(pool, &authorised.command_type, &authorised.client_id, &keys).await?;
-    route_approval_submission_with(
+    route_approval_submission_with_parsed(
         pool,
         authorised,
+        parsed_payload,
         key,
         key_service,
         payload_limits,
@@ -244,6 +266,33 @@ pub async fn route_approval_submission_with(
     now: Timestamp,
     routing: &ApprovalRouting,
 ) -> crate::error::Result<ApprovalSubmission> {
+    route_approval_submission_with_parsed(
+        pool,
+        authorised,
+        None,
+        key,
+        key_service,
+        payload_limits,
+        now,
+        routing,
+    )
+    .await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shares authorised routing with the public wrapper while forwarding parsed JSON"
+)]
+async fn route_approval_submission_with_parsed(
+    pool: &Pool,
+    authorised: &CommandAuthorised,
+    parsed_payload: Option<&serde_json::Value>,
+    key: Option<&str>,
+    key_service: Option<&KeyService>,
+    payload_limits: PayloadLimits,
+    now: Timestamp,
+    routing: &ApprovalRouting,
+) -> crate::error::Result<ApprovalSubmission> {
     let command_type = &authorised.command_type;
     let mut fresh = None;
     for _ in 0..APPROVAL_ROUTING_ATTEMPTS {
@@ -256,6 +305,7 @@ pub async fn route_approval_submission_with(
                 pool,
                 command_type,
                 authorised,
+                parsed_payload,
                 policy,
                 key,
                 key_service,
@@ -311,6 +361,7 @@ pub async fn propose_command(
             pool,
             command_type,
             authorised,
+            None,
             policy,
             idempotency_key,
             key_service,
@@ -336,6 +387,7 @@ async fn write_proposal(
     pool: &Pool,
     command_type: &CommandType,
     authorised: &CommandAuthorised,
+    parsed_payload: Option<&serde_json::Value>,
     policy: &CommandApprovalPolicy,
     idempotency_key: Option<&str>,
     key_service: Option<&KeyService>,
@@ -348,33 +400,53 @@ async fn write_proposal(
 
     let mut resolved = std::collections::HashMap::new();
     let mut generation = None;
-    resolve_encryption_keys_in(
-        pool,
-        bounded_context_name,
-        &mut generation,
-        &command_type.sensitive_fields,
-        &authorised.payload,
-        key_service,
-        &mut resolved,
-    )
-    .await?;
-    let protected = crate::event_store::try_protect_sensitive_fields(
-        &command_type.sensitive_fields,
-        &authorised.payload,
-        |subject_key, subject_value| {
-            let (_, _, data_key) = resolved
-                .get(&(subject_key.to_string(), subject_value.to_string()))
-                .expect("every subject protect_sensitive_fields asks for was resolved just above");
-            (
-                resolved
-                    .get(&(subject_key.to_string(), subject_value.to_string()))
-                    .expect("resolved just above")
-                    .0
-                    .clone(),
-                data_key.clone(),
+    let protected = if command_type.sensitive_fields.is_empty() {
+        crate::event_store::ProtectedPayload {
+            payload: authorised.payload.clone(),
+            encryption_keys: Vec::new(),
+        }
+    } else {
+        let owned_parsed = if parsed_payload.is_none() {
+            Some(
+                serde_json::from_str::<serde_json::Value>(&authorised.payload).map_err(
+                    |error: serde_json::Error| {
+                        crate::event_store::Error::PayloadDecodeFailed(error.to_string())
+                    },
+                )?,
             )
-        },
-    )?;
+        } else {
+            None
+        };
+        let parsed = match parsed_payload.or(owned_parsed.as_ref()) {
+            Some(value) => value,
+            None => {
+                return Err(crate::event_store::Error::PayloadDecodeFailed(String::new()).into())
+            }
+        };
+        resolve_encryption_keys_in_value(
+            pool,
+            bounded_context_name,
+            &mut generation,
+            &command_type.sensitive_fields,
+            parsed,
+            key_service,
+            &mut resolved,
+        )
+        .await?;
+        crate::payload_json::try_protect_sensitive_fields_from_value(
+            &command_type.sensitive_fields,
+            parsed,
+            Some(&authorised.payload),
+            |subject_key, subject_value| {
+                let (key, _, data_key) = resolved
+                    .get(&(subject_key.to_string(), subject_value.to_string()))
+                    .expect(
+                        "every subject protect_sensitive_fields asks for was resolved just above",
+                    );
+                (key.clone(), data_key.clone())
+            },
+        )?
+    };
 
     // A proposal is stored too, and an approver would only find out at the
     // end (docs/architecture.md §238, §239). Not under the write lock: the

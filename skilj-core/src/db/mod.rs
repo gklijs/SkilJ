@@ -154,77 +154,108 @@ fn record_event_appended(event: &Event) {
     );
 }
 
-/// `crate::cross_instance`'s sending half for the `skilj_events` channel -
-/// called alongside `record_event_appended`, at the same five call sites,
-/// for the identical "only after the commit" reason. Every *other*
-/// listening instance fetches the real event and republishes it into its
-/// own local `EventBroadcaster` - see `crate::cross_instance`'s own
-/// module doc comment for the full design. `origin_instance_id` is
-/// `EventBroadcaster::instance_id`'s own value at this call site (the
-/// broadcaster `publish` was already just called on, immediately above
-/// every one of these five call sites) - carried in the payload purely
-/// so this same instance's own `NOTIFY` echoing back to itself can be
-/// recognised and skipped rather than republished into that identical
-/// broadcaster a second time (see `EventBroadcaster::instance_id`'s own
-/// doc comment for why that duplication would otherwise happen). A
-/// `NOTIFY` failure is logged and swallowed, never propagated: the event
-/// it accompanies already committed, and this channel is a pure
-/// liveliness signal - a missed notification self-heals via the same
-/// DB-backed catch-up path a same-process lagged subscriber already
-/// takes, per `@guarantee DeliverySpansInstances` in specs/skilj.allium.
-/// [`notify_event_appended`] for many events in one statement - one
-/// round trip for a whole command batch instead of one per event, sent
-/// before the batch's callers get their answers (docs/architecture.md
-/// §196). Each notification carries the same payload as one sent alone.
-async fn notify_events_appended(pool: &Pool, events: &[&Event], origin_instance_id: &str) {
-    match events {
-        [] => return,
-        [event] => return notify_event_appended(pool, event, origin_instance_id).await,
-        _ => {}
+/// Server-side `pg_notification_queue_usage()` ceiling above which
+/// transactional `pg_notify('skilj_events', ...)` is skipped with a warning
+/// to avoid `PreCommit_Notify()` `54000` outages during stalled-listener
+/// incidents (docs/architecture.md §278).
+pub(in crate::db) const NOTIFY_QUEUE_USAGE_THRESHOLD: f64 = 0.80;
+
+/// PostgreSQL refuses `pg_notify` payloads of 8000 UTF-8 bytes or more with
+/// SQLSTATE `22023`; skip them in Rust before invoking `pg_notify`.
+pub(in crate::db) const MAX_NOTIFY_PAYLOAD_BYTES: usize = 8000;
+
+/// Emits `skilj_events` notifications on `executor` (typically the write
+/// transaction right before [`commit`]), guarded by
+/// `pg_notification_queue_usage() < queue_usage_threshold`.
+///
+/// Returns `Ok(true)` when the notifications were enqueued (or there were none
+/// left after filtering oversized payloads) and `Ok(false)` when skipped due
+/// to queue pressure. Statement/connection errors propagate so a transaction
+/// rolls back rather than committing on an aborted connection.
+pub(in crate::db) async fn notify_events_appended_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    events: &[&Event],
+    origin_instance_id: &str,
+    queue_usage_threshold: f64,
+) -> crate::error::Result<bool> {
+    if events.is_empty() {
+        return Ok(true);
     }
-    let payloads: Vec<String> = events
-        .iter()
-        .map(|event| {
-            serde_json::json!({
-                "bounded_context": event.bounded_context.name,
-                "sequence": event.sequence,
-                "origin_instance_id": origin_instance_id,
-            })
-            .to_string()
+    let mut payloads: Vec<String> = Vec::with_capacity(events.len());
+    for event in events {
+        let payload = serde_json::json!({
+            "bounded_context": event.bounded_context.name,
+            "sequence": event.sequence,
+            "origin_instance_id": origin_instance_id,
         })
-        .collect();
-    if let Err(err) =
-        sqlx::query("SELECT pg_notify('skilj_events', payload) FROM unnest($1::text[]) AS payload")
+        .to_string();
+        if payload.len() >= MAX_NOTIFY_PAYLOAD_BYTES {
+            tracing::warn!(
+                bounded_context = %event.bounded_context.name,
+                sequence = event.sequence,
+                payload_bytes = payload.len(),
+                "NOTIFY skilj_events skipped: payload meets or exceeds PostgreSQL's 8000-byte limit"
+            );
+            continue;
+        }
+        payloads.push(payload);
+    }
+    let ok = match payloads.as_slice() {
+        [] => return Ok(true),
+        [payload] => {
+            let (ok,): (bool,) = sqlx::query_as(
+                "SELECT CASE WHEN pg_notification_queue_usage() < $2 \
+                 THEN (SELECT true FROM pg_notify('skilj_events', $1)) \
+                 ELSE false END",
+            )
+            .bind(payload)
+            .bind(queue_usage_threshold)
+            .fetch_one(executor)
+            .await?;
+            ok
+        }
+        _ => {
+            let (ok, _sent): (bool, i64) = sqlx::query_as(
+                "WITH gate AS MATERIALIZED (SELECT pg_notification_queue_usage() < $2 AS ok) \
+                 SELECT gate.ok, CASE WHEN gate.ok THEN \
+                 (SELECT count(*) FROM unnest($1::text[]) AS u(payload) \
+                  CROSS JOIN LATERAL pg_notify('skilj_events', u.payload)) \
+                 ELSE 0 END FROM gate",
+            )
             .bind(&payloads)
-            .execute(pool)
-            .await
-    {
+            .bind(queue_usage_threshold)
+            .fetch_one(executor)
+            .await?;
+            ok
+        }
+    };
+    if !ok {
         tracing::warn!(
-            error = %err,
-            "NOTIFY skilj_events failed - other instances may miss these events' live push \
-             until their next poll-based read"
+            queue_usage_threshold,
+            "NOTIFY skilj_events skipped: queue usage at or above threshold - \
+             other instances may miss live push until poll-based catch-up"
         );
     }
+    Ok(ok)
 }
 
-async fn notify_event_appended(pool: &Pool, event: &Event, origin_instance_id: &str) {
-    let payload = serde_json::json!({
-        "bounded_context": event.bounded_context.name,
-        "sequence": event.sequence,
-        "origin_instance_id": origin_instance_id,
-    })
-    .to_string();
-    if let Err(err) = sqlx::query("SELECT pg_notify('skilj_events', $1)")
-        .bind(payload)
-        .execute(pool)
-        .await
-    {
-        tracing::warn!(
-            error = %err,
-            "NOTIFY skilj_events failed - other instances may miss this event's live push \
-             until their next poll-based read"
-        );
+/// Emits queue-guarded transactional `skilj_events` notifications on `tx` and
+/// then commits via [`commit`]. No savepoint and no second pool checkout.
+pub(in crate::db) async fn commit_and_notify(
+    mut tx: Transaction<'_, Postgres>,
+    events: &[&Event],
+    origin_instance_id: &str,
+) -> crate::error::Result<()> {
+    if !events.is_empty() {
+        notify_events_appended_on(
+            &mut *tx,
+            events,
+            origin_instance_id,
+            NOTIFY_QUEUE_USAGE_THRESHOLD,
+        )
+        .await?;
     }
+    crate::db::commit(tx).await
 }
 
 /// `crate::cross_instance`'s sending half for the `skilj_registration_changed`
@@ -553,6 +584,9 @@ use decision_history::decision_history;
 
 mod commands;
 pub use commands::*;
+pub(crate) use commands::{
+    commit_command_batch_with, publish_appended_batch, PreparedBatchCommand,
+};
 mod command_submission;
 pub use command_submission::*;
 mod command_history;

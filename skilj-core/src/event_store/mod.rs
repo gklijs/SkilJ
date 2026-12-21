@@ -1604,25 +1604,20 @@ pub(crate) fn valid_private_fields_with_blobs(
 /// surfaced here as an outright rejection rather than an absent
 /// `properties`/`definitions` map.
 pub fn valid_payload(schema: &str, payload: &str) -> bool {
-    let Ok(payload_value) = serde_json::from_str::<serde_json::Value>(payload) else {
-        return false;
-    };
-    let Some(validator) = compiled_schema(schema) else {
-        return false;
-    };
-    validator.is_valid(&payload_value)
+    crate::payload_json::validate_and_parse_payload(schema, payload).is_some()
 }
 
 /// The most distinct schemas [`compiled_schema`] keeps compiled; past
-/// this it starts over. Registered types' current schemas are all that is
-/// normally in play, so this is only reached by schema churn.
+/// this it evicts unreferenced entries using second-chance clock eviction.
+/// Registered types' current schemas are all that is normally in play, so
+/// this is only reached by schema churn.
 const MAX_COMPILED_SCHEMAS: usize = 256;
 
 // Entries are fully constructed before insertion, so a poisoned lock still
-// contains usable validators and may safely be recovered.
+// contains usable validators and may safely be recovered by `ClockCache`.
 static COMPILED_SCHEMA_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<jsonschema::Validator>>>,
-> = std::sync::LazyLock::new(Default::default);
+    crate::clock_cache::ClockCache<std::sync::Arc<str>, std::sync::Arc<jsonschema::Validator>>,
+> = std::sync::LazyLock::new(|| crate::clock_cache::ClockCache::new(MAX_COMPILED_SCHEMAS));
 
 /// `schema` compiled, from a process-wide cache keyed by the schema text
 /// itself (docs/architecture.md §127): compiling cost about 60 µs for an
@@ -1631,23 +1626,13 @@ static COMPILED_SCHEMA_CACHE: std::sync::LazyLock<
 /// changed schema is simply another entry and a stale validator is never
 /// served. `None` for a schema that doesn't parse or compile - not cached,
 /// since registration refuses such schemas and they don't recur.
-fn compiled_schema(schema: &str) -> Option<std::sync::Arc<jsonschema::Validator>> {
-    if let Some(validator) = COMPILED_SCHEMA_CACHE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(schema)
-    {
-        return Some(validator.clone());
+pub(crate) fn compiled_schema(schema: &str) -> Option<std::sync::Arc<jsonschema::Validator>> {
+    if let Some(validator) = COMPILED_SCHEMA_CACHE.get(schema) {
+        return Some(validator);
     }
     let schema_value = serde_json::from_str::<serde_json::Value>(schema).ok()?;
     let validator = std::sync::Arc::new(jsonschema::validator_for(&schema_value).ok()?);
-    let mut cache = COMPILED_SCHEMA_CACHE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if cache.len() >= MAX_COMPILED_SCHEMAS {
-        cache.clear();
-    }
-    cache.insert(schema.to_string(), validator.clone());
+    COMPILED_SCHEMA_CACHE.insert(std::sync::Arc::from(schema), validator.clone());
     Some(validator)
 }
 
@@ -2335,40 +2320,14 @@ pub fn try_protect_sensitive_fields(
             encryption_keys: Vec::new(),
         });
     }
-
-    let mut parsed: serde_json::Value = serde_json::from_str(payload)
+    let parsed: serde_json::Value = serde_json::from_str(payload)
         .map_err(|error: serde_json::Error| Error::PayloadDecodeFailed(error.to_string()))?;
-    let mut used_keys: Vec<EncryptionKey> = Vec::new();
-
-    for sf in sensitive_fields {
-        let subject_value =
-            payload_field_value(&parsed, &sf.subject_field).and_then(json_scalar_to_string);
-        let Some(plaintext) = payload_field_value(&parsed, &sf.field).map(|v| {
-            v.as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| v.to_string())
-        }) else {
-            continue;
-        };
-        let Some(subject_value) = subject_value else {
-            return Err(Error::SensitiveFieldWithoutSubject.into());
-        };
-
-        let (key, data_key) = resolve_key(&sf.subject_key, &subject_value);
-        let ciphertext = crate::encryption::try_encrypt_leaf(&data_key, &plaintext)?;
-
-        if let Some(slot) = payload_field_value_mut(&mut parsed, &sf.field) {
-            *slot = serde_json::Value::String(ciphertext);
-        }
-        if !used_keys.contains(&key) {
-            used_keys.push(key);
-        }
-    }
-
-    Ok(ProtectedPayload {
-        payload: parsed.to_string(),
-        encryption_keys: used_keys,
-    })
+    crate::payload_json::try_protect_sensitive_fields_from_value(
+        sensitive_fields,
+        &parsed,
+        Some(payload),
+        resolve_key,
+    )
 }
 
 /// The fail-closed fallback [`protect_sensitive_fields`] returns when
@@ -2514,21 +2473,6 @@ pub fn payload_subject_value(
     Ok(payload_field_value(&parsed, subject_field).and_then(json_scalar_to_string))
 }
 
-/// Pushes `Tag { key, value }` onto `tags` unless an identical tag is
-/// already present - `derive_tags`'s own "Set<Tag>" dedup, kept as a
-/// small helper rather than inlined since it's needed at two call sites
-/// below (the per-mapping "absent" fallback, and each distinct list
-/// element).
-fn push_unique_tag(tags: &mut Vec<Tag>, key: &str, value: Option<String>) {
-    let tag = Tag {
-        key: key.to_string(),
-        value,
-    };
-    if !tags.contains(&tag) {
-        tags.push(tag);
-    }
-}
-
 /// Black box (see the note above `derive_tags` in the spec). Real now:
 /// per `TagMapping`, `payload_field_value` resolves `field` (bare or
 /// dotted, see its own doc comment) against the parsed payload. A
@@ -2555,7 +2499,7 @@ pub fn derive_tags(
     blind: &BlindIndex,
     bounded_context: &str,
 ) -> crate::error::Result<Vec<Tag>> {
-    derive_mapped_tags(tag_mappings, payload, blind, bounded_context)
+    crate::payload_json::derive_mapped_tags(tag_mappings, payload, blind, bounded_context)
 }
 
 /// [`derive_tags`] over the plain mappings only - a blind mapping derives
@@ -2564,54 +2508,13 @@ pub fn derive_tags(
 /// (`valid_blind_tag_mappings`), and for a scheduled event type, which
 /// never has a blind mapping.
 pub fn derive_plain_tags(tag_mappings: &[TagMapping], payload: &str) -> Vec<Tag> {
-    derive_mapped_tags(
+    crate::payload_json::derive_mapped_tags(
         tag_mappings.iter().filter(|m| !m.blind),
         payload,
         &BlindIndex::default(),
         "",
     )
     .expect("deriving plain tag mappings never hashes, so never fails")
-}
-
-fn derive_mapped_tags<'a>(
-    tag_mappings: impl IntoIterator<Item = &'a TagMapping>,
-    payload: &str,
-    blind: &BlindIndex,
-    bounded_context: &str,
-) -> crate::error::Result<Vec<Tag>> {
-    let mut tag_mappings = tag_mappings.into_iter().peekable();
-    if tag_mappings.peek().is_none() {
-        return Ok(Vec::new());
-    }
-    let parsed: serde_json::Value =
-        serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
-    let mut tags = Vec::new();
-    for mapping in tag_mappings {
-        let blinded = mapping.blind || blind.declares(bounded_context, &mapping.key);
-        let tag_value = |scalar: Option<String>| -> crate::error::Result<Option<String>> {
-            match scalar {
-                Some(value) if blinded => {
-                    Ok(Some(blind.blind(bounded_context, &mapping.key, &value)?))
-                }
-                other => Ok(other),
-            }
-        };
-        let value = payload_field_value(&parsed, &mapping.field);
-        match value.and_then(|v| v.as_array()) {
-            Some(elements) if !elements.is_empty() => {
-                for element in elements {
-                    if let Some(scalar) = json_scalar_to_string(element) {
-                        push_unique_tag(&mut tags, &mapping.key, tag_value(Some(scalar))?);
-                    }
-                }
-            }
-            _ => {
-                let scalar = value.and_then(json_scalar_to_string);
-                push_unique_tag(&mut tags, &mapping.key, tag_value(scalar)?);
-            }
-        }
-    }
-    Ok(tags)
 }
 
 pub use crate::access_control::sensitive_field_is_granted;
@@ -4097,15 +4000,20 @@ impl EventBroadcaster {
         self.sender.subscribe()
     }
 
+    /// Whether at least one receiver is currently subscribed.
+    pub fn has_subscribers(&self) -> bool {
+        self.sender.receiver_count() > 0
+    }
+
     /// `db::insert_event_and_update_sync_projections`'s own post-commit
     /// step - called once per committed event, regardless of which
     /// call site produced it (REST or GraphQL alike), since this is the
-    /// one choke point every event write already funnels through. A
-    /// `SendError` (zero receivers currently subscribed) is the expected
-    /// steady state, not a failure - silently ignored, the same
-    /// "nobody's listening right now" non-error `tokio::sync::broadcast`
-    /// itself already models this way.
+    /// one choke point every event write already funnels through. When no
+    /// receiver is currently subscribed, returns without cloning `event`.
     pub fn publish(&self, event: &Event) {
+        if !self.has_subscribers() {
+            return;
+        }
         let _ = self.sender.send(event.clone());
     }
 
@@ -4577,7 +4485,7 @@ fn require_admin_grant(access_mapping: &RoleAccessMapping) -> crate::error::Resu
 }
 
 /// Checks whether `tags` satisfy `owner_tag_key` for `scope`.
-fn require_owner_scope(
+pub(crate) fn require_owner_scope(
     tags: &[Tag],
     owner_tag_key: Option<&str>,
     scope: Option<&str>,
@@ -5077,33 +4985,37 @@ pub fn authorise_command_trigger(
     correlation_id: Option<String>,
     causation_id: Option<String>,
 ) -> crate::error::Result<CommandAuthorised> {
+    authorise_command_trigger_parsed(token, payload, correlation_id, causation_id)
+        .map(|(authorised, _)| authorised)
+}
+
+pub(crate) fn authorise_command_trigger_parsed(
+    token: &CommandToken,
+    payload: String,
+    correlation_id: Option<String>,
+    causation_id: Option<String>,
+) -> crate::error::Result<(CommandAuthorised, serde_json::Value)> {
     check_command_token_access(token)?;
     let command_type = &token.command_type;
-    if !valid_payload(&command_type.schema, &payload) {
-        return Err(Error::PayloadDoesNotMatchSchema.into());
-    }
-    // Cross-tenant write fix (docs/architecture.md's own write-up of
-    // these passes) - the write-side counterpart to CommandQuery's own
-    // command_owner_scope_satisfied read check: a token that names a
-    // scope may trigger commands only for the owner it names, checked
-    // against its own scope rather than any minting admin's, exactly as
-    // EventFetch's tokens are (see create_event_read_token's own doc
-    // comment). Single-record, so this rejects outright rather than
-    // filtering - there is exactly one command being authorised here.
-    check_plain_owner_scope(
+    let parsed = crate::payload_json::validate_and_parse_payload(&command_type.schema, &payload)
+        .ok_or(Error::PayloadDoesNotMatchSchema)?;
+    crate::payload_json::check_plain_owner_scope_value(
         &command_type.tag_mappings,
         command_type.owner_tag_key.as_deref(),
         token.scope.as_deref(),
-        &payload,
+        &parsed,
     )?;
 
-    Ok(CommandAuthorised {
-        command_type: command_type.clone(),
-        payload,
-        client_id: token.id.clone(),
-        correlation_id,
-        causation_id,
-    })
+    Ok((
+        CommandAuthorised {
+            command_type: command_type.clone(),
+            payload,
+            client_id: token.id.clone(),
+            correlation_id,
+            causation_id,
+        },
+        parsed,
+    ))
 }
 
 /// See `rule AuthoriseCommandSubmission`. The GraphQL/Role counterpart to
@@ -5124,6 +5036,23 @@ pub fn authorise_command_submission(
     correlation_id: Option<String>,
     causation_id: Option<String>,
 ) -> crate::error::Result<CommandAuthorised> {
+    authorise_command_submission_parsed(
+        access_mapping,
+        command_type,
+        payload,
+        correlation_id,
+        causation_id,
+    )
+    .map(|(authorised, _)| authorised)
+}
+
+pub(crate) fn authorise_command_submission_parsed(
+    access_mapping: &RoleAccessMapping,
+    command_type: &CommandType,
+    payload: String,
+    correlation_id: Option<String>,
+    causation_id: Option<String>,
+) -> crate::error::Result<(CommandAuthorised, serde_json::Value)> {
     if access_mapping.status != RoleStatus::Active {
         return Err(crate::access_control::Error::GrantNotActive.into());
     }
@@ -5140,35 +5069,25 @@ pub fn authorise_command_submission(
         return Err(crate::access_control::Error::GrantBoundedContextMismatch.into());
     }
     require_active_bounded_context(&command_type.bounded_context)?;
-    if !valid_payload(&command_type.schema, &payload) {
-        return Err(Error::PayloadDoesNotMatchSchema.into());
-    }
-    // Cross-tenant write fix (docs/architecture.md's own write-up of
-    // these passes) - the write-side counterpart to CommandQuery's own
-    // CommandsScopedToOwnerWhenDeclared read guarantee: a grant that
-    // names a scope may submit commands only for the owner it names,
-    // checked against the same command_type.owner_tag_key/derived tags
-    // the read side already reads back with command_owner_scope_satisfied,
-    // just before the record exists rather than after. Single-record, so
-    // this rejects outright rather than filtering, the same shape
-    // InspectEvent/InspectSnapshot already have - there is exactly one
-    // command being authorised here, so there is nothing to filter, only
-    // one thing to refuse. Vacuously true, same as always, for a grant
-    // naming no scope or a command type declaring no owner dimension.
-    check_plain_owner_scope(
+    let parsed = crate::payload_json::validate_and_parse_payload(&command_type.schema, &payload)
+        .ok_or(Error::PayloadDoesNotMatchSchema)?;
+    crate::payload_json::check_plain_owner_scope_value(
         &command_type.tag_mappings,
         command_type.owner_tag_key.as_deref(),
         access_mapping.scope.as_deref(),
-        &payload,
+        &parsed,
     )?;
 
-    Ok(CommandAuthorised {
-        command_type: command_type.clone(),
-        payload,
-        client_id: access_mapping.role.id.clone(),
-        correlation_id,
-        causation_id,
-    })
+    Ok((
+        CommandAuthorised {
+            command_type: command_type.clone(),
+            payload,
+            client_id: access_mapping.role.id.clone(),
+            correlation_id,
+            causation_id,
+        },
+        parsed,
+    ))
 }
 
 /// See `rule DryRunCommand`. `authorise_command_submission`'s checks with
@@ -5290,52 +5209,7 @@ pub fn derive_query(
     blind: &BlindIndex,
     bounded_context: &str,
 ) -> crate::error::Result<Vec<QueryItem>> {
-    let mut items = Vec::with_capacity(mappings.len());
-    for mapping in mappings {
-        if mapping.snapshot.is_some() {
-            let tags: Vec<Tag> =
-                derive_tags(&mapping.tag_mappings, payload, blind, bounded_context)?
-                    .into_iter()
-                    .filter(|tag| tag.value.is_some())
-                    .collect();
-            if tags.is_empty() {
-                items.push(QueryItem {
-                    event_types: Vec::new(),
-                    tags: Vec::new(),
-                    latest: None,
-                    snapshot: mapping.snapshot.clone(),
-                });
-            }
-            items.extend(tags.into_iter().map(|tag| QueryItem {
-                event_types: Vec::new(),
-                tags: vec![tag],
-                latest: None,
-                snapshot: mapping.snapshot.clone(),
-            }));
-            continue;
-        }
-        let mut underived = false;
-        for m in &mapping.tag_mappings {
-            underived |=
-                derive_tags(std::slice::from_ref(m), payload, blind, bounded_context)?.is_empty();
-        }
-        if underived {
-            items.push(QueryItem {
-                event_types: Vec::new(),
-                tags: Vec::new(),
-                latest: mapping.latest,
-                snapshot: None,
-            });
-            continue;
-        }
-        items.push(QueryItem {
-            event_types: mapping.event_types.iter().map(|t| t.to_string()).collect(),
-            tags: derive_tags(&mapping.tag_mappings, payload, blind, bounded_context)?,
-            latest: mapping.latest,
-            snapshot: None,
-        });
-    }
-    Ok(items)
+    crate::payload_json::derive_query(mappings, payload, blind, bounded_context)
 }
 
 /// The items of `query` that hand `decide()` events: every item but a
@@ -5584,25 +5458,54 @@ pub(crate) fn process_command_at_boundary(
     consistency_boundary: Option<i64>,
     decision: CommandDecision,
     resolve_event_type: impl Fn(&str) -> Option<EventType>,
+    next_sequence: impl FnMut() -> i64,
+    now: jiff::Timestamp,
+    resolve_key: impl Fn(&str, &str) -> (EncryptionKey, DataKey),
+    blind: &BlindIndex,
+) -> crate::error::Result<ProcessCommandResult> {
+    process_command_at_boundary_parsed(
+        id,
+        command_type,
+        payload,
+        None,
+        client_id,
+        correlation_id,
+        causation_id,
+        consistency_query,
+        consistency_boundary,
+        decision,
+        resolve_event_type,
+        next_sequence,
+        now,
+        resolve_key,
+        blind,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a rule function: each input it decides on is its own argument"
+)]
+pub(crate) fn process_command_at_boundary_parsed(
+    id: String,
+    command_type: &CommandType,
+    payload: &str,
+    parsed_payload: Option<&serde_json::Value>,
+    client_id: &str,
+    correlation_id: Option<&str>,
+    causation_id: Option<&str>,
+    consistency_query: Vec<QueryItem>,
+    consistency_boundary: Option<i64>,
+    decision: CommandDecision,
+    resolve_event_type: impl Fn(&str) -> Option<EventType>,
     mut next_sequence: impl FnMut() -> i64,
     now: jiff::Timestamp,
     resolve_key: impl Fn(&str, &str) -> (EncryptionKey, DataKey),
     blind: &BlindIndex,
 ) -> crate::error::Result<ProcessCommandResult> {
-    // issue #18 - see `valid_correlation_id`'s own doc comment.
-    // Checked here rather than only at the authorisation layer above
-    // this function (docs/architecture.md §8 item 4's own "resolving the
-    // wiring isn't this pure function's job" split notwithstanding):
-    // `ProcessCommand`'s own `requires` names this guard directly, so it
-    // belongs on the function that is this rule's actual implementation.
     if !valid_correlation_id(correlation_id) || !valid_correlation_id(causation_id) {
         return Err(Error::CorrelationIdTooLong.into());
     }
-    // docs/architecture.md §96: archiving stops new commands and events.
-    // The public surfaces refuse an archived context in their own
-    // authorisation rules, but routes, deadlines and parked redrives
-    // submit without one - so the rule every command goes through
-    // enforces it for all of them.
     require_active_bounded_context(&command_type.bounded_context)?;
     let event_specs = match decision {
         CommandDecision::Accepted { events } => events,
@@ -5611,11 +5514,6 @@ pub(crate) fn process_command_at_boundary(
         }
     };
 
-    // Every stored Command ends up with a correlation_id - generated
-    // here when the caller didn't supply one - per the spec's own
-    // `CorrelationIdIsAlwaysRecorded` invariant. causation_id is never
-    // generated: absent means "this is a root", a true statement for a
-    // plain submission.
     let correlation_id = correlation_id
         .filter(|id| !id.is_empty())
         .map(str::to_string)
@@ -5624,11 +5522,42 @@ pub(crate) fn process_command_at_boundary(
     let causation_id = causation_id.filter(|id| !id.is_empty()).map(str::to_string);
 
     let bounded_context = &command_type.bounded_context.name;
-    let consistency_tags =
-        derive_tags(&command_type.tag_mappings, payload, blind, bounded_context)?;
+    let owned_parsed = if parsed_payload.is_none()
+        && (!command_type.tag_mappings.is_empty() || !command_type.sensitive_fields.is_empty())
+    {
+        match serde_json::from_str::<serde_json::Value>(payload) {
+            Ok(value) => Some(value),
+            Err(error) if !command_type.sensitive_fields.is_empty() => {
+                return Err(Error::PayloadDecodeFailed(error.to_string()).into());
+            }
+            Err(_) => Some(serde_json::Value::Null),
+        }
+    } else {
+        None
+    };
+    let parsed_ref = parsed_payload.or(owned_parsed.as_ref());
+    let consistency_tags = match parsed_ref {
+        Some(parsed) => crate::payload_json::derive_tags_from_value(
+            &command_type.tag_mappings,
+            parsed,
+            blind,
+            bounded_context,
+        )?,
+        None => Vec::new(),
+    };
 
-    let protected =
-        try_protect_sensitive_fields(&command_type.sensitive_fields, payload, &resolve_key)?;
+    let protected = match parsed_ref {
+        Some(parsed) => crate::payload_json::try_protect_sensitive_fields_from_value(
+            &command_type.sensitive_fields,
+            parsed,
+            Some(payload),
+            &resolve_key,
+        )?,
+        None => ProtectedPayload {
+            payload: payload.to_string(),
+            encryption_keys: Vec::new(),
+        },
+    };
     let command = Command {
         id,
         bounded_context: command_type.bounded_context.clone(),
@@ -5652,11 +5581,17 @@ pub(crate) fn process_command_at_boundary(
     for spec in event_specs {
         let event_type = resolve_event_type(&spec.event_type)
             .ok_or_else(|| Error::UnregisteredEventType(spec.event_type.clone()))?;
-        let spec_payload = spec.payload.to_string();
-        let event_protected = try_protect_sensitive_fields(
+        let event_protected = crate::payload_json::try_protect_sensitive_fields_from_value(
             &event_type.sensitive_fields,
-            &spec_payload,
+            &spec.payload,
+            None,
             &resolve_key,
+        )?;
+        let tags = crate::payload_json::derive_tags_from_value(
+            &event_type.tag_mappings,
+            &spec.payload,
+            blind,
+            bounded_context,
         )?;
         events.push(Event {
             bounded_context: command_type.bounded_context.clone(),
@@ -5667,19 +5602,11 @@ pub(crate) fn process_command_at_boundary(
                 version: event_type.schema_version,
                 client_id: client_id.to_string(),
                 created_at: now,
-                // Every event a command triggers inherits that command's
-                // correlation_id (always present by this point) and is
-                // caused by it directly - issue #18.
                 correlation_id: command.metadata.correlation_id.clone(),
                 causation_id: Some(command.id.clone()),
             },
             sequence: next_sequence(),
-            tags: derive_tags(
-                &event_type.tag_mappings,
-                &spec_payload,
-                blind,
-                bounded_context,
-            )?,
+            tags,
             encryption_keys: event_protected.encryption_keys,
             origin: EventOrigin::CommandTriggered {
                 command: Box::new(command.clone()),
@@ -5699,14 +5626,226 @@ mod panic_recovery_tests {
         let schema = r#"{"type":"string"}"#;
         assert!(valid_payload(schema, r#""valid""#));
         let _ = std::panic::catch_unwind(|| {
-            let _guard = COMPILED_SCHEMA_CACHE
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let _guard = COMPILED_SCHEMA_CACHE.write_raw();
             panic!("poison the compiled-schema cache");
         });
         assert!(valid_payload(schema, r#""valid""#));
         assert!(!valid_payload(schema, "123"));
         // A new schema also exercises the cache's recovered write lock.
         assert!(valid_payload(r#"{"type":"integer","minimum":17}"#, "18"));
+    }
+
+    #[test]
+    fn compiled_schema_cache_uses_clock_eviction() {
+        let cache: crate::clock_cache::ClockCache<std::sync::Arc<str>, usize> =
+            crate::clock_cache::ClockCache::new(MAX_COMPILED_SCHEMAS);
+        for i in 0..MAX_COMPILED_SCHEMAS {
+            cache.insert(std::sync::Arc::from(format!("schema-{i}")), i);
+        }
+        assert_eq!(cache.len(), MAX_COMPILED_SCHEMAS);
+        // Trigger eviction and verify recently referenced entries remain instead
+        // of clearing all 256 schemas.
+        cache.insert(std::sync::Arc::from("schema-overflow"), 999);
+        assert_eq!(cache.len(), MAX_COMPILED_SCHEMAS);
+        assert_eq!(cache.get("schema-0"), None);
+        assert_eq!(cache.get("schema-1"), Some(1));
+        assert_eq!(cache.get("schema-overflow"), Some(999));
+
+        // Exercise the global COMPILED_SCHEMA_CACHE beyond capacity: capacity
+        // stays capped and entries remain valid without clearing to 1.
+        for i in 0..=MAX_COMPILED_SCHEMAS {
+            let s = format!(r#"{{"type":"integer","minimum":{i}}}"#);
+            assert!(valid_payload(&s, &format!("{i}")));
+        }
+        assert_eq!(COMPILED_SCHEMA_CACHE.len(), MAX_COMPILED_SCHEMAS);
+    }
+
+    #[test]
+    fn event_broadcaster_has_subscribers_and_publish_skips_when_empty() {
+        let broadcaster = EventBroadcaster::new(8);
+        assert!(!broadcaster.has_subscribers());
+
+        let bc = BoundedContext {
+            name: "bc".to_string(),
+            status: BoundedContextStatus::Active,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
+            created_by: crate::bootstrap::ContextCreator::SystemCreator,
+            template: None,
+        };
+        let event = Event {
+            bounded_context: bc.clone(),
+            event_type: EventType {
+                bounded_context: bc,
+                name: "Ev".to_string(),
+                schema: "{}".to_string(),
+                schema_version: 1,
+                tag_mappings: Vec::new(),
+                owner_tag_key: None,
+                sensitive_fields: Vec::new(),
+                private_fields: Vec::new(),
+                blob_fields: Vec::new(),
+                external_creation_allowed: true,
+                direct_creation_allowed: true,
+                system_triggered_allowed: false,
+                system_triggered_schedule: None,
+                missed_occurrence_policy: None,
+                schedule_position: None,
+                last_fired_at: None,
+                event_read_allowed: true,
+            },
+            payload: "{}".to_string(),
+            metadata: Metadata {
+                r#type: "Ev".to_string(),
+                version: 1,
+                client_id: "c".to_string(),
+                created_at: jiff::Timestamp::UNIX_EPOCH,
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence: 1,
+            tags: Vec::new(),
+            encryption_keys: Vec::new(),
+            origin: EventOrigin::DirectlyCreated,
+        };
+        // Succeeds cleanly with zero subscribers.
+        broadcaster.publish(&event);
+
+        let mut rx = broadcaster.subscribe();
+        assert!(broadcaster.has_subscribers());
+        broadcaster.publish(&event);
+        assert_eq!(rx.try_recv().unwrap().sequence, 1);
+
+        drop(rx);
+        assert!(!broadcaster.has_subscribers());
+    }
+
+    #[test]
+    fn derive_query_parses_once_and_preserves_snapshot_and_underived_semantics() {
+        let blind = BlindIndex::default();
+
+        // Zero tag_mappings: zero JSON parses.
+        crate::payload_json::reset_derive_query_parse_count();
+        let no_tags = vec![QueryItemMapping {
+            event_types: vec!["OrderCreated".to_string()],
+            tag_mappings: Vec::new(),
+            latest: Some(1),
+            snapshot: None,
+        }];
+        let items = derive_query(&no_tags, "{not-json", &blind, "bc").unwrap();
+        assert_eq!(crate::payload_json::derive_query_parse_count(), 0);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].tags, Vec::new());
+        assert_eq!(items[0].event_types, vec!["OrderCreated"]);
+
+        // Multiple items (regular, duplicate tag, underived, snapshot): exactly 1 parse.
+        let mappings = vec![
+            QueryItemMapping {
+                event_types: vec!["A".to_string(), "B".to_string()],
+                tag_mappings: vec![
+                    TagMapping {
+                        key: "acct".to_string(),
+                        field: "account".to_string(),
+                        blind: false,
+                    },
+                    TagMapping {
+                        key: "acct".to_string(),
+                        field: "same_account".to_string(),
+                        blind: false,
+                    },
+                    TagMapping {
+                        key: "item".to_string(),
+                        field: "items".to_string(),
+                        blind: false,
+                    },
+                ],
+                latest: None,
+                snapshot: None,
+            },
+            QueryItemMapping {
+                event_types: vec!["C".to_string()],
+                tag_mappings: vec![
+                    TagMapping {
+                        key: "bad".to_string(),
+                        field: "only_objs".to_string(),
+                        blind: false,
+                    },
+                    TagMapping {
+                        key: "acct".to_string(),
+                        field: "account".to_string(),
+                        blind: false,
+                    },
+                ],
+                latest: Some(3),
+                snapshot: None,
+            },
+            QueryItemMapping {
+                event_types: Vec::new(),
+                tag_mappings: vec![TagMapping {
+                    key: "acct".to_string(),
+                    field: "accounts".to_string(),
+                    blind: false,
+                }],
+                latest: None,
+                snapshot: Some("Balance".to_string()),
+            },
+        ];
+        let payload = r#"{"account":"a1","same_account":"a1","items":["x",{"nested":1},"x","y"],"only_objs":[{"k":1}],"accounts":["a1",null,"a2","a1"]}"#;
+        crate::payload_json::reset_derive_query_parse_count();
+        let derived = derive_query(&mappings, payload, &blind, "bc").unwrap();
+        assert_eq!(crate::payload_json::derive_query_parse_count(), 1);
+        assert_eq!(derived.len(), 4);
+        assert_eq!(
+            derived[0].tags,
+            vec![
+                Tag {
+                    key: "acct".to_string(),
+                    value: Some("a1".to_string())
+                },
+                Tag {
+                    key: "item".to_string(),
+                    value: Some("x".to_string())
+                },
+                Tag {
+                    key: "item".to_string(),
+                    value: Some("y".to_string())
+                },
+            ]
+        );
+        assert!(derived[1].event_types.is_empty());
+        assert!(derived[1].tags.is_empty());
+        assert_eq!(derived[1].latest, Some(3));
+        assert_eq!(derived[2].snapshot.as_deref(), Some("Balance"));
+        assert_eq!(derived[2].tags[0].value.as_deref(), Some("a1"));
+        assert_eq!(derived[3].snapshot.as_deref(), Some("Balance"));
+        assert_eq!(derived[3].tags[0].value.as_deref(), Some("a2"));
+
+        // Blind error after an underived mapping still surfaces the blind error.
+        let blind_after_underived = vec![QueryItemMapping {
+            event_types: vec!["C".to_string()],
+            tag_mappings: vec![
+                TagMapping {
+                    key: "bad".to_string(),
+                    field: "only_objs".to_string(),
+                    blind: false,
+                },
+                TagMapping {
+                    key: "email".to_string(),
+                    field: "email".to_string(),
+                    blind: true,
+                },
+            ],
+            latest: None,
+            snapshot: None,
+        }];
+        crate::payload_json::reset_derive_query_parse_count();
+        let err = derive_query(
+            &blind_after_underived,
+            r#"{"only_objs":[{}],"email":"a@b.test"}"#,
+            &blind,
+            "bc",
+        )
+        .unwrap_err();
+        assert_eq!(crate::payload_json::derive_query_parse_count(), 1);
+        assert_eq!(err.code(), "blind_tag_not_declared");
     }
 }

@@ -181,8 +181,9 @@ enum Grant {
 
 /// A tool the caller may see and call.
 struct Visible {
-    /// The command type's name.
-    command: String,
+    /// The resolved command type, retained so `CommandTool::submit` does not
+    /// re-fetch it from Postgres.
+    command_type: CommandType,
     /// Its definition, named for the caller's bounded context.
     definition: Value,
     grant: Grant,
@@ -288,7 +289,7 @@ async fn visible_tools(
             {
                 if let Some(definition) = renamed(&m.definition, name) {
                     visible.push(Visible {
-                        command: command_type.name.clone(),
+                        command_type: command_type.clone(),
                         definition,
                         grant: Grant::Token(token.clone()),
                     });
@@ -312,13 +313,13 @@ async fn visible_tools(
                 }
                 let stored = lookups.command_types(&bc).await?;
                 for m in candidates {
-                    if !stored.iter().any(|t| t.name == m.name) {
+                    let Some(command_type) = stored.iter().find(|t| t.name == m.name) else {
                         continue;
-                    }
+                    };
                     let name = skilj_core::agent_tools::tool_name(&bc, &m.name);
                     if let Some(definition) = renamed(&m.definition, name) {
                         visible.push(Visible {
-                            command: m.name.clone(),
+                            command_type: command_type.clone(),
                             definition,
                             grant: Grant::Role {
                                 role: role.clone(),
@@ -348,12 +349,12 @@ async fn visible_tools(
             let Some(mapping) = lookups.role_mapping(role, bc).await?.filter(writes) else {
                 return Ok(visible);
             };
-            if lookups.command_type(bc, command).await?.is_none() {
+            let Some(command_type) = lookups.command_type(bc, command).await? else {
                 return Ok(visible);
-            }
+            };
             if let Some(definition) = renamed(&m.definition, asked.to_string()) {
                 visible.push(Visible {
-                    command: command.to_string(),
+                    command_type,
                     definition,
                     grant: Grant::Role {
                         role: role.clone(),
@@ -388,7 +389,7 @@ pub async fn server_for(
     for tool in visible {
         server = server.tool(Arc::new(CommandTool {
             ctx: Arc::clone(ctx),
-            command: tool.command,
+            command_type: tool.command_type,
             definition: tool.definition,
             grant: tool.grant,
         }));
@@ -407,7 +408,7 @@ pub fn agent_server() -> Server {
 /// One marked command type, as a tool for one caller.
 struct CommandTool {
     ctx: Arc<SubmissionContext>,
-    command: String,
+    command_type: CommandType,
     definition: Value,
     grant: Grant,
 }
@@ -551,12 +552,12 @@ impl CommandTool {
         let ctx = &self.ctx;
         let now = jiff::Timestamp::now();
         let prepared = match &self.grant {
-            Grant::Role { role, mapping } => skilj_core::db::prepare_role_command(
+            Grant::Role { role, mapping } => skilj_core::db::prepare_resolved_role_command(
                 &ctx.pool,
                 ctx.dispatcher.as_ref(),
                 role,
                 mapping,
-                &self.command,
+                &self.command_type,
                 payload,
                 key,
                 None,
@@ -566,7 +567,7 @@ impl CommandTool {
                 now,
             )
             .await
-            .map_err(|refusal| role_refusal(refusal, &self.command))?,
+            .map_err(|refusal| role_refusal(refusal, &self.command_type.name))?,
             Grant::Token(token) => skilj_core::db::prepare_token_command(
                 &ctx.pool,
                 token,
@@ -902,6 +903,43 @@ mod tests {
     async fn tools_call_builds_only_the_named_tool() {
         let caller = AgentCaller::Role(role("Agent"));
         let lookups = lookups(AccessLevel::Write);
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let listed = visible_tools(
+            &lookups,
+            &Dispatcher,
+            &TemplateCache::new(),
+            &marked_commands(),
+            &caller,
+            wanted(&list),
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].command_type.name, "Deposit");
+        assert_eq!(listed[0].command_type.bounded_context.name, "banking");
+        assert_eq!(listed[0].command_type.schema_version, 1);
+        assert_eq!(listed[1].command_type.name, "Withdraw");
+        assert_eq!(listed[1].command_type.bounded_context.name, "banking");
+        assert_eq!(listed[1].command_type.schema_version, 1);
+
+        let named = visible_tools(
+            &lookups,
+            &Dispatcher,
+            &TemplateCache::new(),
+            &marked_commands(),
+            &caller,
+            wanted(&call("banking-Deposit")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].command_type.name, "Deposit");
+        assert_eq!(named[0].command_type.bounded_context.name, "banking");
+        assert_eq!(named[0].command_type.schema_version, 1);
+        assert_eq!(lookups.lists.load(Ordering::SeqCst), 2);
+        assert_eq!(lookups.singles.load(Ordering::SeqCst), 2);
+
+        let lookups = self::lookups(AccessLevel::Write);
         assert_eq!(
             names(&lookups, &caller, call("banking-Deposit")).await,
             ["banking-Deposit"]

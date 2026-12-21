@@ -314,10 +314,9 @@ pub(super) async fn create_and_insert_external_event_impl(
         }
         None => {}
     }
-    crate::db::commit(tx).await?;
+    commit_and_notify(tx, &[&event], broadcaster.instance_id()).await?;
     broadcaster.publish(&event);
     record_event_appended(&event);
-    notify_event_appended(pool, &event, broadcaster.instance_id()).await;
     event_cache.append(&event).await;
 
     Ok(CreateExternalEventOutcome::Created(Box::new(event)))
@@ -978,8 +977,8 @@ pub(super) async fn create_and_insert_external_events_impl(
                 &payload_limits,
             )
             .await;
-            if matches!(&outcome, Ok(CreateExternalEventOutcome::Created(_))) {
-                crate::db::commit(tx).await?;
+            if let Ok(CreateExternalEventOutcome::Created(event)) = &outcome {
+                commit_and_notify(tx, &[event.as_ref()], broadcaster.instance_id()).await?;
             }
             return Ok(vec![outcome]);
         }
@@ -1062,7 +1061,14 @@ pub(super) async fn create_and_insert_external_events_impl(
                 outcomes
             }
         };
-        crate::db::commit(tx).await?;
+        let events: Vec<&Event> = outcomes
+            .iter()
+            .filter_map(|outcome| match outcome {
+                Ok(CreateExternalEventOutcome::Created(event)) => Some(event.as_ref()),
+                _ => None,
+            })
+            .collect();
+        commit_and_notify(tx, &events, broadcaster.instance_id()).await?;
         Ok::<_, crate::error::Error>(outcomes)
     }
     .await;
@@ -1079,9 +1085,8 @@ pub(super) async fn create_and_insert_external_events_impl(
             for event in &events {
                 broadcaster.publish(event);
                 record_event_appended(event);
-                event_cache.append(event).await;
             }
-            notify_events_appended(pool, &events, broadcaster.instance_id()).await;
+            event_cache.append_batch(&events).await;
             let mut outcomes = outcomes.into_iter();
             results
                 .into_iter()

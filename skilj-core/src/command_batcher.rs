@@ -119,7 +119,7 @@ pub struct CommandBatchItem {
 /// used for preparation. Authorisation remains the caller's responsibility.
 #[must_use = "a prepared command must be submitted to persist its decision"]
 pub struct PreparedCommand {
-    command: BatchedCommand,
+    command: crate::db::PreparedBatchCommand,
 }
 
 /// One command, sitting in a per-bounded-context queue - see this
@@ -129,7 +129,7 @@ pub struct PreparedCommand {
 /// §227), "the leader's command" is no longer one entry the leader can
 /// read its answer off directly.
 struct PendingCommand {
-    command: BatchedCommand,
+    command: crate::db::PreparedBatchCommand,
     reply: oneshot::Sender<BatchedCommandResult>,
 }
 
@@ -395,29 +395,32 @@ impl CommandBatcher {
             )
             .await?;
         Ok(PreparedCommand {
-            command: BatchedCommand {
-                command_type: item.command_type,
-                payload: item.payload,
-                client_id: item.client_id,
-                correlation_id: item.correlation_id,
-                causation_id: item.causation_id,
-                bounded_context_events: resolved.bounded_context_events,
-                covered_through: Some(resolved.covered_through),
-                consistency_tags: resolved.consistency_tags,
-                matching_events: resolved.matching_events,
-                initial_decision: resolved.decision,
-                now,
-                snapshot: resolved
-                    .snapshot_context
-                    .map(|snapshot| OwnedSnapshotContext {
-                        state_json: snapshot.state_json,
-                        as_of_sequence: snapshot.as_of_sequence,
-                    }),
-                snapshot_states: resolved.snapshot_states,
-                idempotency_key: item.idempotency_key,
-                event_types_by_name,
-                resolved: keys,
-                generation,
+            command: crate::db::PreparedBatchCommand {
+                command: BatchedCommand {
+                    command_type: item.command_type,
+                    payload: item.payload,
+                    client_id: item.client_id,
+                    correlation_id: item.correlation_id,
+                    causation_id: item.causation_id,
+                    bounded_context_events: resolved.bounded_context_events,
+                    covered_through: Some(resolved.covered_through),
+                    consistency_tags: resolved.consistency_tags,
+                    matching_events: resolved.matching_events,
+                    initial_decision: resolved.decision,
+                    now,
+                    snapshot: resolved
+                        .snapshot_context
+                        .map(|snapshot| OwnedSnapshotContext {
+                            state_json: snapshot.state_json,
+                            as_of_sequence: snapshot.as_of_sequence,
+                        }),
+                    snapshot_states: resolved.snapshot_states,
+                    idempotency_key: item.idempotency_key,
+                    event_types_by_name,
+                    resolved: keys,
+                    generation,
+                },
+                consistency_query: Some(resolved.consistency_query),
             },
         })
     }
@@ -443,7 +446,13 @@ impl CommandBatcher {
         key_service: Option<&KeyService>,
         prepared: PreparedCommand,
     ) -> Result<SubmitCommandOutcome> {
-        let bounded_context = prepared.command.command_type.bounded_context.name.clone();
+        let bounded_context = prepared
+            .command
+            .command
+            .command_type
+            .bounded_context
+            .name
+            .clone();
         let reply = self
             .enqueue(
                 pool,
@@ -488,7 +497,7 @@ impl CommandBatcher {
         snapshot_states: &[crate::plugin::SnapshotState],
         idempotency_key: Option<&str>,
         covered_through: Option<i64>,
-    ) -> Result<BatchedCommand> {
+    ) -> Result<crate::db::PreparedBatchCommand> {
         let (event_types_by_name, resolved, generation) =
             crate::db::warm_up_event_types_and_encryption_keys(
                 pool,
@@ -500,28 +509,30 @@ impl CommandBatcher {
             )
             .await?;
 
-        Ok(BatchedCommand {
-            command_type: command_type.clone(),
-            payload: payload.to_string(),
-            client_id: client_id.to_string(),
-            correlation_id: correlation_id.map(str::to_string),
-            causation_id: causation_id.map(str::to_string),
-            bounded_context_events: bounded_context_events.to_vec(),
-            covered_through,
-            consistency_tags: consistency_tags.to_vec(),
-            matching_events: matching_events.to_vec(),
-            initial_decision,
-            now,
-            snapshot: snapshot.map(|s| OwnedSnapshotContext {
-                state_json: s.state_json.to_string(),
-                as_of_sequence: s.as_of_sequence,
-            }),
-            snapshot_states: snapshot_states.to_vec(),
-            idempotency_key: idempotency_key.map(str::to_string),
-            event_types_by_name,
-            resolved,
-            generation,
-        })
+        Ok(crate::db::PreparedBatchCommand::from_batched(
+            BatchedCommand {
+                command_type: command_type.clone(),
+                payload: payload.to_string(),
+                client_id: client_id.to_string(),
+                correlation_id: correlation_id.map(str::to_string),
+                causation_id: causation_id.map(str::to_string),
+                bounded_context_events: bounded_context_events.to_vec(),
+                covered_through,
+                consistency_tags: consistency_tags.to_vec(),
+                matching_events: matching_events.to_vec(),
+                initial_decision,
+                now,
+                snapshot: snapshot.map(|s| OwnedSnapshotContext {
+                    state_json: s.state_json.to_string(),
+                    as_of_sequence: s.as_of_sequence,
+                }),
+                snapshot_states: snapshot_states.to_vec(),
+                idempotency_key: idempotency_key.map(str::to_string),
+                event_types_by_name,
+                resolved,
+                generation,
+            },
+        ))
     }
 
     /// Queues `commands`, in order, in one push - so nothing another
@@ -541,7 +552,7 @@ impl CommandBatcher {
         event_cache: &EventCache,
         key_service: Option<&KeyService>,
         bounded_context_name: &str,
-        commands: Vec<BatchedCommand>,
+        commands: Vec<crate::db::PreparedBatchCommand>,
     ) -> Vec<oneshot::Receiver<BatchedCommandResult>> {
         if commands.is_empty() {
             return Vec::new();
@@ -683,26 +694,29 @@ impl CommandBatcher {
     ) -> (Vec<Result<SubmitCommandOutcome>>, Option<usize>) {
         use futures_util::StreamExt;
 
-        let prepared: Vec<Result<BatchedCommand>> = futures_util::stream::iter(commands)
-            .map(|item| async move {
-                if item.command_type.bounded_context.name != bounded_context_name {
-                    return Err(crate::access_control::Error::GrantBoundedContextMismatch.into());
-                }
-                self.prepare_command(
-                    pool,
-                    dispatcher.as_ref(),
-                    snapshot_dispatcher,
-                    event_cache,
-                    item,
-                    key_service,
-                    Timestamp::now(),
-                )
-                .await
-                .map(|prepared| prepared.command)
-            })
-            .buffered(PREPARE_CONCURRENCY)
-            .collect()
-            .await;
+        let prepared: Vec<Result<crate::db::PreparedBatchCommand>> =
+            futures_util::stream::iter(commands)
+                .map(|item| async move {
+                    if item.command_type.bounded_context.name != bounded_context_name {
+                        return Err(
+                            crate::access_control::Error::GrantBoundedContextMismatch.into()
+                        );
+                    }
+                    self.prepare_command(
+                        pool,
+                        dispatcher.as_ref(),
+                        snapshot_dispatcher,
+                        event_cache,
+                        item,
+                        key_service,
+                        Timestamp::now(),
+                    )
+                    .await
+                    .map(|prepared| prepared.command)
+                })
+                .buffered(PREPARE_CONCURRENCY)
+                .collect()
+                .await;
 
         let first_failure = prepared.iter().position(Result::is_err);
         let mut queued = Vec::new();
@@ -944,19 +958,20 @@ impl CommandBatcher {
                 guard.armed = false;
             }
             let (batch, replies): (
-                Vec<BatchedCommand>,
+                Vec<crate::db::PreparedBatchCommand>,
                 Vec<oneshot::Sender<BatchedCommandResult>>,
             ) = pending.into_iter().map(|p| (p.command, p.reply)).unzip();
 
             let outcome = match leader_tx {
                 Err(e) => Err(e),
                 Ok(leader_tx) => {
-                    crate::db::commit_command_batch(
+                    crate::db::commit_command_batch_with(
                         leader_tx,
                         dispatcher,
                         projection_dispatcher,
                         key_service,
                         batch,
+                        Some(broadcaster.instance_id()),
                         Some(&self.slow),
                     )
                     .await
@@ -984,11 +999,10 @@ impl CommandBatcher {
                     }
                 }
                 Ok(results) => {
-                    // Every accepted command's own events, across the
-                    // whole batch, broadcast together once the shared
-                    // commit has actually succeeded.
-                    crate::db::broadcast_appended_batch(
-                        pool,
+                    // `pg_notify` already ran transactionally before commit;
+                    // publish locally, record metrics, and append_batch here
+                    // with zero second pool checkout.
+                    crate::db::publish_appended_batch(
                         broadcaster,
                         event_cache,
                         results.iter().flatten(),

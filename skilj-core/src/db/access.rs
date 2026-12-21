@@ -20,56 +20,6 @@ pub(super) struct RoleAccessMappingRow {
     pub(super) revoked_at: Option<Timestamp>,
 }
 
-impl RoleAccessMappingRow {
-    /// Needs `pool` (unlike every other row type's `into_domain`) since
-    /// `RoleAccessMapping` embeds a whole `Role` and a whole
-    /// `BoundedContext`, not just their ids - two more queries per row.
-    /// Fine for the single-row reads that use it; listings go through
-    /// `mappings_from_rows` instead, which batches both
-    /// (docs/architecture.md §126).
-    ///
-    /// `Ok(None)`, not a panic, when the role or bounded context this
-    /// row points to is gone by the time the follow-up query runs:
-    /// `hard_delete_bounded_context`'s `DROP SCHEMA`+`DELETE` and its
-    /// `ON DELETE CASCADE` onto this very table mean no *committed*
-    /// state ever has a `role_access_mappings` row outliving its
-    /// `bounded_contexts` row - but this method's own initial `SELECT`
-    /// and this follow-up lookup are two separate, unsynchronized
-    /// queries, not one snapshot, so a concurrent hard delete landing
-    /// in that gap is exactly this: a row this method legitimately read
-    /// a moment ago, now legitimately gone. Treating that as "wasn't in
-    /// the snapshot after all" rather than panicking is the same call
-    /// `list_role_access_mappings`'s "gone by the time you look" case
-    /// deserves anywhere it's read without a shared transaction.
-    pub(super) async fn into_domain(
-        self,
-        pool: &Pool,
-    ) -> crate::error::Result<Option<RoleAccessMapping>> {
-        let Some(role) = get_role(pool, &self.role_id).await? else {
-            return Ok(None);
-        };
-        let status = role_status_from_str(&self.status);
-        if status == RoleStatus::Active && role.status != RoleStatus::Active {
-            return Ok(None);
-        }
-        let Some(bounded_context) = get_bounded_context(pool, &self.bounded_context).await? else {
-            return Ok(None);
-        };
-        Ok(Some(RoleAccessMapping {
-            role,
-            bounded_context,
-            level: access_level_from_str(&self.level),
-            can_read_sensitive: self.can_read_sensitive,
-            scope: self.scope,
-            capabilities: self.capabilities.into_iter().collect(),
-            delegable: self.delegable.into_iter().collect(),
-            status,
-            created_at: self.created_at,
-            revoked_at: self.revoked_at,
-        }))
-    }
-}
-
 pub(super) const ROLE_ACCESS_MAPPING_COLUMNS: &str =
     "role_id, bounded_context, level, can_read_sensitive, scope, capabilities, delegable, \
      status, created_at, revoked_at";
@@ -103,32 +53,77 @@ pub async fn insert_role_access_mapping<'e>(
 }
 
 /// `None` when this `(role, bounded_context)` pair has no *active*
-/// mapping - a revoked one (if any) doesn't count, matching every rule
-/// in `access_control` that reads "the" mapping for a pair
-/// (`grant_role_access_mapping`'s `DuplicateActiveMapping` check,
-/// `revoke_role_access_mapping`'s own lookup). The partial unique index
-/// on `(role_id, bounded_context) WHERE status = 'active'` guarantees at
-/// most one row can ever match.
+/// mapping, its role is missing/inactive, or its bounded context is missing.
+/// Active mappings onto archived bounded contexts are still returned so callers
+/// emit `BoundedContextArchived` rather than `GrantNotActive`. Loaded in a
+/// single SQL join.
 #[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
 pub async fn get_active_role_access_mapping(
     pool: &Pool,
     role_id: &str,
     bounded_context: &str,
 ) -> crate::error::Result<Option<RoleAccessMapping>> {
-    let row: Option<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \
-         JOIN roles r ON r.id = m.role_id \
-         WHERE m.role_id = $1 AND m.bounded_context = $2 AND m.status = 'active' \
-         AND r.status = 'active'"
-    )))
-    .bind(role_id)
-    .bind(bounded_context)
-    .fetch_optional(pool)
-    .await?;
-    match row {
-        Some(row) => row.into_domain(pool).await,
-        None => Ok(None),
-    }
+    use sqlx::Row;
+    let aliased = |columns: &str, alias: &str| {
+        columns
+            .split(", ")
+            .map(|col| format!("{alias}.{} AS {alias}_{}", col.trim(), col.trim()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let sql = format!(
+        "SELECT {}, {}, {} \
+         FROM role_access_mappings m \
+         JOIN roles mr ON mr.id = m.role_id \
+         JOIN bounded_contexts bc ON bc.name = m.bounded_context \
+         {HYDRATED_BOUNDED_CONTEXT_JOINS} \
+         WHERE m.role_id = $1 AND m.bounded_context = $2 \
+         AND m.status = 'active' AND mr.status = 'active'",
+        aliased(ROLE_ACCESS_MAPPING_COLUMNS, "m"),
+        aliased(ROLE_COLUMNS, "mr"),
+        hydrated_bounded_context_columns(),
+    );
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(role_id)
+        .bind(bounded_context)
+        .fetch_optional(pool)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let role = Role {
+        id: row.try_get("mr_id")?,
+        external_subject: row.try_get("mr_external_subject")?,
+        name: row.try_get("mr_name")?,
+        superadmin: row.try_get("mr_superadmin")?,
+        status: role_status_from_str(&row.try_get::<String, _>("mr_status")?),
+        created_at: row
+            .try_get::<jiff_sqlx::Timestamp, _>("mr_created_at")?
+            .to_jiff(),
+        revoked_at: row
+            .try_get::<Option<jiff_sqlx::Timestamp>, _>("mr_revoked_at")?
+            .map(jiff_sqlx::Timestamp::to_jiff),
+        identity_subject_key: row.try_get("mr_identity_subject_key")?,
+    };
+    let bounded_context = hydrated_bounded_context(&row)?;
+    let capabilities: Vec<String> = row.try_get("m_capabilities")?;
+    let delegable: Vec<String> = row.try_get("m_delegable")?;
+    Ok(Some(RoleAccessMapping {
+        role,
+        bounded_context,
+        level: access_level_from_str(&row.try_get::<String, _>("m_level")?),
+        can_read_sensitive: row.try_get("m_can_read_sensitive")?,
+        scope: row.try_get("m_scope")?,
+        capabilities: capabilities.into_iter().collect(),
+        delegable: delegable.into_iter().collect(),
+        status: role_status_from_str(&row.try_get::<String, _>("m_status")?),
+        created_at: row
+            .try_get::<jiff_sqlx::Timestamp, _>("m_created_at")?
+            .to_jiff(),
+        revoked_at: row
+            .try_get::<Option<jiff_sqlx::Timestamp>, _>("m_revoked_at")?
+            .map(jiff_sqlx::Timestamp::to_jiff),
+    }))
 }
 
 /// Most capabilities one grant may hold, and most it may delegate

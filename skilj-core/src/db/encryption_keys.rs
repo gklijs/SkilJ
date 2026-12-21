@@ -782,6 +782,50 @@ pub(super) async fn resolve_encryption_keys_in(
     resolved: &mut std::collections::HashMap<(String, String), (EncryptionKey, i64, DataKey)>,
 ) -> crate::error::Result<()> {
     let subjects = crate::event_store::try_sensitive_field_subjects(sensitive_fields, payload)?;
+    resolve_encryption_key_subjects(
+        pool,
+        bounded_context,
+        generation,
+        subjects,
+        key_service,
+        resolved,
+    )
+    .await
+}
+
+pub(super) async fn resolve_encryption_keys_in_value(
+    pool: &Pool,
+    bounded_context: &str,
+    generation: &mut Option<ContextGeneration>,
+    sensitive_fields: &[SensitiveField],
+    payload: &serde_json::Value,
+    key_service: Option<&KeyService>,
+    resolved: &mut std::collections::HashMap<(String, String), (EncryptionKey, i64, DataKey)>,
+) -> crate::error::Result<()> {
+    if sensitive_fields.is_empty() {
+        return Ok(());
+    }
+    let mut subjects = Vec::new();
+    crate::event_store::push_sensitive_field_subjects(sensitive_fields, payload, &mut subjects);
+    resolve_encryption_key_subjects(
+        pool,
+        bounded_context,
+        generation,
+        subjects,
+        key_service,
+        resolved,
+    )
+    .await
+}
+
+async fn resolve_encryption_key_subjects(
+    pool: &Pool,
+    bounded_context: &str,
+    generation: &mut Option<ContextGeneration>,
+    subjects: Vec<(String, String)>,
+    key_service: Option<&KeyService>,
+    resolved: &mut std::collections::HashMap<(String, String), (EncryptionKey, i64, DataKey)>,
+) -> crate::error::Result<()> {
     if subjects.is_empty() {
         return Ok(());
     }

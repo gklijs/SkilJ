@@ -533,10 +533,9 @@ pub async fn fire_system_event(
     .execute(&mut *tx)
     .await?;
 
-    crate::db::commit(tx).await?;
+    commit_and_notify(tx, &[&event], broadcaster.instance_id()).await?;
     broadcaster.publish(&event);
     record_event_appended(&event);
-    notify_event_appended(pool, &event, broadcaster.instance_id()).await;
     event_cache.append(&event).await;
 
     Ok(Some(event))

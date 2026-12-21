@@ -7,6 +7,11 @@ mod sequence_pool;
 use sequence_pool::SequencePool;
 mod batch_leader;
 pub use batch_leader::begin_command_batch_leader_tx;
+pub(in crate::db) use batch_leader::command_consistency_query_from_value;
+use batch_leader::{batch_recheck_delta, outcome_events, publish_appended_events};
+pub(crate) use batch_leader::{
+    commit_command_batch_with, publish_appended_batch, PreparedBatchCommand,
+};
 mod batch_set;
 pub(in crate::db) use batch_set::{
     ensure_leader_tx_usable, fold_events_into_sync_projections_in_tx, AsSetSavepoint,
@@ -223,8 +228,13 @@ pub async fn submit_command(
     )
     .await?;
 
-    crate::db::commit(tx).await?;
-    broadcast_appended_events(pool, broadcaster, event_cache, &outcome).await;
+    commit_and_notify(
+        tx,
+        outcome_events(&outcome).as_slice(),
+        broadcaster.instance_id(),
+    )
+    .await?;
+    publish_appended_events(broadcaster, event_cache, &outcome).await;
 
     Ok(outcome)
 }
@@ -298,13 +308,12 @@ pub async fn warm_up_event_types_and_encryption_keys(
         .await?;
         for spec in events {
             if let Some(event_type) = event_types_by_name.get(&spec.event_type) {
-                let spec_payload = spec.payload.to_string();
-                resolve_encryption_keys_in(
+                resolve_encryption_keys_in_value(
                     pool,
                     bounded_context_name,
                     &mut generation,
                     &event_type.sensitive_fields,
-                    &spec_payload,
+                    &spec.payload,
                     key_service,
                     &mut resolved,
                 )
@@ -373,10 +382,8 @@ pub async fn broadcast_appended_events(
 }
 
 /// [`broadcast_appended_events`] for every outcome of a committed batch at
-/// once: each event is published and cached as before, and the other
-/// instances are notified of all of them in one statement rather than one
-/// round trip per event, which the batch's callers used to wait out
-/// before getting their answers (docs/architecture.md §196).
+/// once (compatibility shim: `CommandBatcher::run_as_leader` now emits
+/// `pg_notify` transactionally inside `commit_command_batch_with`).
 pub async fn broadcast_appended_batch<'a>(
     pool: &Pool,
     broadcaster: &crate::event_store::EventBroadcaster,
@@ -393,9 +400,22 @@ pub async fn broadcast_appended_batch<'a>(
     for event in &events {
         broadcaster.publish(event);
         record_event_appended(event);
-        event_cache.append(event).await;
     }
-    notify_events_appended(pool, &events, broadcaster.instance_id()).await;
+    event_cache.append_batch(&events).await;
+    if let Err(err) = notify_events_appended_on(
+        pool,
+        &events,
+        broadcaster.instance_id(),
+        NOTIFY_QUEUE_USAGE_THRESHOLD,
+    )
+    .await
+    {
+        tracing::warn!(
+            error = %err,
+            "NOTIFY skilj_events failed - other instances may miss these events' live push \
+             until their next poll-based read"
+        );
+    }
 }
 
 /// Where a command's re-check under the lock starts: where its optimistic
@@ -414,86 +434,6 @@ pub(super) fn recheck_from(
         .max()
         .unwrap_or_else(|| snapshot_as_of.unwrap_or(-1));
     covered_through.map_or(original_highest, |c| c.max(original_highest))
-}
-
-/// The re-checks of every command in `batch` whose read is older than
-/// the lock, as one tag query (docs/architecture.md §196): over the union
-/// of their consistency tags, from the lowest position any of them starts
-/// at, up to `locked_highest`. Each command then keeps its own part in
-/// memory - the events past its own position matching its own tags -
-/// which is exactly what its own query would have returned, through the
-/// same tag index. `None` when no command needs a re-check. A command
-/// whose query reads nothing needs none (docs/architecture.md §201), and
-/// its tags would only widen the query.
-///
-/// The tag list is padded, repeating its last tag, to a power of two: the
-/// query's text has one `OR` term per tag, and a batch's union varies in
-/// size, so unpadded it would be a new prepared statement for nearly
-/// every batch.
-pub(super) async fn batch_recheck_delta(
-    conn: &mut sqlx::PgConnection,
-    dispatcher: &dyn crate::plugin::CommandDispatcher,
-    batch: &[BatchedCommand],
-    locked_highest: i64,
-) -> crate::error::Result<Option<Vec<Event>>> {
-    let mut from: Option<i64> = None;
-    let mut tags: Vec<Tag> = Vec::new();
-    for item in batch {
-        let covered = recheck_from(
-            &item.bounded_context_events,
-            item.snapshot.as_ref().map(|s| s.as_of_sequence),
-            item.covered_through,
-        );
-        let query = command_consistency_query(dispatcher, &item.command_type, &item.payload)?;
-        if covered >= locked_highest || crate::event_store::query_reads_nothing(&query) {
-            continue;
-        }
-        for tag in item
-            .consistency_tags
-            .iter()
-            .filter(|tag| !query.is_empty() || tag.value.is_some())
-        {
-            from = Some(from.map_or(covered, |f| f.min(covered)));
-            if !tags.contains(tag) {
-                tags.push(tag.clone());
-            }
-        }
-    }
-    let (Some(from), Some(first)) = (from, batch.first()) else {
-        return Ok(None);
-    };
-    let padded = tags.len().next_power_of_two();
-    let last = tags
-        .last()
-        .cloned()
-        .expect("a command needing a re-check has tags");
-    tags.resize(padded, last);
-    let mut known = std::collections::HashMap::new();
-    for item in batch {
-        for (name, event_type) in &item.event_types_by_name {
-            known
-                .entry(name.clone())
-                .or_insert_with(|| event_type.clone());
-        }
-    }
-    let started = std::time::Instant::now();
-    let mut events = list_events_for_bounded_context_matching_tags_with_bc(
-        conn,
-        &first.command_type.bounded_context,
-        &tags,
-        Some(from),
-        Some(&known),
-        None,
-    )
-    .await?;
-    events.retain(|e| e.sequence <= locked_highest);
-    tracing::debug!(
-        bounded_context = %first.command_type.bounded_context.name,
-        delta_query_us = started.elapsed().as_micros(),
-        delta_rows = events.len(),
-        "command decide delta query"
-    );
-    Ok(Some(events))
 }
 
 /// The highest position any of `states` holds its value's events
@@ -943,6 +883,8 @@ pub(super) async fn decide_command_in_tx(
     dispatcher: &dyn crate::plugin::CommandDispatcher,
     command_type: &CommandType,
     payload: &str,
+    parsed_payload: Option<&serde_json::Value>,
+    pre_derived_query: Option<&[QueryItem]>,
     client_id: &str,
     bounded_context_events: &[Event],
     consistency_tags: &[Tag],
@@ -1015,12 +957,20 @@ pub(super) async fn decide_command_in_tx(
         if refresh_blind {
             refresh_blind_generations(&mut *conn, &bounded_context_name, &blind).await?;
         }
-        let current = crate::event_store::derive_tags(
-            &command_type.tag_mappings,
-            payload,
-            &blind,
-            &bounded_context_name,
-        )?;
+        let current = match parsed_payload {
+            Some(parsed) => crate::payload_json::derive_tags_from_value(
+                &command_type.tag_mappings,
+                parsed,
+                &blind,
+                &bounded_context_name,
+            )?,
+            None => crate::event_store::derive_tags(
+                &command_type.tag_mappings,
+                payload,
+                &blind,
+                &bounded_context_name,
+            )?,
+        };
         if current != consistency_tags {
             return Err(crate::blind::Error::Rotated {
                 bounded_context: bounded_context_name,
@@ -1032,8 +982,24 @@ pub(super) async fn decide_command_in_tx(
     let mut final_decision = initial_decision;
     // docs/architecture.md §198: what the command reads and conflicts on.
     // Without a query of its own, one item per consistency tag - every
-    // event carrying any of them, as before.
-    let consistency_query = command_consistency_query(dispatcher, command_type, payload)?;
+    // event carrying any of them, as before. Blind rotation was checked above,
+    // so any pre-derived query is guaranteed current.
+    let consistency_query = match pre_derived_query {
+        Some(pre) => pre.to_vec(),
+        None => match parsed_payload {
+            Some(parsed) => {
+                let mappings =
+                    dispatcher.consistency_query(&bounded_context_name, &command_type.name);
+                command_consistency_query_from_value(
+                    dispatcher,
+                    command_type,
+                    mappings.as_deref(),
+                    parsed,
+                )?
+            }
+            None => command_consistency_query(dispatcher, command_type, payload)?,
+        },
+    };
     let query = crate::event_store::effective_query(&consistency_query, consistency_tags);
     // docs/architecture.md §196: no copy of the history unless a conflict
     // below needs an extended one. The boundary is a plain maximum, raised
@@ -1390,6 +1356,7 @@ pub(super) async fn provision_missing_encryption_keys(
     let needed_subjects = missing_encryption_subjects(
         command_type,
         payload,
+        None,
         event_specs,
         event_types_by_name,
         resolved,
@@ -1411,18 +1378,33 @@ pub(super) async fn provision_missing_encryption_keys(
 pub(super) fn missing_encryption_subjects(
     command_type: &CommandType,
     payload: &str,
+    parsed_payload: Option<&serde_json::Value>,
     event_specs: &[crate::shared::EventSpec],
     event_types_by_name: &std::collections::HashMap<String, EventType>,
     resolved: &std::collections::HashMap<(String, String), (EncryptionKey, i64, DataKey)>,
 ) -> crate::error::Result<Vec<(String, String)>> {
-    let mut needed_subjects: Vec<(String, String)> =
-        crate::event_store::try_sensitive_field_subjects(&command_type.sensitive_fields, payload)?;
+    let mut needed_subjects = match parsed_payload {
+        Some(parsed) => {
+            let mut subjects = Vec::new();
+            crate::event_store::push_sensitive_field_subjects(
+                &command_type.sensitive_fields,
+                parsed,
+                &mut subjects,
+            );
+            subjects
+        }
+        None => crate::event_store::try_sensitive_field_subjects(
+            &command_type.sensitive_fields,
+            payload,
+        )?,
+    };
     for spec in event_specs {
         if let Some(event_type) = event_types_by_name.get(&spec.event_type) {
-            needed_subjects.extend(crate::event_store::try_sensitive_field_subjects(
+            crate::event_store::push_sensitive_field_subjects(
                 &event_type.sensitive_fields,
-                &spec.payload.to_string(),
-            )?);
+                &spec.payload,
+                &mut needed_subjects,
+            );
         }
     }
     needed_subjects.retain(|pair| !resolved.contains_key(pair));
@@ -1659,6 +1641,8 @@ pub(super) async fn submit_one_command_in_tx(
         dispatcher,
         command_type,
         payload,
+        None,
+        None,
         client_id,
         bounded_context_events,
         consistency_tags,
@@ -1843,7 +1827,6 @@ pub struct CommandBatchLeaderTx {
 /// (`command_batcher::CommandBatcher`) is expected to treat every command
 /// in the batch as failed identically, not to guess from whatever this
 /// function got partway through computing.
-#[tracing::instrument(skip_all, fields(batch_size = batch.len()))]
 pub async fn commit_command_batch(
     leader_tx: CommandBatchLeaderTx,
     dispatcher: &dyn crate::plugin::CommandDispatcher,
@@ -1852,111 +1835,20 @@ pub async fn commit_command_batch(
     batch: Vec<BatchedCommand>,
     slow: Option<&crate::slow_command::SlowCommandWarnings>,
 ) -> crate::error::Result<Vec<BatchedCommandResult>> {
-    let CommandBatchLeaderTx {
-        mut tx,
-        bounded_context_name,
-        locked_highest,
-        sync_projections,
-        payload_limits,
-        generation,
-    } = leader_tx;
-    let payload_limits = payload_limits.apply(projection_dispatcher.payload_limits());
-
-    COMMAND_BATCH_SIZE.record(
-        batch.len() as u64,
-        &[KeyValue::new(
-            "bounded_context",
-            bounded_context_name.clone(),
-        )],
-    );
-    // A plain log line alongside the histogram above - purely so a load
-    // test can grep achieved batch sizes straight out of server logs
-    // without standing up an OTLP receiver, per
-    // docs/load-test-report-2026-09-18*.md's own "skipped OTel/Grafana"
-    // reasoning. The histogram is the lasting instrument; this is the
-    // zero-infra way to read it for one investigation.
-    tracing::debug!(
-        bounded_context = %bounded_context_name,
-        batch_size = batch.len(),
-        "command batch committed"
-    );
-
-    let batch_len = batch.len();
-    // docs/architecture.md §196: decided and written as a set first, in a
-    // savepoint. Anything failing there - a statement, or a sync
-    // projection refusing an event - rolls the savepoint back and the
-    // batch is replayed one command at a time, each in its own savepoint,
-    // which isolates the failure to its command as before.
-    let mut savepoint = AsSetSavepoint::default();
-    let as_set = match write_command_batch_as_set(
-        &mut tx,
-        &mut savepoint,
+    let prepared = batch
+        .into_iter()
+        .map(PreparedBatchCommand::from_batched)
+        .collect();
+    commit_command_batch_with(
+        leader_tx,
         dispatcher,
         projection_dispatcher,
         key_service,
-        &batch,
-        locked_highest,
-        &sync_projections,
-        &generation,
+        prepared,
+        None,
         slow,
-        &payload_limits,
     )
     .await
-    {
-        Ok(written) => Some(written),
-        Err(e) => {
-            tracing::debug!(
-                bounded_context = %bounded_context_name,
-                batch_size = batch_len,
-                error = %e,
-                "command batch not written as a set - replaying it one command at a time"
-            );
-            if savepoint.open {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "ROLLBACK TO SAVEPOINT {AS_SET_SAVEPOINT}"
-                )))
-                .execute(&mut *tx)
-                .await?;
-            }
-            None
-        }
-    };
-    let (results, timing) = match as_set {
-        Some(written) => written,
-        None => {
-            commit_command_batch_per_command(
-                &mut tx,
-                dispatcher,
-                projection_dispatcher,
-                key_service,
-                &bounded_context_name,
-                locked_highest,
-                &sync_projections,
-                &generation,
-                batch,
-                slow,
-                &payload_limits,
-            )
-            .await?
-        }
-    };
-
-    let commit_started = std::time::Instant::now();
-    crate::db::commit(tx).await?;
-    let commit_elapsed = commit_started.elapsed();
-
-    tracing::debug!(
-        bounded_context = %bounded_context_name,
-        batch_size = batch_len,
-        as_set = timing.as_set,
-        decide_us = timing.decide.as_micros(),
-        sequence_us = timing.sequence.as_micros(),
-        persist_us = timing.persist.as_micros(),
-        commit_us = commit_elapsed.as_micros(),
-        "command batch phase timing"
-    );
-
-    Ok(results)
 }
 
 /// `commit_command_batch`'s per-command path: every command in `batch`, in
@@ -1976,7 +1868,7 @@ pub(super) async fn commit_command_batch_per_command(
     locked_highest: i64,
     sync_projections: &[String],
     generation: &ContextGeneration,
-    batch: Vec<BatchedCommand>,
+    batch: Vec<PreparedBatchCommand>,
     slow: Option<&crate::slow_command::SlowCommandWarnings>,
     payload_limits: &crate::payload_limits::PayloadLimits,
 ) -> crate::error::Result<(Vec<BatchedCommandResult>, BatchPhaseTiming)> {
@@ -1997,7 +1889,8 @@ pub(super) async fn commit_command_batch_per_command(
     let mut sequence_pool = SequencePool::new();
     let batch_len = batch.len();
 
-    for (idx, item) in batch.into_iter().enumerate() {
+    for (idx, entry) in batch.into_iter().enumerate() {
+        let item = entry.command;
         // As in the set path: refused alone, taking no sequence number.
         if stale_generation(&item, generation) {
             results.push(Err(crate::error::Error::row_not_found()));
@@ -2015,6 +1908,8 @@ pub(super) async fn commit_command_batch_per_command(
             dispatcher,
             &item.command_type,
             &item.payload,
+            None,
+            entry.consistency_query.as_deref(),
             &item.client_id,
             &item.bounded_context_events,
             &item.consistency_tags,
@@ -2463,16 +2358,31 @@ pub async fn dry_run_command(
                 }
             };
             let mut events = Vec::with_capacity(specs.len());
+            let mut needs_a_key = !crate::event_store::try_sensitive_field_subjects(
+                &command_type.sensitive_fields,
+                payload,
+            )?
+            .is_empty();
             for spec in specs {
                 let event_type = event_types[&spec.event_type].clone();
+                if !event_type.sensitive_fields.is_empty() {
+                    let mut subjects = Vec::new();
+                    crate::event_store::push_sensitive_field_subjects(
+                        &event_type.sensitive_fields,
+                        &spec.payload,
+                        &mut subjects,
+                    );
+                    needs_a_key |= !subjects.is_empty();
+                }
+                let tags = crate::payload_json::derive_tags_from_value(
+                    &event_type.tag_mappings,
+                    &spec.payload,
+                    &dispatcher.blind_index(),
+                    &command_type.bounded_context.name,
+                )?;
                 let payload = spec.payload.to_string();
                 events.push(WouldBeEvent {
-                    tags: crate::event_store::derive_tags(
-                        &event_type.tag_mappings,
-                        &payload,
-                        &dispatcher.blind_index(),
-                        &command_type.bounded_context.name,
-                    )?,
+                    tags,
                     event_type,
                     payload,
                     client_id: client_id.to_string(),
@@ -2482,18 +2392,6 @@ pub async fn dry_run_command(
                 if let Some(event) = events.get_mut(index) {
                     event.tags = tags;
                 }
-            }
-            let mut needs_a_key = !crate::event_store::try_sensitive_field_subjects(
-                &command_type.sensitive_fields,
-                payload,
-            )?
-            .is_empty();
-            for event in &events {
-                needs_a_key |= !crate::event_store::try_sensitive_field_subjects(
-                    &event.event_type.sensitive_fields,
-                    &event.payload,
-                )?
-                .is_empty();
             }
             if needs_a_key && key_service.is_none() {
                 return Err(encryption::Error::MasterKeyNotConfigured.into());

@@ -85,6 +85,14 @@ impl TemplateCache {
             _ => bounded_context.to_string(),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn insert_for_test(&self, bounded_context: &str, template: Option<&str>) {
+        self.current
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(bounded_context.to_string(), template.map(str::to_string));
+    }
 }
 
 #[cfg(test)]

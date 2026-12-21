@@ -4,6 +4,275 @@
 
 use super::*;
 
+pub(super) fn outcome_events(outcome: &SubmitCommandOutcome) -> Vec<&Event> {
+    match outcome {
+        SubmitCommandOutcome::Accepted { events, .. } => events.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub(super) async fn publish_appended_events(
+    broadcaster: &crate::event_store::EventBroadcaster,
+    event_cache: &crate::event_cache::EventCache,
+    outcome: &SubmitCommandOutcome,
+) {
+    publish_appended_batch(broadcaster, event_cache, std::iter::once(outcome)).await;
+}
+
+pub(crate) async fn publish_appended_batch<'a>(
+    broadcaster: &crate::event_store::EventBroadcaster,
+    event_cache: &crate::event_cache::EventCache,
+    outcomes: impl IntoIterator<Item = &'a SubmitCommandOutcome>,
+) {
+    let events: Vec<&Event> = outcomes
+        .into_iter()
+        .flat_map(|outcome| match outcome {
+            SubmitCommandOutcome::Accepted { events, .. } => events.as_slice(),
+            _ => &[],
+        })
+        .collect();
+    for event in &events {
+        broadcaster.publish(event);
+        record_event_appended(event);
+    }
+    event_cache.append_batch(&events).await;
+}
+
+pub(in crate::db) fn command_consistency_query_from_value(
+    dispatcher: &dyn crate::plugin::CommandDispatcher,
+    command_type: &CommandType,
+    mappings: Option<&[crate::shared::QueryItemMapping]>,
+    parsed: &serde_json::Value,
+) -> crate::error::Result<Vec<QueryItem>> {
+    let bounded_context = &command_type.bounded_context.name;
+    match mappings {
+        Some(mappings) => crate::payload_json::derive_query_from_value(
+            mappings,
+            parsed,
+            &dispatcher.blind_index(),
+            bounded_context,
+        ),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The re-checks of every command in `batch` whose read is older than
+/// the lock, as one tag query (docs/architecture.md §196): over the union
+/// of their consistency tags, from the lowest position any of them starts
+/// at, up to `locked_highest`.
+pub(super) async fn batch_recheck_delta(
+    conn: &mut sqlx::PgConnection,
+    dispatcher: &dyn crate::plugin::CommandDispatcher,
+    batch: &[PreparedBatchCommand],
+    locked_highest: i64,
+) -> crate::error::Result<Option<Vec<Event>>> {
+    let mut from: Option<i64> = None;
+    let mut tags: Vec<Tag> = Vec::new();
+    for entry in batch {
+        let item = &entry.command;
+        let covered = recheck_from(
+            &item.bounded_context_events,
+            item.snapshot.as_ref().map(|s| s.as_of_sequence),
+            item.covered_through,
+        );
+        let derived_query;
+        let query = match entry.consistency_query.as_deref() {
+            Some(pre) => pre,
+            None => {
+                derived_query =
+                    command_consistency_query(dispatcher, &item.command_type, &item.payload)?;
+                &derived_query
+            }
+        };
+        if covered >= locked_highest || crate::event_store::query_reads_nothing(query) {
+            continue;
+        }
+        for tag in item
+            .consistency_tags
+            .iter()
+            .filter(|tag| !query.is_empty() || tag.value.is_some())
+        {
+            from = Some(from.map_or(covered, |f| f.min(covered)));
+            if !tags.contains(tag) {
+                tags.push(tag.clone());
+            }
+        }
+    }
+    let (Some(from), Some(first)) = (from, batch.first()) else {
+        return Ok(None);
+    };
+    let padded = tags.len().next_power_of_two();
+    let last = tags
+        .last()
+        .cloned()
+        .expect("a command needing a re-check has tags");
+    tags.resize(padded, last);
+    let mut known = std::collections::HashMap::new();
+    for entry in batch {
+        for (name, event_type) in &entry.command.event_types_by_name {
+            known
+                .entry(name.clone())
+                .or_insert_with(|| event_type.clone());
+        }
+    }
+    let started = std::time::Instant::now();
+    let mut events = list_events_for_bounded_context_matching_tags_with_bc(
+        conn,
+        &first.command.command_type.bounded_context,
+        &tags,
+        Some(from),
+        Some(&known),
+        None,
+    )
+    .await?;
+    events.retain(|e| e.sequence <= locked_highest);
+    tracing::debug!(
+        bounded_context = %first.command.command_type.bounded_context.name,
+        delta_query_us = started.elapsed().as_micros(),
+        delta_rows = events.len(),
+        "command decide delta query"
+    );
+    Ok(Some(events))
+}
+
+/// Crate-private sidecar carrying an optional pre-derived consistency query
+/// alongside [`BatchedCommand`] so the public `BatchedCommand` struct stays
+/// completely unmodified.
+pub(crate) struct PreparedBatchCommand {
+    pub(crate) command: BatchedCommand,
+    pub(crate) consistency_query: Option<Vec<QueryItem>>,
+}
+
+impl PreparedBatchCommand {
+    pub(crate) fn from_batched(command: BatchedCommand) -> Self {
+        Self {
+            command,
+            consistency_query: None,
+        }
+    }
+}
+
+/// [`commit_command_batch`] accepting [`PreparedBatchCommand`] sidecars so
+/// commands prepared via `CommandBatcher::prepare_command` reuse their
+/// pre-derived consistency queries and notify transactionally before commit
+/// (docs/architecture.md §278).
+#[tracing::instrument(skip_all, fields(batch_size = batch.len()))]
+pub(crate) async fn commit_command_batch_with(
+    leader_tx: CommandBatchLeaderTx,
+    dispatcher: &dyn crate::plugin::CommandDispatcher,
+    projection_dispatcher: &dyn crate::plugin::ProjectionDispatcher,
+    key_service: Option<&KeyService>,
+    batch: Vec<PreparedBatchCommand>,
+    origin_instance_id: Option<&str>,
+    slow: Option<&crate::slow_command::SlowCommandWarnings>,
+) -> crate::error::Result<Vec<BatchedCommandResult>> {
+    let CommandBatchLeaderTx {
+        mut tx,
+        bounded_context_name,
+        locked_highest,
+        sync_projections,
+        payload_limits,
+        generation,
+    } = leader_tx;
+    let payload_limits = payload_limits.apply(projection_dispatcher.payload_limits());
+
+    COMMAND_BATCH_SIZE.record(
+        batch.len() as u64,
+        &[KeyValue::new(
+            "bounded_context",
+            bounded_context_name.clone(),
+        )],
+    );
+    tracing::debug!(
+        bounded_context = %bounded_context_name,
+        batch_size = batch.len(),
+        "command batch committed"
+    );
+
+    let batch_len = batch.len();
+    let mut savepoint = AsSetSavepoint::default();
+    let as_set = match write_command_batch_as_set(
+        &mut tx,
+        &mut savepoint,
+        dispatcher,
+        projection_dispatcher,
+        key_service,
+        &batch,
+        locked_highest,
+        &sync_projections,
+        &generation,
+        slow,
+        &payload_limits,
+    )
+    .await
+    {
+        Ok(written) => Some(written),
+        Err(e) => {
+            tracing::debug!(
+                bounded_context = %bounded_context_name,
+                batch_size = batch_len,
+                error = %e,
+                "command batch not written as a set - replaying it one command at a time"
+            );
+            if savepoint.open {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ROLLBACK TO SAVEPOINT {AS_SET_SAVEPOINT}"
+                )))
+                .execute(&mut *tx)
+                .await?;
+            }
+            None
+        }
+    };
+    let (results, timing) = match as_set {
+        Some(written) => written,
+        None => {
+            commit_command_batch_per_command(
+                &mut tx,
+                dispatcher,
+                projection_dispatcher,
+                key_service,
+                &bounded_context_name,
+                locked_highest,
+                &sync_projections,
+                &generation,
+                batch,
+                slow,
+                &payload_limits,
+            )
+            .await?
+        }
+    };
+
+    let commit_started = std::time::Instant::now();
+    let events: Vec<&Event> = results
+        .iter()
+        .flatten()
+        .flat_map(|outcome| match outcome {
+            SubmitCommandOutcome::Accepted { events, .. } => events.as_slice(),
+            _ => &[],
+        })
+        .collect();
+    match origin_instance_id {
+        Some(origin_instance_id) => commit_and_notify(tx, &events, origin_instance_id).await?,
+        None => crate::db::commit(tx).await?,
+    }
+    let commit_elapsed = commit_started.elapsed();
+
+    tracing::debug!(
+        bounded_context = %bounded_context_name,
+        batch_size = batch_len,
+        as_set = timing.as_set,
+        decide_us = timing.decide.as_micros(),
+        sequence_us = timing.sequence.as_micros(),
+        persist_us = timing.persist.as_micros(),
+        commit_us = commit_elapsed.as_micros(),
+        "command batch phase timing"
+    );
+
+    Ok(results)
+}
+
 /// The lock-acquiring half of [`submit_command_batch`], pulled out
 /// (issue #36) so `command_batcher::CommandBatcher::run_as_leader`
 /// can await this - the one part of the batch's own processing whose
