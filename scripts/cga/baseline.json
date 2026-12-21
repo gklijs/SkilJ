@@ -211,7 +211,7 @@
       "file": "<registry>/serde_json-1.0.157/src/macros.rs",
       "message": "call to drop of `serde_json::Map<std::string::String, serde_json::Value>` which can panic",
       "source": "})",
-      "count": 23
+      "count": 24
     },
     {
       "file": "<registry>/serde_json-1.0.157/src/macros.rs",
@@ -223,7 +223,7 @@
       "file": "<registry>/serde_json-1.0.157/src/macros.rs",
       "message": "call to method `<T as std::convert::Into<U>>::into` which can panic",
       "source": "let _ = $object.insert(($($key)+).into(), $value);",
-      "count": 3
+      "count": 2
     },
     {
       "file": "<registry>/serde_json-1.0.157/src/map.rs",
@@ -283,11 +283,23 @@
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 162
+      "count": 161
+    },
+    {
+      "file": "<registry>/tracing-0.1.45/src/macros.rs",
+      "message": "call to closure `db::append_notifier::AppendNotifier::queue::{closure#1}` which can panic",
+      "source": "(|value_set: $crate::field::ValueSet| { let meta = __CALLSITE.metadata(); // event with contextual parent $crate::Event::dispatch( meta, &value_set ); $crate::__tracing_log!( $lvl, __CALLSITE, &value_set ); })($crate::valueset_all!(__CALLSITE.metadata().fields(), $($fields)*));",
+      "count": 1
     },
     {
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
       "message": "call to closure `db::concurrent_indexes::warn_foreign_once::{closure#1}` which can panic",
+      "source": "(|value_set: $crate::field::ValueSet| { let meta = __CALLSITE.metadata(); // event with contextual parent $crate::Event::dispatch( meta, &value_set ); $crate::__tracing_log!( $lvl, __CALLSITE, &value_set ); })($crate::valueset_all!(__CALLSITE.metadata().fields(), $($fields)*));",
+      "count": 1
+    },
+    {
+      "file": "<registry>/tracing-0.1.45/src/macros.rs",
+      "message": "call to closure `db::notify_payloads::{closure#0}` which can panic",
       "source": "(|value_set: $crate::field::ValueSet| { let meta = __CALLSITE.metadata(); // event with contextual parent $crate::Event::dispatch( meta, &value_set ); $crate::__tracing_log!( $lvl, __CALLSITE, &value_set ); })($crate::valueset_all!(__CALLSITE.metadata().fields(), $($fields)*));",
       "count": 1
     },
@@ -3145,6 +3157,24 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
       "source": "revoked_contexts.push(bounded_context);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/append_notifier.rs",
+      "message": "call to drop of `std::result::Result<(), tokio::sync::mpsc::error::SendError<std::vec::Vec<std::string::String>>>` which can panic",
+      "source": "if sender.send(payloads).is_err() {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/append_notifier.rs",
+      "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/append_notifier.rs",
+      "message": "call to method `tokio::sync::mpsc::UnboundedSender::<T>::send` which can panic",
+      "source": "if sender.send(payloads).is_err() {",
       "count": 1
     },
     {
@@ -6876,7 +6906,7 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `shared::CommandDecision` which can panic",
-      "source": ") -> crate::error::Result<SubmitCommandOutcome> { let bounded_context_name = command_type.bounded_context.name.clone(); // issue #32: a pre-lock warm-up for the common, no-DCB-conflict // path - mirrors `create_and_insert_external_event`/ // `create_and_insert_direct_event`'s own \"resolve encryption keys // before opening the transaction\" shape, extended here to event-type // lookups too. See `warm_up_event_types_and_encryption_keys`'s own // doc comment for why this is always safe, never just an // optimisation this function's own correctness depends on. let (event_types_by_name, resolved, generation) = warm_up_event_types_and_encryption_keys( pool, &bounded_context_name, command_type, payload, &initial_decision, key_service, ) .await?; let mut tx = pool.begin().await?; // Keys warmed up above belong to the bounded context's lifetime they // were read in: refused before the lock if it was deleted, or created // again, since (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (locked_highest, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // Fetched once for the whole submission, not once per event ( // issue #32) - and only now, after the lock above is already held, // which is what keeps this read race-free against // `promote_projection_rebuild` (see // `insert_event_and_update_sync_projections_in_tx`'s own doc comment). let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; let outcome = submit_one_command_in_tx( &mut tx, dispatcher, projection_dispatcher, command_type, payload, client_id, correlation_id, causation_id, bounded_context_events, consistency_tags, matching_events, initial_decision, key_service, now, snapshot, snapshot_states, idempotency_key, locked_highest, &sync_projections, &[], event_types_by_name, resolved, generation.as_ref(), covered_through, context, &payload_limits, ) .await?; commit_and_notify( tx, outcome_events(&outcome).as_slice(), broadcaster.instance_id(), ) .await?; publish_appended_events(broadcaster, event_cache, &outcome).await; Ok(outcome) }",
+      "source": ") -> crate::error::Result<SubmitCommandOutcome> { let bounded_context_name = command_type.bounded_context.name.clone(); // issue #32: a pre-lock warm-up for the common, no-DCB-conflict // path - mirrors `create_and_insert_external_event`/ // `create_and_insert_direct_event`'s own \"resolve encryption keys // before opening the transaction\" shape, extended here to event-type // lookups too. See `warm_up_event_types_and_encryption_keys`'s own // doc comment for why this is always safe, never just an // optimisation this function's own correctness depends on. let (event_types_by_name, resolved, generation) = warm_up_event_types_and_encryption_keys( pool, &bounded_context_name, command_type, payload, &initial_decision, key_service, ) .await?; let mut tx = pool.begin().await?; // Keys warmed up above belong to the bounded context's lifetime they // were read in: refused before the lock if it was deleted, or created // again, since (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (locked_highest, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // Fetched once for the whole submission, not once per event ( // issue #32) - and only now, after the lock above is already held, // which is what keeps this read race-free against // `promote_projection_rebuild` (see // `insert_event_and_update_sync_projections_in_tx`'s own doc comment). let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; let outcome = submit_one_command_in_tx( &mut tx, dispatcher, projection_dispatcher, command_type, payload, client_id, correlation_id, causation_id, bounded_context_events, consistency_tags, matching_events, initial_decision, key_service, now, snapshot, snapshot_states, idempotency_key, locked_highest, &sync_projections, &[], event_types_by_name, resolved, generation.as_ref(), covered_through, context, &payload_limits, ) .await?; commit_and_notify(tx, pool, broadcaster, outcome_events(&outcome).as_slice()).await?; publish_appended_events(broadcaster, event_cache, &outcome).await; Ok(outcome) }",
       "count": 1
     },
     {
@@ -6888,7 +6918,7 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
-      "source": ")",
+      "source": "commit_and_notify(tx, pool, broadcaster, outcome_events(&outcome).as_slice()).await?;",
       "count": 1
     },
     {
@@ -7080,7 +7110,7 @@
     {
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::vec::Vec<&event_store::Event>` which can panic",
-      "source": ".await?;",
+      "source": "commit_and_notify(tx, pool, broadcaster, outcome_events(&outcome).as_slice()).await?;",
       "count": 1
     },
     {
@@ -7998,7 +8028,7 @@
     {
       "file": "skilj-core/src/db/commands/batch_leader.rs",
       "message": "call to drop of `db::commands::CommandBatchLeaderTx` which can panic",
-      "source": ") -> crate::error::Result<Vec<BatchedCommandResult>> { let CommandBatchLeaderTx { mut tx, bounded_context_name, locked_highest, sync_projections, payload_limits, generation, } = leader_tx; let payload_limits = payload_limits.apply(projection_dispatcher.payload_limits()); COMMAND_BATCH_SIZE.record( batch.len() as u64, &[KeyValue::new( \"bounded_context\", bounded_context_name.clone(), )], ); tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch.len(), \"command batch committed\" ); let batch_len = batch.len(); let mut savepoint = AsSetSavepoint::default(); let as_set = match write_command_batch_as_set( &mut tx, &mut savepoint, dispatcher, projection_dispatcher, key_service, &batch, locked_highest, &sync_projections, &generation, slow, &payload_limits, ) .await { Ok(written) => Some(written), Err(e) => { tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch_len, error = %e, \"command batch not written as a set - replaying it one command at a time\" ); if savepoint.open { sqlx::query(sqlx::AssertSqlSafe(format!( \"ROLLBACK TO SAVEPOINT {AS_SET_SAVEPOINT}\" ))) .execute(&mut *tx) .await?; } None } }; let (results, timing) = match as_set { Some(written) => written, None => { commit_command_batch_per_command( &mut tx, dispatcher, projection_dispatcher, key_service, &bounded_context_name, locked_highest, &sync_projections, &generation, batch, slow, &payload_limits, ) .await? } }; let commit_started = std::time::Instant::now(); let events: Vec<&Event> = results .iter() .flatten() .flat_map(|outcome| match outcome { SubmitCommandOutcome::Accepted { events, .. } => events.as_slice(), _ => &[], }) .collect(); match origin_instance_id { Some(origin_instance_id) => commit_and_notify(tx, &events, origin_instance_id).await?, None => crate::db::commit(tx).await?, } let commit_elapsed = commit_started.elapsed(); tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch_len, as_set = timing.as_set, decide_us = timing.decide.as_micros(), sequence_us = timing.sequence.as_micros(), persist_us = timing.persist.as_micros(), commit_us = commit_elapsed.as_micros(), \"command batch phase timing\" ); Ok(results) }",
+      "source": ") -> crate::error::Result<Vec<BatchedCommandResult>> { let CommandBatchLeaderTx { mut tx, bounded_context_name, locked_highest, sync_projections, payload_limits, generation, } = leader_tx; let payload_limits = payload_limits.apply(projection_dispatcher.payload_limits()); COMMAND_BATCH_SIZE.record( batch.len() as u64, &[KeyValue::new( \"bounded_context\", bounded_context_name.clone(), )], ); tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch.len(), \"command batch committed\" ); let batch_len = batch.len(); let mut savepoint = AsSetSavepoint::default(); let as_set = match write_command_batch_as_set( &mut tx, &mut savepoint, dispatcher, projection_dispatcher, key_service, &batch, locked_highest, &sync_projections, &generation, slow, &payload_limits, ) .await { Ok(written) => Some(written), Err(e) => { tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch_len, error = %e, \"command batch not written as a set - replaying it one command at a time\" ); if savepoint.open { sqlx::query(sqlx::AssertSqlSafe(format!( \"ROLLBACK TO SAVEPOINT {AS_SET_SAVEPOINT}\" ))) .execute(&mut *tx) .await?; } None } }; let (results, timing) = match as_set { Some(written) => written, None => { commit_command_batch_per_command( &mut tx, dispatcher, projection_dispatcher, key_service, &bounded_context_name, locked_highest, &sync_projections, &generation, batch, slow, &payload_limits, ) .await? } }; let commit_started = std::time::Instant::now(); let events: Vec<&Event> = results .iter() .flatten() .flat_map(|outcome| match outcome { SubmitCommandOutcome::Accepted { events, .. } => events.as_slice(), _ => &[], }) .collect(); match notify { Some((pool, broadcaster)) => commit_and_notify(tx, pool, broadcaster, &events).await?, None => crate::db::commit(tx).await?, } let commit_elapsed = commit_started.elapsed(); tracing::debug!( bounded_context = %bounded_context_name, batch_size = batch_len, as_set = timing.as_set, decide_us = timing.decide.as_micros(), sequence_us = timing.sequence.as_micros(), persist_us = timing.persist.as_micros(), commit_us = commit_elapsed.as_micros(), \"command batch phase timing\" ); Ok(results) }",
       "count": 1
     },
     {
@@ -8010,7 +8040,7 @@
     {
       "file": "skilj-core/src/db/commands/batch_leader.rs",
       "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
-      "source": "Some(origin_instance_id) => commit_and_notify(tx, &events, origin_instance_id).await?,",
+      "source": "Some((pool, broadcaster)) => commit_and_notify(tx, pool, broadcaster, &events).await?,",
       "count": 1
     },
     {
@@ -13547,12 +13577,6 @@
     },
     {
       "file": "skilj-core/src/db/event_types.rs",
-      "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
-      "source": "commit_and_notify(tx, &[&event], broadcaster.instance_id()).await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/event_types.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(new_position.to_sqlx())",
       "count": 3
@@ -14323,18 +14347,6 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `sqlx::Error` which can panic",
       "source": "};",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
-      "source": "commit_and_notify(tx, &[&event], broadcaster.instance_id()).await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
-      "source": "commit_and_notify(tx, &[event], broadcaster.instance_id()).await?;",
       "count": 1
     },
     {
@@ -16092,19 +16104,13 @@
     {
       "file": "skilj-core/src/db/external_batch.rs",
       "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
-      "source": "commit_and_notify(tx, &[&event], broadcaster.instance_id()).await?;",
+      "source": "commit_and_notify(tx, pool, broadcaster, &[event.as_ref()]).await?;",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/external_batch.rs",
       "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
-      "source": "commit_and_notify(tx, &[event.as_ref()], broadcaster.instance_id()).await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/external_batch.rs",
-      "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
-      "source": "commit_and_notify(tx, &events, broadcaster.instance_id()).await?;",
+      "source": "commit_and_notify(tx, pool, broadcaster, &events).await?;",
       "count": 1
     },
     {
@@ -16284,7 +16290,7 @@
     {
       "file": "skilj-core/src/db/external_batch.rs",
       "message": "call to drop of `std::vec::Vec<db::events::ExternalEventBatchItem>` which can panic",
-      "source": "let created = async { let mut tx = pool.begin().await?; // Every item's keys were resolved in one lifetime of the bounded // context; a context deleted since fails the batch, before the lock // (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (locked_highest, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // docs/architecture.md §209: tags are derived below, under the lock // a rotation holds - of the generation stored now. refresh_blind_generations(&mut tx, &bounded_context_name, blind).await?; // After the lock - see `create_and_insert_external_event`. let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; // OP-1: avoid cloning payloads and issuing bulk pre-fetches for a // single active item; move it straight through `insert_external_event_in_tx` // without an inner savepoint (commit only on `Created`). if active_count == 1 { let Some(item) = items .into_iter() .zip(&results) .find_map(|(item, res)| res.is_none().then_some(item)) else { return Ok::<_, crate::error::Error>(Vec::new()); }; let now = Timestamp::now(); let dedupe = item.dedupe.clone(); let outcome = insert_external_event_in_tx( &mut tx, &schema, projection_dispatcher, adapter, item, dedupe.as_ref().map(ExternalEventBatchDedupe::as_dedupe), now, &resolved, &sync_projections, blind, &payload_limits, ) .await; if let Ok(CreateExternalEventOutcome::Created(event)) = &outcome { commit_and_notify(tx, &[event.as_ref()], broadcaster.instance_id()).await?; } return Ok(vec![outcome]); } let mut savepoint = AsSetSavepoint::default(); let set_result = create_and_insert_external_events_as_set( &mut tx, &mut savepoint, &schema, projection_dispatcher, adapter, &items, &results, locked_highest, &resolved, &sync_projections, blind, &payload_limits, stop_at_first_failure, ) .await; let outcomes = match set_result { Ok(outcomes) => outcomes, Err(e) => { if savepoint.open { sqlx::query(sqlx::AssertSqlSafe(format!( \"ROLLBACK TO SAVEPOINT {AS_SET_SAVEPOINT}\" ))) .execute(&mut *tx) .await?; } else { ensure_leader_tx_usable(&mut tx, &e).await?; } tracing::debug!( bounded_context = %bounded_context_name, batch_size = active_count, error = %e, \"external event batch not written as a set - replaying it one item at a time\" ); let mut outcomes = Vec::with_capacity(active_count); let mut failed = false; for (item, result) in items.into_iter().zip(&results) { if result.is_some() { continue; } if failed && stop_at_first_failure { outcomes.push(Err(crate::error::Error::NotProcessed)); continue; } // Each item its own time, as if sent alone. let now = Timestamp::now(); let dedupe = item.dedupe.clone(); let mut item_savepoint = tx.begin().await?; let outcome = insert_external_event_in_tx( &mut item_savepoint, &schema, projection_dispatcher, adapter, item, dedupe.as_ref().map(ExternalEventBatchDedupe::as_dedupe), now, &resolved, &sync_projections, blind, &payload_limits, ) .await; match &outcome { Ok(CreateExternalEventOutcome::Created(_)) => { release_savepoint(item_savepoint).await? } // A redelivery wrote nothing; a failure is undone alone. // Awaited, not left to `Drop`: the next item reuses the // connection. _ => item_savepoint.rollback().await?, } failed |= outcome.is_err(); outcomes.push(outcome); } outcomes } }; let events: Vec<&Event> = outcomes .iter() .filter_map(|outcome| match outcome { Ok(CreateExternalEventOutcome::Created(event)) => Some(event.as_ref()), _ => None, }) .collect(); commit_and_notify(tx, &events, broadcaster.instance_id()).await?; Ok::<_, crate::error::Error>(outcomes) }",
+      "source": "let created = async { let mut tx = pool.begin().await?; // Every item's keys were resolved in one lifetime of the bounded // context; a context deleted since fails the batch, before the lock // (docs/architecture.md §230). if let Some(generation) = &generation { lock_expected_generation(&mut tx, &bounded_context_name, generation).await?; } let (locked_highest, limits) = lock_bounded_context_sequence_with_limits(&mut tx, &bounded_context_name).await?; let payload_limits = limits.apply(projection_dispatcher.payload_limits()); // docs/architecture.md §209: tags are derived below, under the lock // a rotation holds - of the generation stored now. refresh_blind_generations(&mut tx, &bounded_context_name, blind).await?; // After the lock - see `create_and_insert_external_event`. let sync_projections = sync_projection_names(&mut tx, &bounded_context_name).await?; // OP-1: avoid cloning payloads and issuing bulk pre-fetches for a // single active item; move it straight through `insert_external_event_in_tx` // without an inner savepoint (commit only on `Created`). if active_count == 1 { let Some(item) = items .into_iter() .zip(&results) .find_map(|(item, res)| res.is_none().then_some(item)) else { return Ok::<_, crate::error::Error>(Vec::new()); }; let now = Timestamp::now(); let dedupe = item.dedupe.clone(); let outcome = insert_external_event_in_tx( &mut tx, &schema, projection_dispatcher, adapter, item, dedupe.as_ref().map(ExternalEventBatchDedupe::as_dedupe), now, &resolved, &sync_projections, blind, &payload_limits, ) .await; if let Ok(CreateExternalEventOutcome::Created(event)) = &outcome { commit_and_notify(tx, pool, broadcaster, &[event.as_ref()]).await?; } return Ok(vec![outcome]); } let mut savepoint = AsSetSavepoint::default(); let set_result = create_and_insert_external_events_as_set( &mut tx, &mut savepoint, &schema, projection_dispatcher, adapter, &items, &results, locked_highest, &resolved, &sync_projections, blind, &payload_limits, stop_at_first_failure, ) .await; let outcomes = match set_result { Ok(outcomes) => outcomes, Err(e) => { if savepoint.open { sqlx::query(sqlx::AssertSqlSafe(format!( \"ROLLBACK TO SAVEPOINT {AS_SET_SAVEPOINT}\" ))) .execute(&mut *tx) .await?; } else { ensure_leader_tx_usable(&mut tx, &e).await?; } tracing::debug!( bounded_context = %bounded_context_name, batch_size = active_count, error = %e, \"external event batch not written as a set - replaying it one item at a time\" ); let mut outcomes = Vec::with_capacity(active_count); let mut failed = false; for (item, result) in items.into_iter().zip(&results) { if result.is_some() { continue; } if failed && stop_at_first_failure { outcomes.push(Err(crate::error::Error::NotProcessed)); continue; } // Each item its own time, as if sent alone. let now = Timestamp::now(); let dedupe = item.dedupe.clone(); let mut item_savepoint = tx.begin().await?; let outcome = insert_external_event_in_tx( &mut item_savepoint, &schema, projection_dispatcher, adapter, item, dedupe.as_ref().map(ExternalEventBatchDedupe::as_dedupe), now, &resolved, &sync_projections, blind, &payload_limits, ) .await; match &outcome { Ok(CreateExternalEventOutcome::Created(_)) => { release_savepoint(item_savepoint).await? } // A redelivery wrote nothing; a failure is undone alone. // Awaited, not left to `Drop`: the next item reuses the // connection. _ => item_savepoint.rollback().await?, } failed |= outcome.is_err(); outcomes.push(outcome); } outcomes } }; let events: Vec<&Event> = outcomes .iter() .filter_map(|outcome| match outcome { Ok(CreateExternalEventOutcome::Created(event)) => Some(event.as_ref()), _ => None, }) .collect(); commit_and_notify(tx, pool, broadcaster, &events).await?; Ok::<_, crate::error::Error>(outcomes) }",
       "count": 1
     },
     {
@@ -19631,12 +19637,6 @@
     },
     {
       "file": "skilj-core/src/db/mod.rs",
-      "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
-      "source": "let mut payloads: Vec<String> = Vec::with_capacity(events.len());",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `[opentelemetry::KeyValue; 2]` which can panic",
       "source": ");",
       "count": 1
@@ -19674,8 +19674,14 @@
     {
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
+      "source": ") -> crate::error::Result<()> { crate::db::commit(tx).await?; if !events.is_empty() { let notifier = &broadcaster.notifier; notifier.queue(pool, notify_payloads(events, notifier.instance_id())); } Ok(()) }",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
       "source": "}",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -19717,7 +19723,7 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -19775,14 +19781,26 @@
     },
     {
       "file": "skilj-core/src/db/mod.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, i64), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, i64), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/mod.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to function `db::notify_payloads` which can panic",
+      "source": "let payloads = notify_payloads(events, origin_instance_id);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to function `db::notify_payloads` which can panic",
+      "source": "notifier.queue(pool, notify_payloads(events, notifier.instance_id()));",
       "count": 1
     },
     {
@@ -19818,12 +19836,6 @@
     {
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
-      "source": "let payload = serde_json::json!({ \"bounded_context\": event.bounded_context.name, \"sequence\": event.sequence, \"origin_instance_id\": origin_instance_id, }) .to_string();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
       "source": "let payload = serde_json::json!({ \"role_id\": mapping.role_id, \"bounded_context\": mapping.bounded_context, \"origin_instance_id\": origin_instance_id, }) .to_string();",
       "count": 1
     },
@@ -19836,19 +19848,7 @@
     {
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "&mut *tx,",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "if let Err(probe) = sqlx::raw_sql(\"SELECT 1\").execute(&mut *tx).await {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
-      "source": "for event in events {",
       "count": 1
     },
     {
@@ -19872,13 +19872,13 @@
     {
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (ok, _sent): (bool, i64) = sqlx::query_as( \"WITH gate AS MATERIALIZED (SELECT pg_notification_queue_usage() < $2 AS ok) \\ SELECT gate.ok, CASE WHEN gate.ok THEN \\ (SELECT count(*) FROM unnest($1::text[]) AS u(payload) \\ CROSS JOIN LATERAL pg_notify('skilj_events', u.payload)) \\ ELSE 0 END FROM gate\", ) .bind(&payloads)",
+      "source": "let (ok, _sent): (bool, i64) = sqlx::query_as( \"WITH gate AS MATERIALIZED (SELECT pg_notification_queue_usage() < $2 AS ok) \\ SELECT gate.ok, CASE WHEN gate.ok THEN \\ (SELECT count(*) FROM unnest($1::text[]) AS u(payload) \\ CROSS JOIN LATERAL pg_notify('skilj_events', u.payload)) \\ ELSE 0 END FROM gate\", ) .bind(payloads)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (ok, _sent): (bool, i64) = sqlx::query_as( \"WITH gate AS MATERIALIZED (SELECT pg_notification_queue_usage() < $2 AS ok) \\ SELECT gate.ok, CASE WHEN gate.ok THEN \\ (SELECT count(*) FROM unnest($1::text[]) AS u(payload) \\ CROSS JOIN LATERAL pg_notify('skilj_events', u.payload)) \\ ELSE 0 END FROM gate\", ) .bind(&payloads) .bind(queue_usage_threshold)",
+      "source": "let (ok, _sent): (bool, i64) = sqlx::query_as( \"WITH gate AS MATERIALIZED (SELECT pg_notification_queue_usage() < $2 AS ok) \\ SELECT gate.ok, CASE WHEN gate.ok THEN \\ (SELECT count(*) FROM unnest($1::text[]) AS u(payload) \\ CROSS JOIN LATERAL pg_notify('skilj_events', u.payload)) \\ ELSE 0 END FROM gate\", ) .bind(payloads) .bind(queue_usage_threshold)",
       "count": 1
     },
     {
@@ -19897,12 +19897,6 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `sqlx::sqlx_postgres::PgConnectOptions::options` which can panic",
       "source": ".connect_with(connect_options.options([(\"default_transaction_read_only\", \"on\")]))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "payloads.push(payload);",
       "count": 1
     },
     {

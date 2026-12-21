@@ -314,7 +314,7 @@ pub(super) async fn create_and_insert_external_event_impl(
         }
         None => {}
     }
-    commit_and_notify(tx, &[&event], broadcaster.instance_id()).await?;
+    commit_and_notify(tx, pool, broadcaster, &[&event]).await?;
     broadcaster.publish(&event);
     record_event_appended(&event);
     event_cache.append(&event).await;
@@ -978,7 +978,7 @@ pub(super) async fn create_and_insert_external_events_impl(
             )
             .await;
             if let Ok(CreateExternalEventOutcome::Created(event)) = &outcome {
-                commit_and_notify(tx, &[event.as_ref()], broadcaster.instance_id()).await?;
+                commit_and_notify(tx, pool, broadcaster, &[event.as_ref()]).await?;
             }
             return Ok(vec![outcome]);
         }
@@ -1068,7 +1068,7 @@ pub(super) async fn create_and_insert_external_events_impl(
                 _ => None,
             })
             .collect();
-        commit_and_notify(tx, &events, broadcaster.instance_id()).await?;
+        commit_and_notify(tx, pool, broadcaster, &events).await?;
         Ok::<_, crate::error::Error>(outcomes)
     }
     .await;

@@ -2244,7 +2244,7 @@ pub async fn insert_event_and_update_sync_projections(
         &sync_projections,
     )
     .await?;
-    commit_and_notify(tx, &[event], broadcaster.instance_id()).await?;
+    commit_and_notify(tx, pool, broadcaster, &[event]).await?;
 
     // EventSubscription's own real-time delivery - after the commit, not
     // before: a subscriber must never see an event that could still have
@@ -2749,7 +2749,7 @@ pub async fn create_and_insert_direct_event(
     )
     .await?;
     record_blob_claims(&mut tx, &bounded_context_name, &blob_claims, None, now).await?;
-    commit_and_notify(tx, &[&event], broadcaster.instance_id()).await?;
+    commit_and_notify(tx, pool, broadcaster, &[&event]).await?;
     broadcaster.publish(&event);
     record_event_appended(&event);
     event_cache.append(&event).await;

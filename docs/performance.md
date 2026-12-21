@@ -115,6 +115,40 @@ commit `0d9c409`): ~45 commands/s at 20 workers, ~58/s at 80, for one shared
 bounded context. A different application's commands, a networked client and
 another machine - not comparable with the in-process figures above.
 
+## Several bounded contexts at once
+
+Bounded contexts never share a row lock, but they do share PostgreSQL's
+notify lock: every transaction that queued a `NOTIFY` takes it at commit,
+database-wide, and holds it until its commit record is flushed. So skilj
+sends its `skilj_events` notifications after the write commits, from one
+task per instance that sends whatever has queued up in one statement
+(docs/architecture.md §278). `command_throughput`'s `multi` workload
+measures several bounded contexts writing at once: spread deposits into
+`SKILJ_BENCH_CONTEXTS` (8) bounded contexts, each served by its own
+instance on one database.
+
+```sh
+SKILJ_BENCH_WORKLOADS=multi SKILJ_BENCH_REQUIRE_DURABLE=1 \
+  cargo test --release -p skilj --test command_throughput -- --ignored --nocapture
+```
+
+Against durable PostgreSQL 17.11 in Docker on a 22-core development
+machine, 800 commands per bounded context, 3 alternating trials of 2
+rounds each, against the commit before §278. The two comparisons ran in
+different sessions of a shared machine, so compare within a column pair,
+not across:
+
+| bounded contexts x callers | before §278 | `NOTIFY` in the write transaction | before §278 | `NOTIFY` after commit |
+|---|---|---|---|---|
+| 8 x 1 | 448-482 commands/s | 391-406 | 380-459 | 652-714 |
+| 8 x 8 | 1,627-1,704 | 1,415-1,474 | 1,256-1,463 | 1,590-1,724 |
+
+Inside the write transaction, commit time per command tripled (about 5
+ms to 15.5 ms with one caller per bounded context): each commit waited
+for the others' while holding its own sequence row. One bounded context
+alone did not show it (spread, 1 caller: 137-147 before, 152-162 with the
+`NOTIFY` in the transaction).
+
 ## With a network round trip
 
 The figures above talk to Postgres in-process, where a round trip costs

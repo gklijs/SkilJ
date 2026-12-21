@@ -784,6 +784,24 @@ mod tests {
     use crate::event_store::{BoundedContext, BoundedContextStatus};
     use crate::shared::Metadata;
 
+    /// The shard map and windows stay on `std::sync::RwLock`, never held
+    /// across `.await` (docs/architecture.md §278). On
+    /// `tokio::sync::RwLock` every lookup parks and wakes, and cold
+    /// concurrent warm-up lost its speedup over sequential warm-up
+    /// (`tests/startup_warm_up_concurrency.rs`: 253ms concurrent against
+    /// 277ms sequential, now 72-84ms against 373-382ms). That test's
+    /// timing margin cannot tell the two locks apart on a fast local
+    /// Postgres, so the choice is pinned here.
+    #[test]
+    fn shard_locks_are_synchronous() {
+        let cache = EventCache::new(1);
+        let shards: &std::sync::RwLock<HashMap<String, Arc<ContextShard>>> = &cache.shards;
+        let shard = cache.shard_for("bc");
+        let window: &std::sync::RwLock<Option<ContextWindow>> = &shard.window;
+        assert!(shards.read().unwrap().contains_key("bc"));
+        assert!(window.read().unwrap().is_none());
+    }
+
     fn test_event(bc_name: &str, sequence: i64) -> Event {
         let bc = BoundedContext {
             name: bc_name.to_string(),

@@ -113,7 +113,7 @@ entry = [
   # An entry file since `sequence_pool` was split from it; lowered again
   # when `batch_set` was split from it (docs/architecture.md §277) and
   # batch helpers moved to `batch_leader` (§278).
-  { path = "skilj-core/src/db/commands.rs", lines = 1787 },
+  { path = "skilj-core/src/db/commands.rs", lines = 1782 },
 ]
 file = [
   { path = "skilj/src/lib.rs", lines = 4160 },

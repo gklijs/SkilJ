@@ -104,7 +104,10 @@ fn concurrent_warm_up_is_meaningfully_faster_than_sequential() {
         // `db::connect` starts lazy (`min_connections = 0`), so otherwise
         // `seed_bounded_context` and the sequential loop share a single
         // connection and only the concurrent run pays for the remaining
-        // debug-mode SCRAM-SHA-256 handshakes.
+        // debug-mode SCRAM-SHA-256 handshakes. With the pre-warm the
+        // margin is wide (issue #275: 72-84ms concurrent against 373-382ms
+        // sequential), too wide to notice `EventCache` going back to an
+        // async lock; `event_cache`'s `shard_locks_are_synchronous` pins that.
         let warm_conns = stream::iter(0..pool.options().get_max_connections())
             .map(|_| pool.acquire())
             .buffer_unordered(CONCURRENCY)

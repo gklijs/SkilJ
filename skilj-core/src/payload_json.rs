@@ -43,6 +43,10 @@ pub(crate) fn validate_and_parse_payload(schema: &str, payload: &str) -> Option<
     validator.is_valid(&payload_value).then_some(payload_value)
 }
 
+/// Pushes `Tag { key, value }` onto `tags` unless an identical tag is
+/// already present - `derive_tags`'s own "Set<Tag>" dedup, kept as a
+/// small helper rather than inlined since it's needed at two call sites
+/// (the per-mapping "absent" fallback, and each distinct list element).
 fn push_unique_tag(tags: &mut Vec<Tag>, key: &str, value: Option<String>) {
     let tag = Tag {
         key: key.to_string(),
