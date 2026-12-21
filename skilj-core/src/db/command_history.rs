@@ -3,7 +3,7 @@
 //! MCP servers' `command_history` and `replay_command` tools show
 //! (docs/architecture.md §262).
 
-use super::commands::{command_consistency_query, decided_on};
+use super::commands::{command_consistency_query_from_value, decided_on};
 use super::*;
 
 /// What [`read_command_history`] read.
@@ -50,13 +50,30 @@ pub async fn read_command_history(
     // command to be written with. Once per process per bounded context.
     ensure_bounded_context_current(pool, &command_type.bounded_context).await?;
     let bounded_context_name = command_type.bounded_context.name.clone();
-    let consistency_tags = crate::event_store::derive_tags(
-        &command_type.tag_mappings,
-        payload,
-        &dispatcher.blind_index(),
-        &bounded_context_name,
+    let blind = dispatcher.blind_index();
+    let query_mappings = dispatcher.consistency_query(&bounded_context_name, &command_type.name);
+    let needs_parse = !command_type.tag_mappings.is_empty()
+        || query_mappings
+            .as_ref()
+            .is_some_and(|mappings| mappings.iter().any(|m| !m.tag_mappings.is_empty()));
+    let parsed = needs_parse.then(|| {
+        serde_json::from_str::<serde_json::Value>(payload).unwrap_or(serde_json::Value::Null)
+    });
+    let consistency_tags = match parsed.as_ref() {
+        Some(value) => crate::payload_json::derive_tags_from_value(
+            &command_type.tag_mappings,
+            value,
+            &blind,
+            &bounded_context_name,
+        )?,
+        None => Vec::new(),
+    };
+    let consistency_query = command_consistency_query_from_value(
+        dispatcher,
+        command_type,
+        query_mappings.as_deref(),
+        parsed.as_ref().unwrap_or(&serde_json::Value::Null),
     )?;
-    let consistency_query = command_consistency_query(dispatcher, command_type, payload)?;
     let default_tags: Vec<_> = consistency_tags
         .iter()
         .filter(|tag| tag.value.is_some())

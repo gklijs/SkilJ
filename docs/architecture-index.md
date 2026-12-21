@@ -289,3 +289,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§275](architecture.md#audit-54e1cf9-hardening) Security audit `54e1cf9` remediation: federation budgets, SQL scoping tags on proposals and parked deliveries, CSPRNG key files, and path-only HTTP telemetry
 - [§276](architecture.md#projection-snapshot-hot-paths) Projection and snapshot hot-path optimizations: `FOR SHARE` partitioned catch-up, idle fast-paths, `ProjectionHeader`, batched `consumed_event_types`, and single-write folding (issue #273)
 - [§277](architecture.md#external-and-command-batch-set-writes) External-event batch set-writes and batched per-command lookups inside command batches (issue #274)
+- [§278](architecture.md#issue-275-performance-optimizations) Eliminating cross-instance, auth, write-path, and cache bottlenecks (issue #275)

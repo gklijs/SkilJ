@@ -80,8 +80,6 @@ pub(super) struct AccessTokenColumns {
     pub(super) created_at: Timestamp,
     #[sqlx(try_from = "NullableTimestamp")]
     pub(super) revoked_at: Option<Timestamp>,
-    pub(super) event_type_name: Option<String>,
-    pub(super) command_type_name: Option<String>,
     /// One column, all four kinds - see `EventReadToken.scope`'s own doc
     /// comment for the read-side reasoning and
     /// `ExternalEventToken.scope`'s for the write-side one.
@@ -103,7 +101,6 @@ pub(super) struct AccessTokenColumns {
 
 pub(super) struct AccessTokenRow {
     pub(super) columns: AccessTokenColumns,
-    pub(super) bounded_context: String,
 }
 
 /// Resolves the index first (see `resolve_token_bounded_context`), then
@@ -124,12 +121,7 @@ pub(super) async fn fetch_access_token_row(
     // the index read again, so a stale entry corrects itself.
     if let Some(bounded_context) = remembered_token_context(id) {
         match read_access_token_columns(pool, &bounded_context, id).await {
-            Ok(Some(columns)) => {
-                return Ok(Some(AccessTokenRow {
-                    columns,
-                    bounded_context,
-                }))
-            }
+            Ok(Some(columns)) => return Ok(Some(AccessTokenRow { columns })),
             Ok(None) => forget_token_context(id),
             Err(crate::error::Error::Database(sqlx::Error::Database(e)))
                 if e.code().as_deref() == Some("42P01") =>
@@ -146,10 +138,7 @@ pub(super) async fn fetch_access_token_row(
     if columns.is_some() {
         remember_token_context(id, &bounded_context);
     }
-    Ok(columns.map(|columns| AccessTokenRow {
-        columns,
-        bounded_context,
-    }))
+    Ok(columns.map(|columns| AccessTokenRow { columns }))
 }
 
 /// One token's own row from `bounded_context`'s schema.
@@ -160,8 +149,8 @@ pub(super) async fn read_access_token_columns(
 ) -> crate::error::Result<Option<AccessTokenColumns>> {
     let schema = schema_ident(bounded_context);
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT id, kind, secret, status, created_at, revoked_at, event_type_name, \
-         command_type_name, scope, start_from, start_at_sequence, start_at_time \
+        "SELECT id, kind, secret, status, created_at, revoked_at, \
+         scope, start_from, start_at_sequence, start_at_time \
          FROM {schema}.access_tokens WHERE id = $1"
     )))
     .bind(id)
@@ -169,41 +158,31 @@ pub(super) async fn read_access_token_columns(
     .await?)
 }
 
-/// How many token locations [`fetch_access_token_row`] remembers before it
-/// starts over - a bound on memory, not a tuning knob: a forgotten
-/// location only costs the index read again.
+/// How many token locations [`fetch_access_token_row`] and the joined token
+/// getters remember before second-chance clock eviction drops unreferenced
+/// entries - a bound on memory, not a tuning knob: a forgotten location only
+/// costs the index read again.
 pub(super) const REMEMBERED_TOKEN_CONTEXTS: usize = 10_000;
 
 /// Token id -> the bounded context whose schema holds it.
 pub(super) fn token_contexts(
-) -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+) -> &'static crate::clock_cache::ClockCache<std::sync::Arc<str>, String> {
     static CONTEXTS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, String>>,
+        crate::clock_cache::ClockCache<std::sync::Arc<str>, String>,
     > = std::sync::OnceLock::new();
-    CONTEXTS.get_or_init(Default::default)
+    CONTEXTS.get_or_init(|| crate::clock_cache::ClockCache::new(REMEMBERED_TOKEN_CONTEXTS))
 }
 
 pub(super) fn remembered_token_context(id: &str) -> Option<String> {
-    token_contexts()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(id)
-        .cloned()
+    token_contexts().get(id)
 }
 
 pub(super) fn remember_token_context(id: &str, bounded_context: &str) {
-    let mut contexts = token_contexts().lock().unwrap_or_else(|e| e.into_inner());
-    if contexts.len() >= REMEMBERED_TOKEN_CONTEXTS {
-        contexts.clear();
-    }
-    contexts.insert(id.to_string(), bounded_context.to_string());
+    token_contexts().insert(std::sync::Arc::from(id), bounded_context.to_string());
 }
 
 pub(super) fn forget_token_context(id: &str) {
-    token_contexts()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(id);
+    token_contexts().remove(id);
 }
 
 /// See `AccessTokenKind`'s own doc comment - the one lookup `skilj-rest`'s
@@ -410,43 +389,156 @@ pub async fn insert_command_token(pool: &Pool, token: &CommandToken) -> crate::e
     insert_token_index(pool, &token.id, &token.command_type.bounded_context.name).await
 }
 
-/// `None` when either no token has this `id` at all, or one does but
-/// isn't the expected kind - callers that need to tell those two apart
-/// (for the 401-vs-403 split - see `AccessTokenKind`'s own doc comment)
-/// call `access_token_kind` first. Covers `get_external_event_token`/
-/// `get_direct_creation_token`, identical apart from the `kind` string
-/// and return type - both resolve `event_type_name` against
-/// `event_types` into an `event_type` field and carry `scope` alike
-/// (cross-tenant read/write fix, docs/architecture.md's own write-up of
-/// these passes). `get_event_read_token` used to share this shape too,
-/// back when all three carried nothing but `scope` beyond the common
-/// base - `start_from` (this pass's own write-up) broke that symmetry,
-/// so it now stays hand-written below the same way `get_command_token`
-/// already does for its own divergent shape.
+const ACCESS_TOKEN_ALIASED_COLUMNS: &str =
+    "tok.id AS tok_id, tok.kind AS tok_kind, tok.secret AS tok_secret, \
+     tok.status AS tok_status, tok.created_at AS tok_created_at, \
+     tok.revoked_at AS tok_revoked_at, tok.scope AS tok_scope, \
+     tok.start_from AS tok_start_from, tok.start_at_sequence AS tok_start_at_sequence, \
+     tok.start_at_time AS tok_start_at_time";
+
+#[derive(Clone, Copy)]
+enum TokenJoinTable {
+    EventType,
+    CommandType,
+}
+
+async fn query_joined_token_row(
+    pool: &Pool,
+    bounded_context: &str,
+    id: &str,
+    table: TokenJoinTable,
+) -> crate::error::Result<Option<sqlx::postgres::PgRow>> {
+    let schema = schema_ident(bounded_context);
+    let (type_table, alias, fk_col, raw_type_cols) = match table {
+        TokenJoinTable::EventType => ("event_types", "et", "event_type_name", EVENT_TYPE_COLUMNS),
+        TokenJoinTable::CommandType => (
+            "command_types",
+            "ct",
+            "command_type_name",
+            COMMAND_TYPE_COLUMNS,
+        ),
+    };
+    let type_cols = raw_type_cols
+        .split(", ")
+        .map(|col| format!("{alias}.{}", col.trim()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // §251 lock order: name the bounded context's own tables (`access_tokens`
+    // and `event_types`/`command_types`) strictly before `bounded_contexts`
+    // and `roles` so concurrent `DROP SCHEMA ... CASCADE` cannot deadlock.
+    let sql = format!(
+        "SELECT {ACCESS_TOKEN_ALIASED_COLUMNS}, {type_cols}, {} \
+         FROM {schema}.access_tokens tok \
+         LEFT JOIN {schema}.{type_table} {alias} ON {alias}.name = tok.{fk_col} \
+         JOIN bounded_contexts bc ON bc.name = $1 {HYDRATED_BOUNDED_CONTEXT_JOINS} \
+         WHERE tok.id = $2",
+        hydrated_bounded_context_columns()
+    );
+    Ok(sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(bounded_context)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?)
+}
+
+async fn fetch_joined_token_row(
+    pool: &Pool,
+    id: &str,
+    table: TokenJoinTable,
+) -> crate::error::Result<Option<sqlx::postgres::PgRow>> {
+    if let Some(bounded_context) = remembered_token_context(id) {
+        match query_joined_token_row(pool, &bounded_context, id, table).await {
+            Ok(Some(row)) => return Ok(Some(row)),
+            Ok(None) => forget_token_context(id),
+            Err(crate::error::Error::Database(sqlx::Error::Database(e)))
+                if e.code().as_deref() == Some("42P01") =>
+            {
+                forget_token_context(id)
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let Some(bounded_context) = resolve_token_bounded_context(pool, id).await? else {
+        return Ok(None);
+    };
+    let row = match query_joined_token_row(pool, &bounded_context, id, table).await {
+        Ok(row) => row,
+        Err(crate::error::Error::Database(sqlx::Error::Database(e)))
+            if e.code().as_deref() == Some("42P01") =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    if row.is_some() {
+        remember_token_context(id, &bounded_context);
+    }
+    Ok(row)
+}
+
+fn decode_tok_base(row: &sqlx::postgres::PgRow) -> crate::error::Result<AccessTokenColumns> {
+    use sqlx::Row;
+    Ok(AccessTokenColumns {
+        id: row.try_get("tok_id")?,
+        kind: row.try_get("tok_kind")?,
+        secret: row.try_get("tok_secret")?,
+        status: row.try_get("tok_status")?,
+        created_at: row
+            .try_get::<jiff_sqlx::Timestamp, _>("tok_created_at")?
+            .to_jiff(),
+        revoked_at: row
+            .try_get::<Option<jiff_sqlx::Timestamp>, _>("tok_revoked_at")?
+            .map(jiff_sqlx::Timestamp::to_jiff),
+        scope: row.try_get("tok_scope")?,
+        start_from: row.try_get("tok_start_from")?,
+        start_at_sequence: row.try_get("tok_start_at_sequence")?,
+        start_at_time: row
+            .try_get::<Option<jiff_sqlx::Timestamp>, _>("tok_start_at_time")?
+            .map(jiff_sqlx::Timestamp::to_jiff),
+    })
+}
+
+async fn fetch_event_type_token_joined(
+    pool: &Pool,
+    id: &str,
+    expected_kind: &str,
+) -> crate::error::Result<Option<(AccessTokenColumns, EventType)>> {
+    use sqlx::{FromRow, Row};
+    let Some(row) = fetch_joined_token_row(pool, id, TokenJoinTable::EventType).await? else {
+        return Ok(None);
+    };
+    let kind: String = row.try_get("tok_kind")?;
+    if kind != expected_kind {
+        return Ok(None);
+    }
+    if row.try_get::<Option<String>, _>("name")?.is_none() {
+        return Err(crate::error::Error::row_not_found());
+    }
+    let columns = decode_tok_base(&row)?;
+    let bc = hydrated_bounded_context(&row)?;
+    let event_type = EventTypeRow::from_row(&row)?.into_domain(bc);
+    Ok(Some((columns, event_type)))
+}
+
 macro_rules! get_event_type_access_token {
     ($fn_name:ident, $return_type:ident, $kind:literal) => {
+        /// Loads the access token and its hydrated `EventType`/`BoundedContext`
+        /// in one table-first join once the token's context is known.
         #[tracing::instrument(skip_all)]
         pub async fn $fn_name(pool: &Pool, id: &str) -> crate::error::Result<Option<$return_type>> {
-            let Some(row) = fetch_access_token_row(pool, id).await? else {
+            let Some((columns, event_type)) =
+                fetch_event_type_token_joined(pool, id, $kind).await?
+            else {
                 return Ok(None);
             };
-            if row.columns.kind != $kind {
-                return Ok(None);
-            }
-            let event_type_name = row
-                .columns
-                .event_type_name
-                .expect(concat!($kind, " access_tokens row without event_type_name"));
-            let event_type =
-                require_event_type(pool, &row.bounded_context, &event_type_name).await?;
             Ok(Some($return_type {
-                id: row.columns.id,
-                secret: row.columns.secret,
-                status: token_status_from_str(&row.columns.status),
-                created_at: row.columns.created_at,
-                revoked_at: row.columns.revoked_at,
+                id: columns.id,
+                secret: columns.secret,
+                status: token_status_from_str(&columns.status),
+                created_at: columns.created_at,
+                revoked_at: columns.revoked_at,
                 event_type,
-                scope: row.columns.scope,
+                scope: columns.scope,
             }))
         }
     };
@@ -462,66 +554,100 @@ get_event_type_access_token!(
     "direct_creation"
 );
 
-/// See `get_external_event_token`'s own doc comment's note on why this
-/// one stays hand-written - the only difference from what the macro
-/// generates is the extra `start_from` field, read via
-/// `event_read_start_position_from_str`.
+/// Loads an `EventReadToken` and its hydrated `EventType`/`BoundedContext` in
+/// one table-first join once the token's context is known.
 #[tracing::instrument(skip_all)]
 pub async fn get_event_read_token(
     pool: &Pool,
     id: &str,
 ) -> crate::error::Result<Option<EventReadToken>> {
-    let Some(row) = fetch_access_token_row(pool, id).await? else {
+    let Some((columns, event_type)) = fetch_event_type_token_joined(pool, id, "event_read").await?
+    else {
         return Ok(None);
     };
-    if row.columns.kind != "event_read" {
-        return Ok(None);
-    }
-    let event_type_name = row
-        .columns
-        .event_type_name
-        .expect("event_read access_tokens row without event_type_name");
-    let event_type = require_event_type(pool, &row.bounded_context, &event_type_name).await?;
     Ok(Some(EventReadToken {
-        id: row.columns.id,
-        secret: row.columns.secret,
-        status: token_status_from_str(&row.columns.status),
-        created_at: row.columns.created_at,
-        revoked_at: row.columns.revoked_at,
+        id: columns.id,
+        secret: columns.secret,
+        status: token_status_from_str(&columns.status),
+        created_at: columns.created_at,
+        revoked_at: columns.revoked_at,
         event_type,
-        scope: row.columns.scope,
-        start_from: event_read_start_position_from_str(&row.columns.start_from),
-        start_at_sequence: row.columns.start_at_sequence,
-        start_at_time: row.columns.start_at_time,
+        scope: columns.scope,
+        start_from: event_read_start_position_from_str(&columns.start_from),
+        start_at_sequence: columns.start_at_sequence,
+        start_at_time: columns.start_at_time,
     }))
 }
 
-/// See `get_external_event_token`'s own doc comment - same shape and
-/// `None` reasoning, resolving `command_type_name` against
-/// `command_types` instead of `event_type_name` against `event_types`.
+/// Loads a `CommandToken` and its hydrated `CommandType`/`BoundedContext` in
+/// one table-first join once the token's context is known.
 #[tracing::instrument(skip_all)]
 pub async fn get_command_token(
     pool: &Pool,
     id: &str,
 ) -> crate::error::Result<Option<CommandToken>> {
-    let Some(row) = fetch_access_token_row(pool, id).await? else {
+    use sqlx::{FromRow, Row};
+    let Some(row) = fetch_joined_token_row(pool, id, TokenJoinTable::CommandType).await? else {
         return Ok(None);
     };
-    if row.columns.kind != "command" {
+    let kind: String = row.try_get("tok_kind")?;
+    if kind != "command" {
         return Ok(None);
     }
-    let command_type_name = row
-        .columns
-        .command_type_name
-        .expect("command access_tokens row without command_type_name");
-    let command_type = require_command_type(pool, &row.bounded_context, &command_type_name).await?;
+    if row.try_get::<Option<String>, _>("name")?.is_none() {
+        return Err(crate::error::Error::row_not_found());
+    }
+    let columns = decode_tok_base(&row)?;
+    let bc = hydrated_bounded_context(&row)?;
+    let command_type = CommandTypeRow::from_row(&row)?.into_domain(bc);
     Ok(Some(CommandToken {
-        id: row.columns.id,
-        secret: row.columns.secret,
-        status: token_status_from_str(&row.columns.status),
-        created_at: row.columns.created_at,
-        revoked_at: row.columns.revoked_at,
+        id: columns.id,
+        secret: columns.secret,
+        status: token_status_from_str(&columns.status),
+        created_at: columns.created_at,
+        revoked_at: columns.revoked_at,
         command_type,
-        scope: row.columns.scope,
+        scope: columns.scope,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_contexts_uses_clock_eviction_and_recovers_from_poison() {
+        let cache: crate::clock_cache::ClockCache<std::sync::Arc<str>, String> =
+            crate::clock_cache::ClockCache::new(REMEMBERED_TOKEN_CONTEXTS);
+        for i in 0..REMEMBERED_TOKEN_CONTEXTS {
+            cache.insert(std::sync::Arc::from(format!("tok-{i}")), format!("bc-{i}"));
+        }
+        assert_eq!(cache.len(), REMEMBERED_TOKEN_CONTEXTS);
+        cache.insert(std::sync::Arc::from("tok-overflow"), "bc-ovf".to_string());
+        assert_eq!(cache.len(), REMEMBERED_TOKEN_CONTEXTS);
+        assert_eq!(cache.get("tok-0"), None);
+        assert_eq!(cache.get("tok-1").as_deref(), Some("bc-1"));
+        assert_eq!(cache.get("tok-overflow").as_deref(), Some("bc-ovf"));
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = cache.write_raw();
+            panic!("poison token_contexts");
+        }));
+        assert_eq!(cache.get("tok-1").as_deref(), Some("bc-1"));
+        cache.insert(std::sync::Arc::from("tok-after-poison"), "bc-p".to_string());
+        assert_eq!(cache.get("tok-after-poison").as_deref(), Some("bc-p"));
+
+        // Exercise the process-wide cache poison recovery path too.
+        remember_token_context("tok_poison_probe", "bc_probe");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = token_contexts().write_raw();
+            panic!("poison global token_contexts");
+        }));
+        assert_eq!(
+            remembered_token_context("tok_poison_probe").as_deref(),
+            Some("bc_probe")
+        );
+        forget_token_context("tok_poison_probe");
+        assert_eq!(remembered_token_context("tok_poison_probe"), None);
+    }
 }

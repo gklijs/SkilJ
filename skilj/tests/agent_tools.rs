@@ -996,3 +996,152 @@ fn oauth_discovery_follows_agent_endpoint_url() {
         drop(app.skilj);
     });
 }
+
+#[derive(Clone, Default)]
+struct QueryLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl QueryLog {
+    fn reset(&self) {
+        self.0.lock().unwrap().clear();
+        tracing::callsite::rebuild_interest_cache();
+    }
+
+    fn snapshot(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[derive(Default)]
+struct SqlFields {
+    summary: String,
+    statement: String,
+}
+
+impl tracing::field::Visit for SqlFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "summary" => self.summary = value.to_string(),
+            "db.statement" => self.statement = value.trim().to_string(),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.record_str(field, &format!("{value:?}"));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for QueryLog {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if event.metadata().target() != "sqlx::query" {
+            return;
+        }
+        let mut f = SqlFields::default();
+        event.record(&mut f);
+        let sql = if f.statement.is_empty() {
+            f.summary
+        } else {
+            f.statement
+        };
+        self.0.lock().unwrap().push(sql.replace('\n', " "));
+    }
+}
+
+/// AC #5: a Role caller's `tools/call` retains the resolved `CommandType`
+/// from `visible_tools` and fetches `.command_types` exactly once (not twice).
+#[test]
+fn agent_tool_call_fetches_command_type_once() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::Layer as _;
+
+    let log = QueryLog::default();
+    let subscriber = tracing_subscriber::registry().with(
+        log.clone()
+            .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG),
+    );
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    tracing::dispatcher::with_default(&dispatch, || {
+        rt.block_on(async {
+            let Some(database_url) =
+                skilj_test_support::database_url("skilj_agent_tools_query_log_test").await
+            else {
+                eprintln!("skipping: no test database");
+                return;
+            };
+            let pool = match db::connect_with(
+                &database_url,
+                db::PgPoolOptions::new().max_connections(3),
+            )
+            .await
+            {
+                Ok(pool) => pool,
+                Err(e) => {
+                    eprintln!("skipping: connecting to the test database failed: {e}");
+                    return;
+                }
+            };
+            db::migrate(&pool)
+                .await
+                .expect("a migration failing is the code under test failing, never a skip");
+
+            let app = app(pool.clone(), &database_url).await;
+            let tool = format!("{}-Owned", app.bc);
+            let role = insert_role(&pool, "member", false).await;
+            grant(&pool, &role, &app.bc, AccessLevel::Write, None).await;
+            let jwt = sign_jwt(&role.external_subject, &[TEST_AUDIENCE]);
+
+            // Warm EventCache's registrations stamp for `app.bc` so the cold-start
+            // `list_command_types_for_bounded_context` refresh (§180) does not mask
+            // the steady-state `get_command_type` count measured below.
+            let warm = called(
+                &app.router,
+                &jwt,
+                &tool,
+                json!({"id": "warm-0", "owner": "o"}),
+            )
+            .await;
+            assert_eq!(
+                warm["result"]["structuredContent"]["outcome"], "accepted",
+                "{warm}"
+            );
+
+            log.reset();
+            let answer = called(
+                &app.router,
+                &jwt,
+                &tool,
+                json!({"id": "once-1", "owner": "o"}),
+            )
+            .await;
+            let queries = log.snapshot();
+            assert_eq!(
+                answer["result"]["structuredContent"]["outcome"], "accepted",
+                "{answer}"
+            );
+            let ct_selects: Vec<&String> = queries
+                .iter()
+                .filter(|q| {
+                    q.trim_start().to_ascii_uppercase().starts_with("SELECT ")
+                        && q.contains(".command_types")
+                })
+                .collect();
+            assert_eq!(
+                ct_selects.len(),
+                1,
+                "tools/call for a Role caller must SELECT from .command_types exactly once: {ct_selects:?}"
+            );
+
+            drop(app.skilj);
+            pool.close().await;
+        });
+    });
+}

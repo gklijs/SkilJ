@@ -323,7 +323,7 @@ pub(super) async fn write_command_batch_as_set(
     dispatcher: &dyn crate::plugin::CommandDispatcher,
     projection_dispatcher: &dyn crate::plugin::ProjectionDispatcher,
     key_service: Option<&KeyService>,
-    batch: &[BatchedCommand],
+    batch: &[PreparedBatchCommand],
     locked_highest: i64,
     sync_projections: &[String],
     generation: &ContextGeneration,
@@ -343,14 +343,15 @@ pub(super) async fn write_command_batch_as_set(
     let Some(first) = batch.first() else {
         return Ok((Vec::new(), timing));
     };
-    let bounded_context_name = &first.command_type.bounded_context.name;
+    let bounded_context_name = &first.command.command_type.bounded_context.name;
     let schema = schema_ident(bounded_context_name);
 
     // Pre-fetch stored idempotency keys once for all non-stale commands.
     let idemp_triples: Vec<(&str, &str, &str)> = batch
         .iter()
-        .filter(|item| !stale_generation(item, generation))
-        .filter_map(|item| {
+        .filter(|entry| !stale_generation(&entry.command, generation))
+        .filter_map(|entry| {
+            let item = &entry.command;
             item.idempotency_key.as_deref().map(|key| {
                 (
                     item.command_type.name.as_str(),
@@ -369,11 +370,20 @@ pub(super) async fn write_command_batch_as_set(
             }
         };
 
+    let blind_index = dispatcher.blind_index();
+    let declares_blind = blind_index.declares_any(bounded_context_name);
+    // Parse each command's payload JSON at most once across blob claims,
+    // blind rotation recheck, missing query derivation, encryption subjects,
+    // and process_command_at_boundary_parsed.
+    let mut parsed_payloads: Vec<Option<serde_json::Value>> = Vec::with_capacity(batch.len());
+
     // Pre-fetch candidate blob records `FOR SHARE` across all non-stale,
     // non-DB-deduplicated commands (0 queries when no command/event claims blobs).
     let mut candidate_blob_ids: Vec<String> = Vec::new();
-    for item in batch {
+    for entry in batch {
+        let item = &entry.command;
         if stale_generation(item, generation) {
+            parsed_payloads.push(None);
             continue;
         }
         if let Some(key) = item.idempotency_key.as_deref() {
@@ -382,16 +392,28 @@ pub(super) async fn write_command_batch_as_set(
                 item.client_id.clone(),
                 key.to_string(),
             )) {
+                parsed_payloads.push(None);
                 continue;
             }
         }
+        let needs_parse = !item.command_type.blob_fields.is_empty()
+            || declares_blind
+            || !item.command_type.sensitive_fields.is_empty()
+            || !item.command_type.tag_mappings.is_empty()
+            || entry.consistency_query.is_none();
+        let parsed = if needs_parse {
+            serde_json::from_str::<serde_json::Value>(&item.payload).ok()
+        } else {
+            None
+        };
         if !item.command_type.blob_fields.is_empty() {
-            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&item.payload) {
-                for claim in claims_from_value(&item.command_type.blob_fields, &parsed) {
+            if let Some(parsed_ref) = parsed.as_ref() {
+                for claim in claims_from_value(&item.command_type.blob_fields, parsed_ref) {
                     candidate_blob_ids.push(claim.reference.id);
                 }
             }
         }
+        parsed_payloads.push(parsed);
         if let crate::shared::CommandDecision::Accepted { events } = &item.initial_decision {
             for spec in events {
                 if let Some(et) = item.event_types_by_name.get(&spec.event_type) {
@@ -423,11 +445,11 @@ pub(super) async fn write_command_batch_as_set(
             return Err(e);
         }
     };
-    let blind_index = dispatcher.blind_index();
-    let declares_blind = blind_index.declares_any(bounded_context_name);
     let mut blind_refreshed = false;
 
-    for (index, item) in batch.iter().enumerate() {
+    for (index, entry) in batch.iter().enumerate() {
+        let item = &entry.command;
+        let parsed_payload = parsed_payloads.get(index).and_then(Option::as_ref);
         // Prepared for a bounded context deleted since: refused alone,
         // before it is decided or takes a sequence number.
         if stale_generation(item, generation) {
@@ -468,6 +490,8 @@ pub(super) async fn write_command_batch_as_set(
             dispatcher,
             &item.command_type,
             &item.payload,
+            parsed_payload,
+            entry.consistency_query.as_deref(),
             &item.client_id,
             &item.bounded_context_events,
             &item.consistency_tags,
@@ -515,6 +539,7 @@ pub(super) async fn write_command_batch_as_set(
         let needed_subjects = match missing_encryption_subjects(
             &item.command_type,
             &item.payload,
+            parsed_payload,
             &event_specs,
             &event_types_by_name,
             &item.resolved,
@@ -546,10 +571,11 @@ pub(super) async fn write_command_batch_as_set(
             }
         };
         let mut assigned = highest_assigned;
-        let processed = crate::event_store::process_command_at_boundary(
+        let processed = crate::event_store::process_command_at_boundary_parsed(
             command_id,
             &item.command_type,
             &item.payload,
+            parsed_payload,
             &item.client_id,
             item.correlation_id.as_deref(),
             item.causation_id.as_deref(),

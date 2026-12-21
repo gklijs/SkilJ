@@ -145,13 +145,6 @@ impl BlindIndexKey {
         hex(hmac::sign(&key, previous.as_bytes()).as_ref())
     }
 
-    /// `tag`, a tag of the previous generation, wrapped under this key's
-    /// constraint key (docs/architecture.md §209).
-    fn wrap(&self, bounded_context: &str, tag_key: &str, tag: &str) -> String {
-        let key = self.constraint_key(bounded_context, tag_key);
-        hex(hmac::sign(&key, tag.as_bytes()).as_ref())
-    }
-
     /// HKDF-SHA256 over the root key, with `label` (empty for the
     /// constraint key itself, the stored format) ahead of the
     /// length-prefixed `(bounded_context, tag_key)`.
@@ -253,18 +246,154 @@ pub mod normalize {
     }
 }
 
+/// The maximum number of derived `(generation, bounded_context, tag_key)` HMAC
+/// keys cached per [`BlindIndex`] key chain.
+const MAX_DERIVED_KEYS: usize = 1024;
+
+trait PairLookup {
+    fn parts(&self) -> (&str, &str);
+}
+
+impl std::hash::Hash for dyn PairLookup + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for dyn PairLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn PairLookup + '_ {}
+
+#[derive(Clone, Debug)]
+struct ConstraintKey(Arc<str>, Arc<str>);
+
+impl ConstraintKey {
+    fn parts(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl std::hash::Hash for ConstraintKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for ConstraintKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for ConstraintKey {}
+
+impl PairLookup for ConstraintKey {
+    fn parts(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn PairLookup + 'a> for ConstraintKey {
+    fn borrow(&self) -> &(dyn PairLookup + 'a) {
+        self
+    }
+}
+
+struct PairRef<'a>(&'a str, &'a str);
+
+impl PairLookup for PairRef<'_> {
+    fn parts(&self) -> (&str, &str) {
+        (self.0, self.1)
+    }
+}
+
+trait DerivedKeyLookup {
+    fn parts(&self) -> (u32, &str, &str);
+}
+
+impl std::hash::Hash for dyn DerivedKeyLookup + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for dyn DerivedKeyLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn DerivedKeyLookup + '_ {}
+
+#[derive(Clone, Debug)]
+struct DerivedKey {
+    generation: u32,
+    bounded_context: Arc<str>,
+    tag_key: Arc<str>,
+}
+
+impl DerivedKey {
+    fn parts(&self) -> (u32, &str, &str) {
+        (self.generation, &self.bounded_context, &self.tag_key)
+    }
+}
+
+impl std::hash::Hash for DerivedKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for DerivedKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for DerivedKey {}
+
+impl DerivedKeyLookup for DerivedKey {
+    fn parts(&self) -> (u32, &str, &str) {
+        (self.generation, &self.bounded_context, &self.tag_key)
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn DerivedKeyLookup + 'a> for DerivedKey {
+    fn borrow(&self) -> &(dyn DerivedKeyLookup + 'a) {
+        self
+    }
+}
+
+struct DerivedKeyRef<'a>(u32, &'a str, &'a str);
+
+impl DerivedKeyLookup for DerivedKeyRef<'_> {
+    fn parts(&self) -> (u32, &str, &str) {
+        (self.0, self.1, self.2)
+    }
+}
+
 struct Inner {
     /// Every root key, oldest first; the last is the current one
     /// (docs/architecture.md §209). One key unless a rotation is underway
     /// or done.
     keys: Vec<BlindIndexKey>,
-    normalizers: HashMap<(String, String), Normalizer>,
+    normalizers: HashMap<ConstraintKey, Normalizer>,
     templates: Option<crate::template_cache::TemplateCache>,
     /// The stored `key_generation` of each constraint this process has
     /// seen, by `(bounded context, tag key)` - startup loads it, and the
     /// check under each write's bounded-context lock corrects it after a
     /// rotation (§209). Shared by every clone.
-    generations: Arc<RwLock<HashMap<(String, String), u32>>>,
+    generations: Arc<RwLock<HashMap<ConstraintKey, u32>>>,
+    /// Derived `(generation, bounded_context, tag_key) -> HMAC key` cache.
+    /// Shared across `Clone` and `with_templates`, replaced with an empty
+    /// cache on `with_previous_keys` (which shifts generation indices).
+    derived_keys: Arc<crate::clock_cache::ClockCache<DerivedKey, Arc<hmac::Key>>>,
+    #[cfg(test)]
+    hkdf_derivations: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Inner {
@@ -310,7 +439,10 @@ pub struct BlindIndex(Option<Arc<Inner>>);
 
 impl std::fmt::Debug for BlindIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let keys = self.0.iter().flat_map(|inner| inner.normalizers.keys());
+        let keys = self
+            .0
+            .iter()
+            .flat_map(|inner| inner.normalizers.keys().map(ConstraintKey::parts));
         f.debug_set().entries(keys).finish()
     }
 }
@@ -324,13 +456,21 @@ impl BlindIndex {
     ) -> Self {
         let normalizers = constraints
             .into_iter()
-            .map(|(bounded_context, tag_key, normalize)| ((bounded_context, tag_key), normalize))
+            .map(|(bounded_context, tag_key, normalize)| {
+                (
+                    ConstraintKey(Arc::from(bounded_context), Arc::from(tag_key)),
+                    normalize,
+                )
+            })
             .collect();
         Self(Some(Arc::new(Inner {
             keys: vec![root],
             normalizers,
             templates: None,
             generations: Arc::default(),
+            derived_keys: Arc::new(crate::clock_cache::ClockCache::new(MAX_DERIVED_KEYS)),
+            #[cfg(test)]
+            hkdf_derivations: Arc::default(),
         })))
     }
 
@@ -345,6 +485,11 @@ impl BlindIndex {
                 normalizers: inner.normalizers.clone(),
                 templates: inner.templates.clone(),
                 generations: inner.generations.clone(),
+                // Prepending previous keys shifts generation indices, so cached
+                // derived keys must never be carried over.
+                derived_keys: Arc::new(crate::clock_cache::ClockCache::new(MAX_DERIVED_KEYS)),
+                #[cfg(test)]
+                hkdf_derivations: Arc::default(),
             })
         }))
     }
@@ -359,17 +504,46 @@ impl BlindIndex {
                 normalizers: inner.normalizers.clone(),
                 templates: Some(templates),
                 generations: inner.generations.clone(),
+                derived_keys: inner.derived_keys.clone(),
+                #[cfg(test)]
+                hkdf_derivations: inner.hkdf_derivations.clone(),
             })
         }))
+    }
+
+    fn derived_key(
+        &self,
+        inner: &Inner,
+        generation: u32,
+        bounded_context: &str,
+        tag_key: &str,
+    ) -> Result<Arc<hmac::Key>, Error> {
+        let lookup = DerivedKeyRef(generation, bounded_context, tag_key);
+        if let Some(key) = inner.derived_keys.get(&lookup as &dyn DerivedKeyLookup) {
+            return Ok(key);
+        }
+        let root = inner.key(generation, bounded_context, tag_key)?;
+        #[cfg(test)]
+        inner
+            .hkdf_derivations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let key = Arc::new(root.constraint_key(bounded_context, tag_key));
+        inner.derived_keys.insert(
+            DerivedKey {
+                generation,
+                bounded_context: Arc::from(bounded_context),
+                tag_key: Arc::from(tag_key),
+            },
+            key.clone(),
+        );
+        Ok(key)
     }
 
     fn normalizer(&self, bounded_context: &str, tag_key: &str) -> Option<(&Inner, Normalizer)> {
         let inner = self.0.as_deref()?;
         let lookup = |bc: &str| {
-            inner
-                .normalizers
-                .get(&(bc.to_string(), tag_key.to_string()))
-                .copied()
+            let pair = PairRef(bc, tag_key);
+            inner.normalizers.get(&pair as &dyn PairLookup).copied()
         };
         let normalize = lookup(bounded_context).or_else(|| {
             let template = inner
@@ -399,10 +573,10 @@ impl BlindIndex {
             .templates
             .as_ref()
             .map(|templates| templates.effective_bounded_context(bounded_context));
-        inner
-            .normalizers
-            .keys()
-            .any(|(bc, _)| bc == bounded_context || template.as_deref() == Some(bc.as_str()))
+        inner.normalizers.keys().any(|key| {
+            let bc = key.0.as_ref();
+            bc == bounded_context || template.as_deref() == Some(bc)
+        })
     }
 
     /// The newest generation this process can hash: one less than its
@@ -420,11 +594,12 @@ impl BlindIndex {
         let Some(inner) = self.0.as_deref() else {
             return 0;
         };
+        let pair = PairRef(bounded_context, tag_key);
         inner
             .generations
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(bounded_context.to_string(), tag_key.to_string()))
+            .get(&pair as &dyn PairLookup)
             .copied()
             .unwrap_or_else(|| self.current_generation())
     }
@@ -441,14 +616,19 @@ impl BlindIndex {
             return false;
         };
         let changed = self.generation(bounded_context, tag_key) != generation;
-        inner
+        let mut generations = inner
             .generations
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                (bounded_context.to_string(), tag_key.to_string()),
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pair = PairRef(bounded_context, tag_key);
+        if let Some(entry) = generations.get_mut(&pair as &dyn PairLookup) {
+            *entry = generation;
+        } else {
+            generations.insert(
+                ConstraintKey(Arc::from(bounded_context), Arc::from(tag_key)),
                 generation,
             );
+        }
         changed
     }
 
@@ -468,13 +648,11 @@ impl BlindIndex {
                     tag_key: tag_key.to_string(),
                 })?;
         let generation = self.generation(bounded_context, tag_key);
-        let first = inner.key(0, bounded_context, tag_key)?;
-        let key = first.constraint_key(bounded_context, tag_key);
+        let key = self.derived_key(inner, 0, bounded_context, tag_key)?;
         let mut tag = hex(hmac::sign(&key, normalize(value).as_bytes()).as_ref());
         for g in 1..=generation {
-            tag = inner
-                .key(g, bounded_context, tag_key)?
-                .wrap(bounded_context, tag_key, &tag);
+            let wrap_key = self.derived_key(inner, g, bounded_context, tag_key)?;
+            tag = hex(hmac::sign(&wrap_key, tag.as_bytes()).as_ref());
         }
         Ok(tag)
     }
@@ -493,9 +671,8 @@ impl BlindIndex {
             bounded_context: bounded_context.to_string(),
             tag_key: tag_key.to_string(),
         })?;
-        Ok(inner
-            .key(generation, bounded_context, tag_key)?
-            .wrap(bounded_context, tag_key, tag))
+        let key = self.derived_key(inner, generation, bounded_context, tag_key)?;
+        Ok(hex(hmac::sign(&key, tag.as_bytes()).as_ref()))
     }
 
     /// The constraint's key fingerprint at `generation` (docs/architecture.md
@@ -715,5 +892,139 @@ mod tests {
             normalize::compact_uppercase(" nl91 abna 0417 1643 00 "),
             "NL91ABNA0417164300"
         );
+    }
+
+    #[test]
+    fn derived_key_cache_reuses_keys_across_blind_and_wrap_and_evicts_clock() {
+        let root0 = BlindIndexKey::from_bytes([11u8; KEY_LEN]);
+        let root1 = BlindIndexKey::from_bytes([22u8; KEY_LEN]);
+        let templates = crate::template_cache::TemplateCache::default();
+        templates.insert_for_test("tenant_a", Some("tpl"));
+        templates.insert_for_test("tenant_b", Some("tpl"));
+
+        let base = BlindIndex::new(
+            root0.clone(),
+            [(
+                "tpl".to_string(),
+                "email".to_string(),
+                normalize::email as Normalizer,
+            )],
+        )
+        .with_templates(templates.clone());
+        let inner = base.0.as_ref().unwrap();
+
+        let t1 = base
+            .blind("tenant_a", "email", "Alice@Example.com")
+            .unwrap();
+        assert_eq!(
+            inner
+                .hkdf_derivations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        // Repeated blind() and wrap() reuse the cached derived key (0 new HKDF).
+        let t2 = base
+            .blind("tenant_a", "email", "alice@example.com")
+            .unwrap();
+        assert_eq!(t1, t2);
+        let w1 = base.wrap("tenant_a", "email", 0, "prev").unwrap();
+        let w2 = base.wrap("tenant_a", "email", 0, "prev").unwrap();
+        assert_eq!(w1, w2);
+        assert_eq!(
+            inner
+                .hkdf_derivations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+
+        // Templated tenants share the derived_keys cache while deriving distinct keys per tenant.
+        let tb = base
+            .blind("tenant_b", "email", "alice@example.com")
+            .unwrap();
+        assert_ne!(t1, tb);
+        assert_eq!(
+            inner
+                .hkdf_derivations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
+
+        // with_previous_keys isolates derived_keys so shifted generation indices stay exact.
+        let rotated = base.clone().with_previous_keys([root0.clone()]);
+        rotated.observe_generation("tenant_a", "email", 0);
+        let rot_inner = rotated.0.as_ref().unwrap();
+        assert_eq!(
+            rot_inner
+                .hkdf_derivations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        let rot_g0 = rotated
+            .blind("tenant_a", "email", "alice@example.com")
+            .unwrap();
+        assert_eq!(rot_g0, t1);
+        assert_eq!(
+            rot_inner
+                .hkdf_derivations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+
+        let rotated2 = BlindIndex::new(
+            root1.clone(),
+            [(
+                "crm".to_string(),
+                "email".to_string(),
+                normalize::email as Normalizer,
+            )],
+        )
+        .with_previous_keys([root0.clone()]);
+        rotated2.observe_generation("crm", "email", 1);
+        let r2_inner = rotated2.0.as_ref().unwrap();
+        let expected_g0 =
+            hex(hmac::sign(&root0.constraint_key("crm", "email"), b"alice@example.com").as_ref());
+        let expected_g1 = hex(hmac::sign(
+            &root1.constraint_key("crm", "email"),
+            expected_g0.as_bytes(),
+        )
+        .as_ref());
+        assert_eq!(
+            rotated2.blind("crm", "email", "Alice@Example.com").unwrap(),
+            expected_g1
+        );
+        assert_eq!(
+            r2_inner
+                .hkdf_derivations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
+        assert_eq!(
+            rotated2.wrap("crm", "email", 1, &expected_g0).unwrap(),
+            expected_g1
+        );
+        assert_eq!(
+            r2_inner
+                .hkdf_derivations
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
+
+        // Poison the derived_keys RwLock and verify recovery.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = r2_inner.derived_keys.write_raw();
+            panic!("poison derived_keys");
+        }));
+        assert_eq!(
+            rotated2.blind("crm", "email", "Alice@Example.com").unwrap(),
+            expected_g1
+        );
+
+        // Bounded clock eviction under > MAX_DERIVED_KEYS distinct entries.
+        for i in 0..MAX_DERIVED_KEYS {
+            let _ = rotated2.wrap("crm", &format!("k{i}"), 0, "x").unwrap();
+        }
+        assert_eq!(r2_inner.derived_keys.len(), MAX_DERIVED_KEYS);
+        let _ = rotated2.wrap("crm", "overflow", 0, "x").unwrap();
+        assert_eq!(r2_inner.derived_keys.len(), MAX_DERIVED_KEYS);
     }
 }

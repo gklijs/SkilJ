@@ -391,3 +391,24 @@ external-batch `tags_json` `expect` with `map_err`, and replacing the outcome
 and drop paths. These remain potential panics, not a claim that they cannot
 occur; no production `unwrap`, `expect`, unchecked indexing or unsafe code is
 added. Tool, configuration, lockfile and the 3,354 analysis gaps are unchanged.
+
+Issue #275's cross-instance, auth, write-path, and cache optimizations
+(docs/architecture.md §278) review and re-record the baseline: 294 finding
+identities new, 155 gone (5,586 to 5,725), 7,605 to 7,772 potential panic
+occurrences.
+Single-parse JSON helpers moved from `event_store/mod.rs` to
+`payload_json.rs`, and command-batch commit/recheck/query/publish helpers moved
+from `db/commands.rs` to `db/commands/batch_leader.rs` (including the existing
+`Option::expect` on non-empty re-check tags, moved verbatim). The new paths are
+`ClockCache` (`clock_cache.rs`, using `RwLock` with poison recovery and no
+`unwrap`/`expect`/indexing/`%`), `BlindIndex`'s borrow-keyed derived-key cache
+(`blind.rs`), joined `access_tokens` and `role_access_mappings` queries
+(`db/tokens.rs`, `db/access.rs`), `list_events_by_sequences` (`db/events.rs`),
+queue-guarded transactional `notify_events_appended_on` / `commit_and_notify`
+(`db/mod.rs`), `prepare_resolved_role_command` (`db/command_submission.rs`), and
+sharded `EventCache` with `std::sync::RwLock` shard map and windows (never held
+across `.await`) and two-slot `watch`-based single-flight `freshen`/`warm`
+(`event_cache.rs`). These remain potential panics, not a claim that they cannot
+occur; no production `unwrap`, `expect`, unchecked indexing, `%`, or unsafe code
+is added. Tool, configuration, lockfile and the 3,354 analysis gaps are
+unchanged.

@@ -196,7 +196,10 @@ async fn a_decide_statement_aborting_the_shared_transaction_fails_the_whole_batc
     // Two events for the first command take exactly the two sequence
     // numbers the pool reserves, so nothing is left for `shrink_back` to
     // write after the failure: no later statement would surface the abort.
-    let batch = vec![batched(&ct, 2, None), batched(&ct, 1, Some("retry-1"))];
+    let batch = vec![
+        PreparedBatchCommand::from_batched(batched(&ct, 2, None)),
+        PreparedBatchCommand::from_batched(batched(&ct, 1, Some("retry-1"))),
+    ];
     let leader = begin_command_batch_leader_tx(&pool, &bc.name, None)
         .await
         .unwrap();
@@ -1635,4 +1638,332 @@ fn fold_events_into_sync_projections_missing_row_and_lock_order() {
             pool.close().await;
         });
     });
+}
+
+#[tokio::test]
+async fn notify_guard_skips_pressure_oversized_and_rejects_aborted_tx() {
+    let Some(url) = skilj_test_support::database_url("skilj_notify_guard_test").await else {
+        eprintln!("skipping: no test database");
+        return;
+    };
+    let pool = match connect_with(&url, PgPoolOptions::new().max_connections(3)).await {
+        Ok(pool) => pool,
+        Err(e) => {
+            eprintln!("skipping: connecting to the test database failed: {e}");
+            return;
+        }
+    };
+    migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
+
+    let mut listener = sqlx::postgres::PgListener::connect(&url).await.unwrap();
+    listener.listen("skilj_events").await.unwrap();
+
+    let make_event = |bc_name: String, seq: i64| {
+        let bc = BoundedContext {
+            name: bc_name,
+            status: BoundedContextStatus::Active,
+            created_at: Timestamp::UNIX_EPOCH,
+            created_by: crate::bootstrap::ContextCreator::SystemCreator,
+            template: None,
+        };
+        Event {
+            bounded_context: bc.clone(),
+            event_type: EventType {
+                bounded_context: bc,
+                name: "Ev".to_string(),
+                schema: "{}".to_string(),
+                schema_version: 1,
+                tag_mappings: Vec::new(),
+                owner_tag_key: None,
+                sensitive_fields: Vec::new(),
+                private_fields: Vec::new(),
+                blob_fields: Vec::new(),
+                external_creation_allowed: true,
+                direct_creation_allowed: true,
+                system_triggered_allowed: false,
+                system_triggered_schedule: None,
+                missed_occurrence_policy: None,
+                schedule_position: None,
+                last_fired_at: None,
+                event_read_allowed: true,
+            },
+            payload: "{}".to_string(),
+            metadata: Metadata {
+                r#type: "Ev".to_string(),
+                version: 1,
+                client_id: "c".to_string(),
+                created_at: Timestamp::UNIX_EPOCH,
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence: seq,
+            tags: Vec::new(),
+            encryption_keys: Vec::new(),
+            origin: EventOrigin::DirectlyCreated,
+        }
+    };
+
+    // 1. Threshold 0.0 skips pg_notify and commits durably with zero notifications.
+    let ev_normal = make_event(format!("ntf0_{}", crate::shared::generate_token_id()), 1);
+    let mut tx = pool.begin().await.unwrap();
+    let sent = notify_events_appended_on(&mut *tx, &[&ev_normal], "inst-a", 0.0)
+        .await
+        .unwrap();
+    assert!(!sent, "threshold=0.0 must skip pg_notify");
+    crate::db::commit(tx).await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(120), listener.recv())
+            .await
+            .is_err(),
+        "skipped notification must not reach listener"
+    );
+
+    // 2. Oversized (>= 8000 byte) payload skips pg_notify without 22023 and commits durably.
+    let ev_big = make_event("x".repeat(8100), 2);
+    let mut tx = pool.begin().await.unwrap();
+    let sent = notify_events_appended_on(&mut *tx, &[&ev_big], "inst-a", 0.80)
+        .await
+        .unwrap();
+    assert!(sent, "oversized payload is skipped cleanly in Rust");
+    crate::db::commit(tx).await.unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(120), listener.recv())
+            .await
+            .is_err(),
+        "oversized payload must not emit pg_notify"
+    );
+
+    // 3. Pre-aborted tx (25P02) fails commit_and_notify instead of silently rolling back.
+    let mut tx = pool.begin().await.unwrap();
+    let _ = sqlx::query("SELECT 1 / 0").execute(&mut *tx).await;
+    let err = commit_and_notify(tx, &[&ev_normal], "inst-a")
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("25P02") || msg.to_ascii_lowercase().contains("aborted"),
+        "expected 25P02 aborted transaction error, got {msg}"
+    );
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn command_pipeline_reuses_parsed_payload_and_pre_derived_query() {
+    let Some(url) = skilj_test_support::database_url("skilj_cmd_reuse_test").await else {
+        eprintln!("skipping: no test database");
+        return;
+    };
+    let pool = match connect_with(&url, PgPoolOptions::new().max_connections(2)).await {
+        Ok(pool) => pool,
+        Err(e) => {
+            eprintln!("skipping: connecting to the test database failed: {e}");
+            return;
+        }
+    };
+    migrate(&pool)
+        .await
+        .expect("a migration failing is the code under test failing, never a skip");
+
+    let bc_name = format!("reuse_{}", crate::shared::generate_token_id());
+    let bc = BoundedContext {
+        name: bc_name.clone(),
+        status: BoundedContextStatus::Active,
+        created_at: Timestamp::UNIX_EPOCH,
+        created_by: crate::bootstrap::ContextCreator::SystemCreator,
+        template: None,
+    };
+    insert_bounded_context(&pool, &bc).await.unwrap();
+    let et = EventType {
+        bounded_context: bc.clone(),
+        name: "Ev".to_string(),
+        schema: r#"{"type":"object"}"#.to_string(),
+        schema_version: 1,
+        tag_mappings: vec![TagMapping {
+            key: "acct".to_string(),
+            field: "account".to_string(),
+            blind: false,
+        }],
+        owner_tag_key: None,
+        sensitive_fields: vec![SensitiveField {
+            field: "secret".to_string(),
+            subject_key: "user".to_string(),
+            subject_field: "user_id".to_string(),
+        }],
+        private_fields: Vec::new(),
+        blob_fields: Vec::new(),
+        external_creation_allowed: true,
+        direct_creation_allowed: true,
+        system_triggered_allowed: false,
+        system_triggered_schedule: None,
+        missed_occurrence_policy: None,
+        schedule_position: None,
+        last_fired_at: None,
+        event_read_allowed: true,
+    };
+    let ct = CommandType {
+        bounded_context: bc.clone(),
+        name: "Cmd".to_string(),
+        schema: r#"{"type":"object"}"#.to_string(),
+        schema_version: 1,
+        tag_mappings: vec![TagMapping {
+            key: "acct".to_string(),
+            field: "account".to_string(),
+            blind: false,
+        }],
+        owner_tag_key: None,
+        sensitive_fields: vec![SensitiveField {
+            field: "secret".to_string(),
+            subject_key: "user".to_string(),
+            subject_field: "user_id".to_string(),
+        }],
+        private_fields: Vec::new(),
+        blob_fields: Vec::new(),
+        rest_trigger_allowed: true,
+    };
+    upsert_event_type(&pool, &et).await.unwrap();
+    upsert_command_type(&pool, &ct).await.unwrap();
+
+    let payload = r#"{"account":"a1","user_id":"u1","secret":"s1"}"#;
+    let parsed: serde_json::Value = serde_json::from_str(payload).unwrap();
+    let specs = vec![crate::shared::EventSpec {
+        event_type: "Ev".to_string(),
+        payload: serde_json::json!({"account":"a1","user_id":"u2","secret":"s2"}),
+    }];
+    let mut et_map = std::collections::HashMap::new();
+    et_map.insert("Ev".to_string(), et.clone());
+    let needed = missing_encryption_subjects(
+        &ct,
+        payload,
+        Some(&parsed),
+        &specs,
+        &et_map,
+        &std::collections::HashMap::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        needed,
+        vec![
+            ("user".to_string(), "u1".to_string()),
+            ("user".to_string(), "u2".to_string()),
+        ]
+    );
+
+    // Pre-derived empty-matching query skips batch_recheck_delta DB scan completely.
+    let mut bc_cmd = batched(&ct, 1, None);
+    bc_cmd.payload = payload.to_string();
+    bc_cmd.consistency_tags = vec![Tag {
+        key: "acct".to_string(),
+        value: Some("a1".to_string()),
+    }];
+    bc_cmd.event_types_by_name = et_map;
+    let prepared = PreparedBatchCommand {
+        command: bc_cmd,
+        consistency_query: Some(vec![QueryItem {
+            event_types: Vec::new(),
+            tags: Vec::new(),
+            latest: None,
+            snapshot: None,
+        }]),
+    };
+    let mut conn = pool.acquire().await.unwrap();
+    let delta = batch_recheck_delta(&mut conn, &NoRedispatch, &[prepared], 10)
+        .await
+        .unwrap();
+    assert!(
+        delta.is_none(),
+        "query_reads_nothing pre-derived query must skip delta"
+    );
+
+    // Blind rotation still returns Rotated even when a pre-derived query is supplied.
+    struct BlindDispatcher(crate::blind::BlindIndex);
+    impl crate::plugin::CommandDispatcher for BlindDispatcher {
+        fn dispatch(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[Event],
+        ) -> Option<crate::error::Result<crate::shared::CommandDecision>> {
+            None
+        }
+        fn required_role(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn snapshot_name(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn dispatch_from_snapshot(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[Event],
+            _: &crate::plugin::DecisionContext,
+        ) -> Option<crate::error::Result<crate::shared::CommandDecision>> {
+            None
+        }
+        fn blind_index(&self) -> crate::blind::BlindIndex {
+            self.0.clone()
+        }
+    }
+    let root0 = crate::blind::BlindIndexKey::from_bytes([1u8; 32]);
+    let root1 = crate::blind::BlindIndexKey::from_bytes([2u8; 32]);
+    let blind = crate::blind::BlindIndex::new(
+        root1,
+        [(
+            bc_name.clone(),
+            "acct".to_string(),
+            crate::blind::normalize::email as crate::blind::Normalizer,
+        )],
+    )
+    .with_previous_keys([root0]);
+    blind.observe_generation(&bc_name, "acct", 1);
+    let mut blind_ct = ct.clone();
+    blind_ct.tag_mappings[0].blind = true;
+    let stale_tag = Tag {
+        key: "acct".to_string(),
+        value: Some("stale-old-gen".to_string()),
+    };
+    let err = decide_command_in_tx(
+        &mut conn,
+        &BlindDispatcher(blind),
+        &blind_ct,
+        payload,
+        Some(&parsed),
+        Some(&[]),
+        "c",
+        &[],
+        &[stale_tag],
+        &[],
+        crate::shared::CommandDecision::Accepted { events: Vec::new() },
+        None,
+        &[],
+        None,
+        0,
+        ExtraCommittedEvents::Empty,
+        std::collections::HashMap::new(),
+        None,
+        None,
+        None,
+        None,
+        &crate::plugin::DecisionContext::at(Timestamp::UNIX_EPOCH),
+        false,
+    )
+    .await;
+    assert!(
+        matches!(
+            err,
+            Err(crate::error::Error::Blind(
+                crate::blind::Error::Rotated { .. }
+            ))
+        ),
+        "expected blind::Error::Rotated even with pre-derived query"
+    );
+
+    drop(conn);
+    pool.close().await;
 }

@@ -487,6 +487,12 @@ pub(super) struct EventRowAnyType {
 /// per §1.7's own persistence note. Unlike `list_events` above, a given
 /// row's `EventType` isn't known ahead of the query, so each distinct
 /// `event_type_name` seen is resolved once and cached for the rest of
+const EVENT_ANY_TYPE_COLUMNS: &str =
+    "event_type_name, sequence, payload, metadata_type, metadata_version, \
+     metadata_client_id, metadata_created_at, metadata_correlation_id, \
+     metadata_causation_id, tags, origin_kind, origin_source_content, \
+     origin_source_context, origin_command_id";
+
 /// this call rather than reloaded per row.
 #[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
 pub async fn list_events_for_bounded_context(
@@ -497,10 +503,7 @@ pub async fn list_events_for_bounded_context(
 
     let schema = schema_ident(bounded_context);
     let rows: Vec<EventRowAnyType> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT event_type_name, sequence, payload, metadata_type, metadata_version, \
-         metadata_client_id, metadata_created_at, metadata_correlation_id, \
-         metadata_causation_id, tags, origin_kind, origin_source_content, \
-         origin_source_context, origin_command_id FROM {schema}.events ORDER BY sequence"
+        "SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events ORDER BY sequence"
     )))
     .fetch_all(pool)
     .await?;
@@ -523,10 +526,7 @@ pub async fn list_events_for_bounded_context_from(
 
     let schema = schema_ident(bounded_context);
     let rows: Vec<EventRowAnyType> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT event_type_name, sequence, payload, metadata_type, metadata_version, \
-         metadata_client_id, metadata_created_at, metadata_correlation_id, \
-         metadata_causation_id, tags, origin_kind, origin_source_content, \
-         origin_source_context, origin_command_id FROM {schema}.events \
+        "SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events \
          WHERE sequence > $1 ORDER BY sequence"
     )))
     .bind(after_sequence)
@@ -570,10 +570,7 @@ async fn list_events_for_bounded_context_from_limited_up_to(
 
     let schema = schema_ident(bounded_context);
     let rows: Vec<EventRowAnyType> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT event_type_name, sequence, payload, metadata_type, metadata_version, \
-         metadata_client_id, metadata_created_at, metadata_correlation_id, \
-         metadata_causation_id, tags, origin_kind, origin_source_content, \
-         origin_source_context, origin_command_id FROM {schema}.events \
+        "SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events \
          WHERE sequence > $1 AND ($3::bigint IS NULL OR sequence <= $3) ORDER BY sequence LIMIT $2"
     )))
     .bind(after_sequence)
@@ -1449,10 +1446,7 @@ pub async fn get_event_by_sequence(
 
     let schema = schema_ident(bounded_context);
     let Some(row): Option<EventRowAnyType> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT event_type_name, sequence, payload, metadata_type, metadata_version, \
-         metadata_client_id, metadata_created_at, metadata_correlation_id, \
-         metadata_causation_id, tags, origin_kind, origin_source_content, \
-         origin_source_context, origin_command_id FROM {schema}.events WHERE sequence = $1"
+        "SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events WHERE sequence = $1"
     )))
     .bind(sequence)
     .fetch_optional(pool)
@@ -1490,6 +1484,45 @@ pub async fn get_event_by_sequence(
     }))
 }
 
+/// Loads the requested `sequences` in `bounded_context` in ascending sequence
+/// order with batched event-type and originating-command lookups.
+///
+/// Short-circuits empty `sequences` with zero queries and returns an empty
+/// vector when the bounded context or its `events` table (`42P01`) is missing.
+#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
+pub async fn list_events_by_sequences(
+    pool: &Pool,
+    bounded_context: &str,
+    sequences: &[i64],
+) -> crate::error::Result<Vec<Event>> {
+    if sequences.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(bc) = get_bounded_context(pool, bounded_context).await? else {
+        return Ok(Vec::new());
+    };
+    let schema = schema_ident(bounded_context);
+    let mut conn = pool.acquire().await?;
+    let rows: Vec<EventRowAnyType> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events \
+         WHERE sequence = ANY($1) ORDER BY sequence"
+    )))
+    .bind(sequences)
+    .fetch_all(&mut *conn)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("42P01") => {
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    events_from_rows(&mut conn, &bc, rows, None).await
+}
+
 /// The most recent `limit` events of a whole bounded context, ascending
 /// by `sequence` - `event_cache::EventCache::warm`'s own fetch, and the
 /// only place this module issues a `DESC ... LIMIT` query at all (every
@@ -1504,10 +1537,7 @@ pub async fn list_recent_events_for_bounded_context(
 
     let schema = schema_ident(bounded_context);
     let rows: Vec<EventRowAnyType> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT event_type_name, sequence, payload, metadata_type, metadata_version, \
-         metadata_client_id, metadata_created_at, metadata_correlation_id, \
-         metadata_causation_id, tags, origin_kind, origin_source_content, \
-         origin_source_context, origin_command_id FROM {schema}.events \
+        "SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events \
          ORDER BY sequence DESC LIMIT $1"
     )))
     .bind(limit as i64)
@@ -2214,7 +2244,7 @@ pub async fn insert_event_and_update_sync_projections(
         &sync_projections,
     )
     .await?;
-    crate::db::commit(tx).await?;
+    commit_and_notify(tx, &[event], broadcaster.instance_id()).await?;
 
     // EventSubscription's own real-time delivery - after the commit, not
     // before: a subscriber must never see an event that could still have
@@ -2223,7 +2253,6 @@ pub async fn insert_event_and_update_sync_projections(
     // shares).
     broadcaster.publish(event);
     record_event_appended(event);
-    notify_event_appended(pool, event, broadcaster.instance_id()).await;
     event_cache.append(event).await;
 
     Ok(())
@@ -2720,11 +2749,259 @@ pub async fn create_and_insert_direct_event(
     )
     .await?;
     record_blob_claims(&mut tx, &bounded_context_name, &blob_claims, None, now).await?;
-    crate::db::commit(tx).await?;
+    commit_and_notify(tx, &[&event], broadcaster.instance_id()).await?;
     broadcaster.publish(&event);
     record_event_appended(&event);
-    notify_event_appended(pool, &event, broadcaster.instance_id()).await;
     event_cache.append(&event).await;
 
     Ok(event)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct QueryLog(Arc<Mutex<Vec<String>>>);
+
+    impl QueryLog {
+        fn reset(&self) {
+            self.0.lock().unwrap().clear();
+            tracing::callsite::rebuild_interest_cache();
+        }
+
+        fn snapshot(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[derive(Default)]
+    struct SqlFields {
+        summary: String,
+        statement: String,
+    }
+
+    impl tracing::field::Visit for SqlFields {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            match field.name() {
+                "summary" => self.summary = value.to_string(),
+                "db.statement" => self.statement = value.trim().to_string(),
+                _ => {}
+            }
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.record_str(field, &format!("{value:?}"));
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for QueryLog {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() != "sqlx::query" {
+                return;
+            }
+            let mut f = SqlFields::default();
+            event.record(&mut f);
+            let sql = if f.statement.is_empty() {
+                f.summary
+            } else {
+                f.statement
+            };
+            self.0.lock().unwrap().push(sql.replace('\n', " "));
+        }
+    }
+
+    #[test]
+    fn list_events_by_sequences_batches_in_ascending_order_and_handles_missing_bc() {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::Layer as _;
+
+        let log = QueryLog::default();
+        let subscriber = tracing_subscriber::registry().with(
+            log.clone()
+                .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG),
+        );
+        let dispatch = tracing::Dispatch::new(subscriber);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        tracing::dispatcher::with_default(&dispatch, || {
+            rt.block_on(async {
+                let Some(url) =
+                    skilj_test_support::database_url("skilj_list_events_by_seq_test").await
+                else {
+                    eprintln!("skipping: no test database");
+                    return;
+                };
+                let pool = match connect_with(&url, PgPoolOptions::new().max_connections(2)).await {
+                    Ok(pool) => pool,
+                    Err(e) => {
+                        eprintln!("skipping: connecting to the test database failed: {e}");
+                        return;
+                    }
+                };
+                migrate(&pool)
+                    .await
+                    .expect("a migration failing is the code under test failing, never a skip");
+
+                // Empty slice short-circuits with zero queries.
+                log.reset();
+                assert!(list_events_by_sequences(&pool, "missing_bc", &[])
+                    .await
+                    .unwrap()
+                    .is_empty());
+                assert!(log.snapshot().is_empty());
+
+                // Missing bounded context returns Ok(vec![]).
+                assert!(list_events_by_sequences(&pool, "missing_bc", &[1, 2])
+                    .await
+                    .unwrap()
+                    .is_empty());
+
+                let bc_name = format!("seqbatch_{}", crate::shared::generate_token_id());
+                let bc = BoundedContext {
+                    name: bc_name.clone(),
+                    status: BoundedContextStatus::Active,
+                    created_at: Timestamp::UNIX_EPOCH,
+                    created_by: crate::bootstrap::ContextCreator::SystemCreator,
+                    template: None,
+                };
+                insert_bounded_context(&pool, &bc).await.unwrap();
+                let et = EventType {
+                    bounded_context: bc.clone(),
+                    name: "Ev".to_string(),
+                    schema: r#"{"type":"object"}"#.to_string(),
+                    schema_version: 1,
+                    tag_mappings: Vec::new(),
+                    owner_tag_key: None,
+                    sensitive_fields: Vec::new(),
+                    private_fields: Vec::new(),
+                    blob_fields: Vec::new(),
+                    external_creation_allowed: true,
+                    direct_creation_allowed: true,
+                    system_triggered_allowed: false,
+                    system_triggered_schedule: None,
+                    missed_occurrence_policy: None,
+                    schedule_position: None,
+                    last_fired_at: None,
+                    event_read_allowed: true,
+                };
+                let ct = CommandType {
+                    bounded_context: bc.clone(),
+                    name: "Cmd".to_string(),
+                    schema: r#"{"type":"object"}"#.to_string(),
+                    schema_version: 1,
+                    tag_mappings: Vec::new(),
+                    owner_tag_key: None,
+                    sensitive_fields: Vec::new(),
+                    private_fields: Vec::new(),
+                    blob_fields: Vec::new(),
+                    rest_trigger_allowed: true,
+                };
+                upsert_event_type(&pool, &et).await.unwrap();
+                upsert_command_type(&pool, &ct).await.unwrap();
+
+                let mut tx = pool.begin().await.unwrap();
+                let mut cmd_ids = Vec::new();
+                for seq in [1i64, 2] {
+                    let cmd = crate::event_store::Command {
+                        id: crate::shared::generate_token_id(),
+                        bounded_context: bc.clone(),
+                        command_type: ct.clone(),
+                        payload: "{}".to_string(),
+                        metadata: Metadata {
+                            r#type: ct.name.clone(),
+                            version: 1,
+                            client_id: "c".to_string(),
+                            created_at: Timestamp::UNIX_EPOCH,
+                            correlation_id: None,
+                            causation_id: None,
+                        },
+                        encryption_keys: Vec::new(),
+                        consistency_tags: Vec::new(),
+                        consistency_query: Vec::new(),
+                        consistency_boundary: None,
+                    };
+                    let cmd_id = insert_command(&mut tx, &cmd, &[]).await.unwrap();
+                    cmd_ids.push(cmd_id);
+                    let ev = Event {
+                        bounded_context: bc.clone(),
+                        event_type: et.clone(),
+                        payload: format!(r#"{{"s":{seq}}}"#),
+                        metadata: Metadata {
+                            r#type: et.name.clone(),
+                            version: 1,
+                            client_id: "c".to_string(),
+                            created_at: Timestamp::UNIX_EPOCH,
+                            correlation_id: None,
+                            causation_id: None,
+                        },
+                        sequence: seq,
+                        tags: Vec::new(),
+                        encryption_keys: Vec::new(),
+                        origin: EventOrigin::CommandTriggered {
+                            command: Box::new(cmd),
+                        },
+                    };
+                    insert_event(&mut *tx, &ev, Some(cmd_id)).await.unwrap();
+                }
+                crate::db::commit(tx).await.unwrap();
+
+                // Out-of-order + duplicate sequences -> ascending order, 1 events
+                // query, 1 event_types query, 1 commands query.
+                log.reset();
+                let got = list_events_by_sequences(&pool, &bc_name, &[2, 1, 2])
+                    .await
+                    .unwrap();
+                let queries = log.snapshot();
+                assert_eq!(
+                    got.iter().map(|e| e.sequence).collect::<Vec<_>>(),
+                    vec![1, 2]
+                );
+                assert_eq!(
+                    queries
+                        .iter()
+                        .filter(|q| q.contains("WHERE sequence = ANY($1) ORDER BY sequence"))
+                        .count(),
+                    1,
+                    "{queries:?}"
+                );
+                assert_eq!(
+                    queries
+                        .iter()
+                        .filter(|q| q.contains(".event_types"))
+                        .count(),
+                    1,
+                    "{queries:?}"
+                );
+                assert_eq!(
+                    queries.iter().filter(|q| q.contains(".commands")).count(),
+                    1,
+                    "{queries:?}"
+                );
+
+                // Dropped events table (42P01) returns Ok(vec![]).
+                let schema = schema_ident(&bc_name);
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DROP TABLE {schema}.events CASCADE"
+                )))
+                .execute(&pool)
+                .await
+                .unwrap();
+                assert!(list_events_by_sequences(&pool, &bc_name, &[1, 2])
+                    .await
+                    .unwrap()
+                    .is_empty());
+
+                pool.close().await;
+            });
+        });
+    }
 }

@@ -97,9 +97,49 @@ pub async fn prepare_role_command(
         .await?
         .ok_or(RoleCommandRefusal::CommandTypeNotFound)?;
 
-    let authorised = crate::event_store::authorise_command_submission(
+    prepare_resolved_role_command(
+        pool,
+        dispatcher,
+        caller,
         mapping,
         &command_type,
+        payload,
+        idempotency_key,
+        correlation_id,
+        causation_id,
+        key_service,
+        payload_limits,
+        now,
+    )
+    .await
+}
+
+/// [`prepare_role_command`] for a caller that already resolved `command_type`
+/// (avoiding a second `get_command_type` lookup).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the submission's own inputs, passed through unchanged from each surface"
+)]
+pub async fn prepare_resolved_role_command(
+    pool: &Pool,
+    dispatcher: &dyn CommandDispatcher,
+    caller: &Role,
+    mapping: &RoleAccessMapping,
+    command_type: &CommandType,
+    payload: String,
+    idempotency_key: Option<String>,
+    correlation_id: Option<String>,
+    causation_id: Option<String>,
+    key_service: Option<&KeyService>,
+    payload_limits: PayloadLimits,
+    now: Timestamp,
+) -> Result<PreparedCommand, RoleCommandRefusal> {
+    crate::event_store::reject_reserved_idempotency_key(idempotency_key.as_deref())?;
+    let bounded_context = mapping.bounded_context.name.as_str();
+
+    let (authorised, parsed) = crate::event_store::authorise_command_submission_parsed(
+        mapping,
+        command_type,
         payload,
         correlation_id,
         causation_id,
@@ -107,7 +147,7 @@ pub async fn prepare_role_command(
 
     // §1.3.1: checked before dispatch, so an unauthorised caller never
     // reaches decide().
-    match dispatcher.required_role(bounded_context, command_type_name) {
+    match dispatcher.required_role(bounded_context, &command_type.name) {
         None => return Err(RoleCommandRefusal::NoDeciderRegistered),
         Some(Some(required)) if required != caller.name => {
             return Err(RoleCommandRefusal::InsufficientRole(required.to_string()))
@@ -118,6 +158,7 @@ pub async fn prepare_role_command(
     route_prepared(
         pool,
         authorised,
+        &parsed,
         idempotency_key,
         key_service,
         payload_limits,
@@ -149,7 +190,7 @@ pub async fn prepare_token_command(
 ) -> crate::error::Result<PreparedCommand> {
     // See prepare_role_command's own comment on the reserved prefix.
     crate::event_store::reject_reserved_idempotency_key(idempotency_key.as_deref())?;
-    let authorised = crate::event_store::authorise_command_trigger(
+    let (authorised, parsed) = crate::event_store::authorise_command_trigger_parsed(
         token,
         payload,
         correlation_id,
@@ -158,6 +199,7 @@ pub async fn prepare_token_command(
     route_prepared(
         pool,
         authorised,
+        &parsed,
         idempotency_key,
         key_service,
         payload_limits,
@@ -169,14 +211,16 @@ pub async fn prepare_token_command(
 async fn route_prepared(
     pool: &Pool,
     authorised: crate::event_store::CommandAuthorised,
+    parsed: &serde_json::Value,
     idempotency_key: Option<String>,
     key_service: Option<&KeyService>,
     payload_limits: PayloadLimits,
     now: Timestamp,
 ) -> crate::error::Result<PreparedCommand> {
-    let approval = route_approval_submission(
+    let approval = route_approval_submission_parsed(
         pool,
         &authorised,
+        Some(parsed),
         idempotency_key.as_deref(),
         key_service,
         payload_limits,

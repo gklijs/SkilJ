@@ -28,17 +28,140 @@ use async_graphql::dynamic::{
 };
 use skilj_core::access_control::{AccessLevel, Role};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 
 /// Most per-caller schemas kept at once (one per distinct set of
-/// accessible bounded contexts, held capabilities and root-field reach); past it the cache
-/// starts over.
+/// accessible bounded contexts, held capabilities and root-field reach); past it
+/// unreferenced entries are replaced using second-chance clock eviction.
 const MAX_SCOPED_SCHEMAS: usize = 1024;
 
-/// Per-caller schemas by the bounded contexts, capabilities and root-field reach they were
-/// built for, each with the generation it was built under.
-type ScopedSchemas = HashMap<Visibility, (u64, Arc<Schema>)>;
+struct ScopedClockEntry {
+    key: Visibility,
+    generation: u64,
+    schema: Arc<Schema>,
+    referenced: AtomicBool,
+}
+
+struct ScopedClockCache {
+    capacity: usize,
+    index: HashMap<Visibility, usize>,
+    slots: Vec<Option<ScopedClockEntry>>,
+    hand: usize,
+}
+
+impl ScopedClockCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            index: HashMap::new(),
+            slots: Vec::new(),
+            hand: 0,
+        }
+    }
+
+    fn get(&self, key: &Visibility, generation: u64) -> Option<Arc<Schema>> {
+        let &idx = self.index.get(key)?;
+        let entry = self.slots.get(idx)?.as_ref()?;
+        if entry.generation != generation {
+            return None;
+        }
+        entry.referenced.store(true, Ordering::Relaxed);
+        Some(entry.schema.clone())
+    }
+
+    fn insert(&mut self, key: Visibility, generation: u64, schema: Arc<Schema>) {
+        if self.capacity == 0 {
+            return;
+        }
+        if let Some(&idx) = self.index.get(&key) {
+            if let Some(Some(entry)) = self.slots.get_mut(idx) {
+                entry.generation = generation;
+                entry.schema = schema;
+                entry.referenced.store(true, Ordering::Relaxed);
+                return;
+            }
+            self.index.remove(&key);
+        }
+        if self.slots.len() < self.capacity {
+            let idx = self.slots.len();
+            self.slots.push(Some(ScopedClockEntry {
+                key: key.clone(),
+                generation,
+                schema,
+                referenced: AtomicBool::new(true),
+            }));
+            self.index.insert(key, idx);
+            return;
+        }
+        let len = self.slots.len();
+        if len == 0 {
+            return;
+        }
+        let mut idx = if self.hand >= len { 0 } else { self.hand };
+        let mut victim = idx;
+        for _ in 0..=len {
+            let next = idx.saturating_add(1);
+            let wrapped = if next >= len { 0 } else { next };
+            match self.slots.get(idx).and_then(Option::as_ref) {
+                Some(entry) if entry.referenced.load(Ordering::Relaxed) => {
+                    entry.referenced.store(false, Ordering::Relaxed);
+                    idx = wrapped;
+                }
+                None | Some(_) => {
+                    victim = idx;
+                    self.hand = wrapped;
+                    break;
+                }
+            }
+        }
+        if let Some(slot) = self.slots.get_mut(victim) {
+            if let Some(old) = slot.replace(ScopedClockEntry {
+                key: key.clone(),
+                generation,
+                schema,
+                referenced: AtomicBool::new(true),
+            }) {
+                self.index.remove(&old.key);
+            }
+            self.index.insert(key, victim);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.index.clear();
+        self.slots.clear();
+        self.hand = 0;
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+}
+
+type ScopedInFlight =
+    std::sync::Mutex<HashMap<(Visibility, u64), tokio::sync::watch::Receiver<Option<Arc<Schema>>>>>;
+
+struct ScopedLeaderGuard<'a> {
+    in_flight: &'a ScopedInFlight,
+    key: (Visibility, u64),
+    tx: Option<tokio::sync::watch::Sender<Option<Arc<Schema>>>>,
+}
+
+impl Drop for ScopedLeaderGuard<'_> {
+    fn drop(&mut self) {
+        // Remove the entry and drop `tx` without caching errors so woken
+        // waiters retry cleanly instead of observing a stale failure.
+        let mut map = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.remove(&self.key);
+        drop(map);
+        drop(self.tx.take());
+    }
+}
 
 /// Holds the live schema behind an `RwLock<Arc<Schema>>`, so a request in
 /// flight keeps using whichever `Arc<Schema>` it already cloned out even
@@ -62,7 +185,8 @@ pub struct SchemaRegistry {
     /// Bumped by every [`rebuild`](SchemaRegistry::rebuild); a scoped
     /// schema built under an older one is stale.
     generation: AtomicU64,
-    scoped: std::sync::Mutex<ScopedSchemas>,
+    scoped: std::sync::RwLock<ScopedClockCache>,
+    scoped_in_flight: ScopedInFlight,
     /// The published description (docs/architecture.md §194), with the
     /// generation it was built under.
     published: std::sync::Mutex<Option<(u64, Arc<PublishedDescription>)>>,
@@ -93,7 +217,8 @@ impl SchemaRegistry {
         Ok(Self {
             current: std::sync::RwLock::new(Arc::new(schema)),
             generation: AtomicU64::new(0),
-            scoped: Default::default(),
+            scoped: std::sync::RwLock::new(ScopedClockCache::new(MAX_SCOPED_SCHEMAS)),
+            scoped_in_flight: Default::default(),
             published: Default::default(),
             publishing: Default::default(),
         })
@@ -107,7 +232,8 @@ impl SchemaRegistry {
         Self {
             current: std::sync::RwLock::new(Arc::new(schema)),
             generation: AtomicU64::new(0),
-            scoped: Default::default(),
+            scoped: std::sync::RwLock::new(ScopedClockCache::new(MAX_SCOPED_SCHEMAS)),
+            scoped_in_flight: Default::default(),
             published: Default::default(),
             publishing: Default::default(),
         }
@@ -117,7 +243,10 @@ impl SchemaRegistry {
     /// what a superadmin is served. Requests go through
     /// [`for_caller`](SchemaRegistry::for_caller).
     pub fn current(&self) -> Arc<Schema> {
-        self.current.read().unwrap().clone()
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The schema `caller` is served: the full one for a superadmin,
@@ -167,23 +296,102 @@ impl SchemaRegistry {
         state: &GraphqlState,
         visible: Visibility,
     ) -> skilj_core::error::Result<Arc<Schema>> {
-        let generation = self.generation.load(Ordering::Acquire);
-        if let Some((built_at, schema)) = self.scoped.lock().unwrap().get(&visible) {
-            if *built_at == generation {
-                return Ok(schema.clone());
+        self.scoped_with(visible, |v| {
+            let state = state.clone();
+            async move { Ok(Arc::new(build(state, Some(&v)).await?)) }
+        })
+        .await
+    }
+
+    async fn scoped_with<F, Fut>(
+        &self,
+        visible: Visibility,
+        mut build_fn: F,
+    ) -> skilj_core::error::Result<Arc<Schema>>
+    where
+        F: FnMut(Visibility) -> Fut,
+        Fut: std::future::Future<Output = skilj_core::error::Result<Arc<Schema>>>,
+    {
+        let mut retried = false;
+        loop {
+            let generation = self.generation.load(Ordering::Acquire);
+            if let Some(schema) = self
+                .scoped
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&visible, generation)
+            {
+                return Ok(schema);
+            }
+            let key = (visible.clone(), generation);
+            let coordination = {
+                let mut in_flight = self
+                    .scoped_in_flight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(rx) = in_flight.get(&key) {
+                    Err(rx.clone())
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    in_flight.insert(key.clone(), rx);
+                    Ok(ScopedLeaderGuard {
+                        in_flight: &self.scoped_in_flight,
+                        key,
+                        tx: Some(tx),
+                    })
+                }
+            };
+            match coordination {
+                Ok(mut guard) => {
+                    // Double-check after registering in `scoped_in_flight` in
+                    // case a prior leader populated the cache right before us.
+                    if let Some(schema) = self
+                        .scoped
+                        .read()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&visible, generation)
+                    {
+                        if let Some(tx) = guard.tx.take() {
+                            let _ = tx.send(Some(schema.clone()));
+                        }
+                        return Ok(schema);
+                    }
+                    let schema = build_fn(visible.clone()).await?;
+                    if self.generation.load(Ordering::Acquire) == generation {
+                        self.scoped
+                            .write()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(visible, generation, schema.clone());
+                    }
+                    if let Some(tx) = guard.tx.take() {
+                        let _ = tx.send(Some(schema.clone()));
+                    }
+                    drop(guard);
+                    return Ok(schema);
+                }
+                Err(mut rx) => {
+                    if let Some(schema) = rx.borrow().clone() {
+                        return Ok(schema);
+                    }
+                    match rx.changed().await {
+                        Ok(()) => {
+                            if let Some(schema) = rx.borrow().clone() {
+                                return Ok(schema);
+                            }
+                        }
+                        Err(_) => {
+                            if let Some(schema) = rx.borrow().clone() {
+                                return Ok(schema);
+                            }
+                        }
+                    }
+                    if retried {
+                        return build_fn(visible).await;
+                    }
+                    retried = true;
+                }
             }
         }
-        let schema = Arc::new(build(state.clone(), Some(&visible)).await?);
-        let mut scoped = self.scoped.lock().unwrap();
-        // Built from what the database held before a concurrent rebuild
-        // perhaps changed it: served to this caller, but not kept.
-        if self.generation.load(Ordering::Acquire) == generation {
-            if scoped.len() >= MAX_SCOPED_SCHEMAS && !scoped.contains_key(&visible) {
-                scoped.clear();
-            }
-            scoped.insert(visible, (generation, schema.clone()));
-        }
-        Ok(schema)
     }
 
     /// What a router composes when `/graphql` is a federation subgraph
@@ -204,7 +412,7 @@ impl SchemaRegistry {
         let cached = |generation| {
             self.published
                 .lock()
-                .unwrap()
+                .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()
                 .filter(|(built_at, _)| *built_at == generation)
                 .map(|(_, published)| published.clone())
@@ -239,7 +447,10 @@ impl SchemaRegistry {
             sdl,
         });
         if self.generation.load(Ordering::Acquire) == generation {
-            *self.published.lock().unwrap() = Some((generation, published.clone()));
+            *self
+                .published
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some((generation, published.clone()));
         }
         Ok(Some(published))
     }
@@ -260,10 +471,16 @@ impl SchemaRegistry {
     /// dispatch loop).
     pub async fn rebuild(&self, state: GraphqlState) -> skilj_core::error::Result<()> {
         let schema = build(state, None).await?;
-        *self.current.write().unwrap() = Arc::new(schema);
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(schema);
         self.generation.fetch_add(1, Ordering::AcqRel);
-        self.scoped.lock().unwrap().clear();
-        *self.published.lock().unwrap() = None;
+        self.scoped
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        *self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         Ok(())
     }
 }
@@ -1009,5 +1226,255 @@ mod tests {
     fn a_root_field_missing_from_the_table_is_refused() {
         let missing = std::panic::catch_unwind(|| root_field_tier("noSuchRootField"));
         assert!(missing.is_err());
+    }
+
+    #[test]
+    fn scoped_clock_cache_evicts_unreferenced_entry_and_recovers_from_poison() {
+        let mk_schema = || {
+            Arc::new(
+                static_builder(&Naming::default(), false, false, RootFieldReach::Read)
+                    .finish()
+                    .expect("static schema"),
+            )
+        };
+        let mk_vis = |name: &str| Visibility {
+            contexts: [name.to_string()].into_iter().collect(),
+            capabilities: BTreeSet::new(),
+            reach: RootFieldReach::Read,
+        };
+
+        let mut cache = ScopedClockCache::new(3);
+        let s1 = mk_schema();
+        let s2 = mk_schema();
+        let s3 = mk_schema();
+        cache.insert(mk_vis("a"), 0, s1);
+        cache.insert(mk_vis("b"), 0, s2.clone());
+        cache.insert(mk_vis("c"), 0, s3);
+        assert_eq!(cache.len(), 3);
+        // First eviction sweeps all referenced bits and replaces hand ("a").
+        cache.insert(mk_vis("d"), 0, mk_schema());
+        assert!(cache.get(&mk_vis("a"), 0).is_none());
+        // Re-reference only "b" so the next eviction skips "b" and replaces "c".
+        let got_b = cache.get(&mk_vis("b"), 0).unwrap();
+        assert!(Arc::ptr_eq(&got_b, &s2));
+        cache.insert(mk_vis("e"), 0, mk_schema());
+        assert!(cache.get(&mk_vis("c"), 0).is_none());
+        assert!(cache.get(&mk_vis("b"), 0).is_some());
+        assert!(cache.get(&mk_vis("d"), 0).is_some());
+        assert!(cache.get(&mk_vis("e"), 0).is_some());
+        // Old generation misses.
+        assert!(cache.get(&mk_vis("b"), 1).is_none());
+
+        // Poison SchemaRegistry::scoped and verify reads and writes recover.
+        let registry = SchemaRegistry::for_test();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = registry.scoped.write().unwrap();
+            panic!("poison scoped cache");
+        }));
+        registry
+            .scoped
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(mk_vis("p"), 0, s2.clone());
+        assert!(Arc::ptr_eq(
+            &registry
+                .scoped
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&mk_vis("p"), 0)
+                .unwrap(),
+            &s2
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn scoped_single_flight_coalesces_same_visibility_runs_distinct_concurrently_and_handles_failure_or_cancel(
+    ) {
+        use std::sync::atomic::AtomicUsize;
+
+        let mk_vis = |name: &str| Visibility {
+            contexts: [name.to_string()].into_iter().collect(),
+            capabilities: BTreeSet::new(),
+            reach: RootFieldReach::Read,
+        };
+        let mk_schema = || {
+            Arc::new(
+                static_builder(&Naming::default(), false, false, RootFieldReach::Read)
+                    .finish()
+                    .expect("static schema"),
+            )
+        };
+
+        // 1. 16 concurrent callers for the same (Visibility, generation) run 1
+        // build and share the exact Arc<Schema> pointer.
+        let registry = Arc::new(SchemaRegistry::for_test());
+        let builds = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let reg = registry.clone();
+            let builds = builds.clone();
+            let entered = entered.clone();
+            let release = release.clone();
+            let vis = mk_vis("shared");
+            handles.push(tokio::spawn(async move {
+                reg.scoped_with(vis, |_| {
+                    let builds = builds.clone();
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    async move {
+                        let n = builds.fetch_add(1, Ordering::AcqRel);
+                        if n == 0 {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
+                        Ok(mk_schema())
+                    }
+                })
+                .await
+                .unwrap()
+            }));
+        }
+        entered.notified().await;
+        // Wait until the remaining 15 callers have registered as followers.
+        while registry
+            .scoped_in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        release.notify_one();
+        let mut first = None;
+        for h in handles {
+            let s = h.await.unwrap();
+            match &first {
+                None => first = Some(s),
+                Some(f) => assert!(Arc::ptr_eq(f, &s), "followers must share leader Arc"),
+            }
+        }
+        assert_eq!(builds.load(Ordering::Acquire), 1);
+
+        // 2. Distinct Visibility keys build concurrently (barrier synchronizes both).
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let reg_a = registry.clone();
+        let reg_b = registry.clone();
+        let b1 = barrier.clone();
+        let b2 = barrier.clone();
+        let (ra, rb) = tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+            tokio::join!(
+                reg_a.scoped_with(mk_vis("ctx-a"), |_| {
+                    let b = b1.clone();
+                    async move {
+                        b.wait().await;
+                        Ok(mk_schema())
+                    }
+                }),
+                reg_b.scoped_with(mk_vis("ctx-b"), |_| {
+                    let b = b2.clone();
+                    async move {
+                        b.wait().await;
+                        Ok(mk_schema())
+                    }
+                }),
+            )
+        })
+        .await
+        .expect("distinct Visibility builds must execute concurrently");
+        assert!(!Arc::ptr_eq(&ra.unwrap(), &rb.unwrap()));
+
+        // 3. Generation bump invalidates old-generation cache entries.
+        registry.generation.fetch_add(1, Ordering::AcqRel);
+        let rebuilt = registry
+            .scoped_with(mk_vis("shared"), |_| async { Ok(mk_schema()) })
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first.unwrap(), &rebuilt));
+
+        // 4. Errored leader wakes waiters without caching the error; retry succeeds.
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let err_entered = Arc::new(tokio::sync::Notify::new());
+        let err_release = Arc::new(tokio::sync::Notify::new());
+        let t1 = {
+            let reg = registry.clone();
+            let attempts = attempts.clone();
+            let entered = err_entered.clone();
+            let release = err_release.clone();
+            tokio::spawn(async move {
+                reg.scoped_with(mk_vis("flaky"), |_| {
+                    let attempts = attempts.clone();
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    async move {
+                        let n = attempts.fetch_add(1, Ordering::AcqRel);
+                        if n == 0 {
+                            entered.notify_one();
+                            release.notified().await;
+                            return Err(skilj_core::Error::Unsupported {
+                                what: "injected_schema_failure",
+                            });
+                        }
+                        Ok(mk_schema())
+                    }
+                })
+                .await
+            })
+        };
+        err_entered.notified().await;
+        let t2 = {
+            let reg = registry.clone();
+            let attempts = attempts.clone();
+            tokio::spawn(async move {
+                reg.scoped_with(mk_vis("flaky"), |_| {
+                    let attempts = attempts.clone();
+                    async move {
+                        attempts.fetch_add(1, Ordering::AcqRel);
+                        Ok(mk_schema())
+                    }
+                })
+                .await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        err_release.notify_one();
+        assert!(t1.await.unwrap().is_err());
+        assert!(t2.await.unwrap().is_ok());
+        assert_eq!(attempts.load(Ordering::Acquire), 2);
+
+        // 5. Cancelled leader cleans up `scoped_in_flight` so next caller succeeds.
+        let cancel_entered = Arc::new(tokio::sync::Notify::new());
+        let cancel_never = Arc::new(tokio::sync::Notify::new());
+        let tc = {
+            let reg = registry.clone();
+            let entered = cancel_entered.clone();
+            let never = cancel_never.clone();
+            tokio::spawn(async move {
+                reg.scoped_with(mk_vis("cancel"), |_| {
+                    let entered = entered.clone();
+                    let never = never.clone();
+                    async move {
+                        entered.notify_one();
+                        never.notified().await;
+                        Ok(mk_schema())
+                    }
+                })
+                .await
+            })
+        };
+        cancel_entered.notified().await;
+        tc.abort();
+        let _ = tc.await;
+        assert!(registry
+            .scoped_in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty());
+        assert!(registry
+            .scoped_with(mk_vis("cancel"), |_| async { Ok(mk_schema()) })
+            .await
+            .is_ok());
     }
 }

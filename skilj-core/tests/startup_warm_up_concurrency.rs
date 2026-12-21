@@ -100,6 +100,20 @@ fn concurrent_warm_up_is_meaningfully_faster_than_sequential() {
             names.push(seed_bounded_context(&pool).await.name);
         }
 
+        // Pre-establish the pool's connections before timing either loop:
+        // `db::connect` starts lazy (`min_connections = 0`), so otherwise
+        // `seed_bounded_context` and the sequential loop share a single
+        // connection and only the concurrent run pays for the remaining
+        // debug-mode SCRAM-SHA-256 handshakes.
+        let warm_conns = stream::iter(0..pool.options().get_max_connections())
+            .map(|_| pool.acquire())
+            .buffer_unordered(CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+        for conn in warm_conns {
+            drop(conn.expect("failed to pre-establish pool connection"));
+        }
+
         // Sequential first - the exact shape the startup loop used to be
         // (a plain `for` with `.await` inside), timed against the same
         // real, seeded bounded contexts the concurrent run below uses.

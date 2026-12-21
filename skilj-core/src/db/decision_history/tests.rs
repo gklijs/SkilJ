@@ -259,6 +259,8 @@ impl Fixture {
             self,
             &ct,
             "{}",
+            None,
+            None,
             "probe",
             &self.events,
             &[Tag {
