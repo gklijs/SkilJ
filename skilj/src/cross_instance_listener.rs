@@ -209,8 +209,17 @@ async fn dispatch_batch_with<R, RFut, T, TFut, O, OFut>(
                 sequence,
                 origin_instance_id,
             } => {
-                // Self-NOTIFY dedup: the write path already published this
-                // instance's own committed events directly.
+                // Self-NOTIFY dedup (ultra-review bug_001): Postgres delivers
+                // a NOTIFY to every listening backend, including ones opened
+                // by the same process that sent it, so this instance's own
+                // writes echo back here too. The write path already called
+                // `event_broadcaster.publish(&event)` directly at commit time
+                // (`db::submit_command` and friends) - refetching and
+                // republishing that identical event into that identical
+                // broadcaster again would deliver it twice to every local
+                // `EventSubscription` subscriber. See
+                // `EventBroadcaster::instance_id`'s own doc comment for the
+                // full explanation.
                 if origin_instance_id == event_broadcaster.instance_id() {
                     continue;
                 }
@@ -221,6 +230,10 @@ async fn dispatch_batch_with<R, RFut, T, TFut, O, OFut>(
                         .push(sequence);
                 }
             }
+            // Same self-NOTIFY dedup as EventAppended above, against
+            // RevocationBroadcaster::instance_id instead - the write path
+            // already published this revocation into
+            // revocation_broadcaster directly.
             Message::Revoked {
                 revoked,
                 origin_instance_id,
@@ -249,6 +262,16 @@ async fn dispatch_batch_with<R, RFut, T, TFut, O, OFut>(
             }
             sequences.sort_unstable();
             sequences.dedup();
+            // The plain, uncached read - deliberately, not the cached
+            // `get_event_by_sequence_cached` path. A one-shot read triggered
+            // by a notification has no repeated-read benefit to gain from
+            // the cache, so there's nothing this trades away; going through
+            // the cache here would also risk double-appending an event
+            // `EventCache::try_event_by_sequence`'s own `freshen()` backfill
+            // already has no dedup against. A sequence already gone by the
+            // time this instance looks - a deleted bounded context, most
+            // plausibly - is simply not returned: nothing to deliver, not an
+            // error.
             match skilj_core::db::list_events_by_sequences(pool, &bounded_context, &sequences).await
             {
                 Ok(events) => {
@@ -268,8 +291,15 @@ async fn dispatch_batch_with<R, RFut, T, TFut, O, OFut>(
 
     if reg_changed || resync {
         rebuild().await;
+        // issue #13 - see the note in `SkiljBuilder::build` for why this
+        // shares the same notification `schema_registry.rebuild` does.
         refresh().await;
+        // docs/architecture.md §83: notifications were lost while the
+        // listener was reconnecting. Signalled after the rebuild above, so
+        // a subscriber that reconnects in response finds the fresh schema.
         if resync {
+            // A failover always drops the listener's connection, so this is
+            // where one is noticed (docs/architecture.md §176).
             observe().await;
             event_broadcaster.signal_gap();
             revocation_broadcaster.signal_gap();
@@ -288,12 +318,15 @@ pub(crate) async fn run(
 ) {
     let (tx, mut rx) = mpsc::channel(READER_CHANNEL_CAPACITY);
     let signals = Arc::new(ReaderSignals::default());
-    let reader = tokio::spawn(run_reader(
+    // Aborted when `run` returns, unwinds from a panic in `dispatch_batch`,
+    // or is aborted by `Skilj::shutdown`'s timeout, so the reader never
+    // outlives the loop holding its `PgListener` connection.
+    let mut reader = ReaderTask(tokio::spawn(run_reader(
         crate::StopSignal(stop.0.clone()),
         pool.clone(),
         tx,
         signals.clone(),
-    ));
+    )));
 
     loop {
         let mut messages = Vec::new();
@@ -314,12 +347,16 @@ pub(crate) async fn run(
             resync = signals.resync.swap(false, Ordering::AcqRel);
 
             if messages.is_empty() && !reg_changed && !resync {
-                if rx.is_closed() {
-                    break;
-                }
                 tokio::select! {
-                    () = stop.stopped() => break,
+                    () = stop.stopped() => return,
                     () = notified => {}
+                    // The reader ends on its own only by panicking: its
+                    // `tx` is dropped without a wake, so without this arm
+                    // the loop would park here until shutdown.
+                    ended = &mut reader.0 => {
+                        reader_ended(ended);
+                        return;
+                    }
                 }
                 continue;
             }
@@ -338,9 +375,35 @@ pub(crate) async fn run(
         )
         .await;
     }
+}
 
-    reader.abort();
-    let _ = reader.await;
+/// The reader task's handle, aborted on drop.
+struct ReaderTask(tokio::task::JoinHandle<()>);
+
+impl Drop for ReaderTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The reader stopped without the loop being stopped. A panic is logged,
+/// counted and re-raised, so the `cross_instance` task ends the way it did
+/// before the reader was split out of it.
+fn reader_ended(ended: Result<(), tokio::task::JoinError>) {
+    let Err(err) = ended else {
+        return;
+    };
+    tracing::error!(error = %err, "cross-instance listener reader task ended unexpectedly");
+    BACKGROUND_TASK_ERRORS.add(
+        1,
+        &[
+            KeyValue::new("task", "cross_instance"),
+            KeyValue::new("reason", "reader_ended"),
+        ],
+    );
+    if err.is_panic() {
+        std::panic::resume_unwind(err.into_panic());
+    }
 }
 
 #[cfg(test)]
@@ -728,5 +791,28 @@ mod tests {
                 pool.close().await;
             });
         });
+    }
+
+    #[tokio::test]
+    async fn dropping_reader_task_aborts_the_reader() {
+        let handle = tokio::spawn(std::future::pending::<()>());
+        let abort = handle.abort_handle();
+        drop(ReaderTask(handle));
+        for _ in 0..100 {
+            if abort.is_finished() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the reader task outlived its ReaderTask guard");
+    }
+
+    #[tokio::test]
+    async fn reader_ended_reraises_a_reader_panic() {
+        let ended = tokio::spawn(async { panic!("reader boom") }).await;
+        let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader_ended(ended)))
+            .expect_err("a reader panic is re-raised");
+        assert_eq!(raised.downcast_ref::<&str>(), Some(&"reader boom"));
+        reader_ended(Ok(()));
     }
 }

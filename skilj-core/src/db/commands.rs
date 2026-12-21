@@ -228,12 +228,7 @@ pub async fn submit_command(
     )
     .await?;
 
-    commit_and_notify(
-        tx,
-        outcome_events(&outcome).as_slice(),
-        broadcaster.instance_id(),
-    )
-    .await?;
+    commit_and_notify(tx, pool, broadcaster, outcome_events(&outcome).as_slice()).await?;
     publish_appended_events(broadcaster, event_cache, &outcome).await;
 
     Ok(outcome)
@@ -382,8 +377,8 @@ pub async fn broadcast_appended_events(
 }
 
 /// [`broadcast_appended_events`] for every outcome of a committed batch at
-/// once (compatibility shim: `CommandBatcher::run_as_leader` now emits
-/// `pg_notify` transactionally inside `commit_command_batch_with`).
+/// once (compatibility shim: `CommandBatcher::run_as_leader` now queues
+/// `pg_notify` after the commit inside `commit_command_batch_with`).
 pub async fn broadcast_appended_batch<'a>(
     pool: &Pool,
     broadcaster: &crate::event_store::EventBroadcaster,

@@ -24,7 +24,15 @@
 //!   which decides from a `Balance` snapshot plus the events since it
 //!   (docs/architecture.md §19, §188);
 //! - **hot-none**: every command on one account, through `DepositBlind`,
-//!   whose query reads nothing (docs/architecture.md §201).
+//!   whose query reads nothing (docs/architecture.md §201);
+//! - **multi**: spread, but in `SKILJ_BENCH_CONTEXTS` (8) bounded
+//!   contexts at once, each served by its own instance on the one
+//!   database, as separate services would be, with `workers` callers per
+//!   bounded context and `SKILJ_BENCH_COMMANDS` commands per bounded
+//!   context. Bounded contexts never share a row lock, but every commit
+//!   that queues a `NOTIFY` takes PostgreSQL's database-wide notify lock
+//!   until its commit record is flushed (docs/architecture.md §278); this
+//!   row is what that costs. Rows are named `multi/<contexts>bc/<workers>w`.
 //!
 //! Besides throughput and latency, it collects the command batcher's own
 //! `debug` events (`command batch leader lock wait`, `command batch phase
@@ -262,6 +270,103 @@ struct Run<'a> {
     schemas: Vec<String>,
 }
 
+/// The `multi` workload: `commands` spread deposits into each of
+/// `setups`' bounded contexts at once, from `workers` concurrent callers
+/// per bounded context. Prints one row and, unless it is the warm-up,
+/// records it.
+async fn multi_context_scenario(
+    run_settings: &Run<'_>,
+    setups: &[&Setup],
+    stats: &BatchStatsLayer,
+    workers: usize,
+    commands: usize,
+) {
+    let run = generate_token_id();
+    let per_worker = (commands / workers).max(1);
+    *stats.0.lock().unwrap() = BatchStats::default();
+    let server_begin = match (run_settings.server, run_settings.round) {
+        (Some(server), Some(_)) => Some(server.begin(run_settings.schemas.clone()).await),
+        _ => None,
+    };
+    let started = Instant::now();
+    let tasks = setups.iter().enumerate().flat_map(|(context, setup)| {
+        let run = run.clone();
+        (0..workers).map(move |worker| {
+            let run = run.clone();
+            async move {
+                let mut latencies = Vec::with_capacity(per_worker);
+                for n in 0..per_worker {
+                    let account = format!("{run}-{context}-{worker}-{n}");
+                    latencies.push(
+                        deposit_through(setup.router_for(worker), &setup.credential, &account)
+                            .await,
+                    );
+                }
+                latencies
+            }
+        })
+    });
+    let mut latencies: Vec<Duration> = futures_util::future::join_all(tasks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    let elapsed = started.elapsed();
+    let s = stats.0.lock().unwrap().clone();
+    let server = match (run_settings.server, server_begin) {
+        (Some(server), Some(begin)) => Some(server.end(begin, latencies.len()).await),
+        _ => None,
+    };
+    latencies.sort_unstable();
+    let pct = |p: f64| latencies[((latencies.len() - 1) as f64 * p) as usize];
+    let per_command = |us: u64| us as f64 / s.commands.max(1) as f64;
+    let contexts = setups.len();
+    println!(
+        "multi    {contexts:>3} contexts x {workers:>3} workers {:>6.0} cmd/s  p50 {:>6.1} ms  \
+         p99 {:>6.1} ms | batch {:>5.1}  lock wait {:>6.1} ms | per cmd in lock: \
+         persist {:>5.0} us  commit {:>5.0} us",
+        latencies.len() as f64 / elapsed.as_secs_f64(),
+        pct(0.50).as_secs_f64() * 1000.0,
+        pct(0.99).as_secs_f64() * 1000.0,
+        s.commands as f64 / s.batches.max(1) as f64,
+        s.lock_wait_us as f64 / s.lock_waits.max(1) as f64 / 1000.0,
+        per_command(s.persist_us),
+        per_command(s.commit_us),
+    );
+    if let Some(round) = run_settings.round {
+        run_settings.recorder.scenario(bench::Scenario {
+            name: format!("multi/{contexts}bc/{workers}w"),
+            round,
+            unit: "command",
+            operations: latencies.len(),
+            expected_operations: per_worker * workers * contexts,
+            elapsed,
+            samples: &latencies,
+            settings: serde_json::json!({
+                "workload": "multi",
+                "contexts": contexts,
+                "workers_per_context": workers,
+                "commands_per_context": commands,
+                "added_round_trip_ms": run_settings.latency_ms,
+                "batches": s.batches,
+                "commands_in_batches": s.commands,
+            })
+            .to_string(),
+            extra: [
+                (
+                    "sequence_statement",
+                    Some(s.sequence_statement_json().to_string()),
+                ),
+                ("leader_acquire", Some(s.leader_acquire_json().to_string())),
+                ("server", server),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| value.map(|value| (name, value)))
+            .collect(),
+        });
+    }
+}
+
 /// `COMMANDS` deposits from `workers` concurrent callers. Prints one row
 /// and, unless it is the warm-up, records it.
 async fn scenario(
@@ -471,7 +576,32 @@ fn command_throughput() {
         } else {
             database_url
         };
-        let setup = setup_instances(skilj_url, &pool, instances).await;
+        let setup = setup_instances(skilj_url.clone(), &pool, instances).await;
+        let selected = |name: &str| {
+            std::env::var("SKILJ_BENCH_WORKLOADS")
+                .map(|selected| selected.split(',').any(|selected| selected == name))
+                .unwrap_or(true)
+        };
+        let worker_counts = |counts: &[usize]| -> Vec<usize> {
+            counts
+                .iter()
+                .copied()
+                .filter(|workers| match std::env::var("SKILJ_BENCH_WORKERS") {
+                    Ok(selected) => selected
+                        .split(',')
+                        .any(|n| n.parse::<usize>().unwrap() == *workers),
+                    Err(_) => true,
+                })
+                .collect()
+        };
+        // The `multi` workload's other bounded contexts, each with an
+        // instance of its own; the first is `setup`'s.
+        let mut other_contexts = Vec::new();
+        if selected("multi") {
+            for _ in 1..env_setting("SKILJ_BENCH_CONTEXTS", 8).max(1) {
+                other_contexts.push(setup_instances(skilj_url.clone(), &pool, 1).await);
+            }
+        }
         println!(
             "round trip to Postgres +{latency_ms} ms, {instances} instance(s), \
              {commands} commands per scenario"
@@ -485,7 +615,10 @@ fn command_throughput() {
             instances,
             latency_ms,
             server: server.as_ref(),
-            schemas: vec![format!("bc_{}", setup.bc_name)],
+            schemas: std::iter::once(&setup)
+                .chain(&other_contexts)
+                .map(|setup| format!("bc_{}", setup.bc_name))
+                .collect(),
         };
 
         // Warm-up: caches, prepared statements, pool connections.
@@ -506,21 +639,10 @@ fn command_throughput() {
                 Workload::HotSnapshot,
                 Workload::HotNothing,
             ] {
-                let workload_name = workload.name();
-                if let Ok(selected) = std::env::var("SKILJ_BENCH_WORKLOADS") {
-                    if !selected.split(',').any(|name| name == workload_name) {
-                        continue;
-                    }
+                if !selected(workload.name()) {
+                    continue;
                 }
-                for workers in [1, 8, 32, 80] {
-                    if let Ok(selected) = std::env::var("SKILJ_BENCH_WORKERS") {
-                        if !selected
-                            .split(',')
-                            .any(|n| n.parse::<usize>().unwrap() == workers)
-                        {
-                            continue;
-                        }
-                    }
+                for workers in worker_counts(&[1, 8, 32, 80]) {
                     scenario(&run, &setup, &stats, workload, workers, commands, 1).await;
                 }
                 if batch > 1 && !matches!(workload, Workload::CrossTag) {
@@ -529,6 +651,15 @@ fn command_throughput() {
                     }
                 }
             }
+            if !other_contexts.is_empty() {
+                let setups: Vec<&Setup> = std::iter::once(&setup).chain(&other_contexts).collect();
+                for workers in worker_counts(&[1, 8]) {
+                    multi_context_scenario(&run, &setups, &stats, workers, commands).await;
+                }
+            }
+        }
+        for other in other_contexts {
+            other.shutdown().await;
         }
         setup.shutdown().await;
         recorder.complete(serde_json::json!({

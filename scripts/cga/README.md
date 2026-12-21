@@ -412,3 +412,15 @@ across `.await`) and two-slot `watch`-based single-flight `freshen`/`warm`
 occur; no production `unwrap`, `expect`, unchecked indexing, `%`, or unsafe code
 is added. Tool, configuration, lockfile and the 3,354 analysis gaps are
 unchanged.
+
+Moving `skilj_events` notifications out of the write transaction
+(docs/architecture.md §278, issue #275's follow-up) reviews and re-records it
+again: 7,772 to 7,770 potential panic occurrences. Most of the churn is the
+seven `commit_and_notify` call sites and the notify statements, which now run
+on the pool instead of the write transaction. The new paths are
+`AppendNotifier` (`db/append_notifier.rs`: an unbounded `mpsc` channel, its
+`send`, and one task draining it, started through
+`tokio::runtime::Handle::try_current`) and `notify_payloads` (`db/mod.rs`).
+They remain potential panics; no production `unwrap`, `expect`, unchecked
+indexing, `%`, or unsafe code is added. Tool, configuration, lockfile and the
+3,354 analysis gaps are unchanged.

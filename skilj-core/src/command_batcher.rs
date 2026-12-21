@@ -971,7 +971,7 @@ impl CommandBatcher {
                         projection_dispatcher,
                         key_service,
                         batch,
-                        Some(broadcaster.instance_id()),
+                        Some((pool, broadcaster)),
                         Some(&self.slow),
                     )
                     .await
@@ -999,9 +999,10 @@ impl CommandBatcher {
                     }
                 }
                 Ok(results) => {
-                    // `pg_notify` already ran transactionally before commit;
-                    // publish locally, record metrics, and append_batch here
-                    // with zero second pool checkout.
+                    // The batch's `pg_notify` is already queued, after the
+                    // commit and in order (docs/architecture.md §278); publish
+                    // locally, record metrics, and append_batch here with no
+                    // second pool checkout.
                     crate::db::publish_appended_batch(
                         broadcaster,
                         event_cache,

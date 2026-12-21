@@ -1641,7 +1641,7 @@ fn fold_events_into_sync_projections_missing_row_and_lock_order() {
 }
 
 #[tokio::test]
-async fn notify_guard_skips_pressure_oversized_and_rejects_aborted_tx() {
+async fn notify_guard_skips_pressure_oversized_rejects_aborted_tx_and_keeps_order() {
     let Some(url) = skilj_test_support::database_url("skilj_notify_guard_test").await else {
         eprintln!("skipping: no test database");
         return;
@@ -1735,10 +1735,12 @@ async fn notify_guard_skips_pressure_oversized_and_rejects_aborted_tx() {
         "oversized payload must not emit pg_notify"
     );
 
-    // 3. Pre-aborted tx (25P02) fails commit_and_notify instead of silently rolling back.
+    // 3. Pre-aborted tx (25P02) fails commit_and_notify instead of silently
+    // rolling back, and queues no notification.
+    let broadcaster = crate::event_store::EventBroadcaster::new(8);
     let mut tx = pool.begin().await.unwrap();
     let _ = sqlx::query("SELECT 1 / 0").execute(&mut *tx).await;
-    let err = commit_and_notify(tx, &[&ev_normal], "inst-a")
+    let err = commit_and_notify(tx, &pool, &broadcaster, &[&ev_normal])
         .await
         .unwrap_err();
     let msg = err.to_string();
@@ -1746,6 +1748,36 @@ async fn notify_guard_skips_pressure_oversized_and_rejects_aborted_tx() {
         msg.contains("25P02") || msg.to_ascii_lowercase().contains("aborted"),
         "expected 25P02 aborted transaction error, got {msg}"
     );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(120), listener.recv())
+            .await
+            .is_err(),
+        "a failed commit must not notify"
+    );
+
+    // 4. Committed writes notify after commit, in commit order
+    // (docs/architecture.md §278).
+    let bc_name = format!("ntf_order_{}", crate::shared::generate_token_id());
+    let ordered: Vec<Event> = (1..=20)
+        .map(|seq| make_event(bc_name.clone(), seq))
+        .collect();
+    for event in &ordered {
+        let tx = pool.begin().await.unwrap();
+        commit_and_notify(tx, &pool, &broadcaster, &[event])
+            .await
+            .unwrap();
+    }
+    let mut received = Vec::new();
+    while received.len() < ordered.len() {
+        let notification = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .expect("timed out waiting for a post-commit notification")
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(notification.payload()).unwrap();
+        assert_eq!(payload["origin_instance_id"], broadcaster.instance_id());
+        received.push(payload["sequence"].as_i64().unwrap());
+    }
+    assert_eq!(received, (1..=20).collect::<Vec<i64>>());
 
     pool.close().await;
 }

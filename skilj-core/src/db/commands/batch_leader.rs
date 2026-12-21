@@ -154,7 +154,8 @@ impl PreparedBatchCommand {
 
 /// [`commit_command_batch`] accepting [`PreparedBatchCommand`] sidecars so
 /// commands prepared via `CommandBatcher::prepare_command` reuse their
-/// pre-derived consistency queries and notify transactionally before commit
+/// pre-derived consistency queries; with `notify`, the committed events'
+/// `pg_notify` is queued on that broadcaster after the commit
 /// (docs/architecture.md §278).
 #[tracing::instrument(skip_all, fields(batch_size = batch.len()))]
 pub(crate) async fn commit_command_batch_with(
@@ -163,7 +164,7 @@ pub(crate) async fn commit_command_batch_with(
     projection_dispatcher: &dyn crate::plugin::ProjectionDispatcher,
     key_service: Option<&KeyService>,
     batch: Vec<PreparedBatchCommand>,
-    origin_instance_id: Option<&str>,
+    notify: Option<(&super::Pool, &crate::event_store::EventBroadcaster)>,
     slow: Option<&crate::slow_command::SlowCommandWarnings>,
 ) -> crate::error::Result<Vec<BatchedCommandResult>> {
     let CommandBatchLeaderTx {
@@ -253,8 +254,8 @@ pub(crate) async fn commit_command_batch_with(
             _ => &[],
         })
         .collect();
-    match origin_instance_id {
-        Some(origin_instance_id) => commit_and_notify(tx, &events, origin_instance_id).await?,
+    match notify {
+        Some((pool, broadcaster)) => commit_and_notify(tx, pool, broadcaster, &events).await?,
         None => crate::db::commit(tx).await?,
     }
     let commit_elapsed = commit_started.elapsed();

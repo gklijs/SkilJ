@@ -7,9 +7,11 @@
 //!   `get_event_read_token`, `get_command_token`).
 //! - AC #4: single joined query and inactive/archived/templated filtering for
 //!   `get_active_role_access_mapping`.
-//! - AC #6: transactional `pg_notify('skilj_events', ...)` emitted before
-//!   `COMMIT` across all seven write paths (and omitted on rejection), verified
-//!   with `QueryLog` and a real `PgListener`.
+//! - AC #6: `pg_notify('skilj_events', ...)` emitted across all seven write
+//!   paths (and omitted on rejection), verified with `QueryLog` and a real
+//!   `PgListener` - after `COMMIT` since the owner moved it out of the
+//!   write transaction (docs/architecture.md §278), not before it as first
+//!   specified.
 //! - AC #7: `BlindIndex` rotation, template tenant isolation, and multi-byte
 //!   UTF-8 normalization parity.
 //! - AC #8: `derive_query` snapshot/underived/multi-mapping/error-ordering/
@@ -951,7 +953,7 @@ fn get_active_role_access_mapping_uses_single_join_and_filters_inactive() {
     });
 }
 
-// --- AC #6: Transactional pg_notify before COMMIT on all seven write paths ---
+// --- AC #6: pg_notify after COMMIT on all seven write paths (§278) ---
 
 struct AcceptOneDispatcher;
 
@@ -1033,11 +1035,23 @@ impl EventDispatcher for ScheduledPayloadDispatcher {
     }
 }
 
-fn assert_notify_before_commit(label: &str, queries: &[String], expect_batch_unnest: bool) {
+/// Waits for the post-commit `pg_notify('skilj_events', ...)` the write
+/// queued, then checks it ran outside the write's transaction: after its
+/// `COMMIT` (docs/architecture.md §278).
+async fn assert_notify_after_commit(label: &str, log: &QueryLog, expect_batch_unnest: bool) {
+    let is_notify = |q: &String| q.to_ascii_lowercase().contains("pg_notify('skilj_events'");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let queries = loop {
+        let queries = log.snapshot();
+        if queries.iter().any(is_notify) || tokio::time::Instant::now() >= deadline {
+            break queries;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
     let notify_indices: Vec<usize> = queries
         .iter()
         .enumerate()
-        .filter(|(_, q)| q.to_ascii_lowercase().contains("pg_notify('skilj_events'"))
+        .filter(|(_, q)| is_notify(q))
         .map(|(i, _)| i)
         .collect();
     let commit_indices: Vec<usize> = queries
@@ -1057,7 +1071,7 @@ fn assert_notify_before_commit(label: &str, queries: &[String], expect_batch_unn
     );
     assert!(
         !notify_indices.is_empty(),
-        "{label}: expected pg_notify('skilj_events', ...) inside transaction: {queries:?}"
+        "{label}: expected pg_notify('skilj_events', ...) after the commit: {queries:?}"
     );
     assert!(
         !commit_indices.is_empty(),
@@ -1066,8 +1080,8 @@ fn assert_notify_before_commit(label: &str, queries: &[String], expect_batch_unn
     let last_commit = *commit_indices.last().unwrap();
     for idx in &notify_indices {
         assert!(
-            *idx < last_commit,
-            "{label}: pg_notify at index {idx} must run BEFORE COMMIT at index {last_commit}: {queries:?}"
+            *idx > last_commit,
+            "{label}: pg_notify at index {idx} must run AFTER COMMIT at index {last_commit}: {queries:?}"
         );
     }
     if expect_batch_unnest {
@@ -1102,7 +1116,7 @@ async fn recv_notifications_for(
 }
 
 #[test]
-fn transactional_notify_runs_before_commit_on_all_write_paths() {
+fn notify_runs_after_commit_on_all_write_paths() {
     let (rt, log, dispatch) = captured_runtime();
     tracing::dispatcher::with_default(&dispatch, || {
         rt.block_on(async {
@@ -1198,7 +1212,7 @@ fn transactional_notify_runs_before_commit_on_all_write_paths() {
             let SubmitCommandOutcome::Accepted { events, .. } = out else {
                 panic!("expected accepted outcome");
             };
-            assert_notify_before_commit("submit_command", &log.snapshot(), false);
+            assert_notify_after_commit("submit_command", &log, false).await;
             assert_eq!(
                 recv_notifications_for(&mut listener, &bc.name, 1).await,
                 vec![events[0].sequence]
@@ -1355,7 +1369,7 @@ fn transactional_notify_runs_before_commit_on_all_write_paths() {
             else {
                 panic!("expected both batched commands accepted");
             };
-            assert_notify_before_commit("CommandBatcher multi-command", &log.snapshot(), true);
+            assert_notify_after_commit("CommandBatcher multi-command", &log, true).await;
             let mut got_seqs = recv_notifications_for(&mut listener, &bc.name, 2).await;
             got_seqs.sort();
             let mut exp_seqs = vec![e1[0].sequence, e2[0].sequence];
@@ -1396,11 +1410,8 @@ fn transactional_notify_runs_before_commit_on_all_write_paths() {
             )
             .await
             .unwrap();
-            assert_notify_before_commit(
-                "insert_event_and_update_sync_projections",
-                &log.snapshot(),
-                false,
-            );
+            assert_notify_after_commit("insert_event_and_update_sync_projections", &log, false)
+                .await;
             assert_eq!(
                 recv_notifications_for(&mut listener, &bc.name, 1).await,
                 vec![seq]
@@ -1428,7 +1439,7 @@ fn transactional_notify_runs_before_commit_on_all_write_paths() {
             .unwrap() else {
                 panic!("expected created external event");
             };
-            assert_notify_before_commit("create_and_insert_external_event", &log.snapshot(), false);
+            assert_notify_after_commit("create_and_insert_external_event", &log, false).await;
             assert_eq!(
                 recv_notifications_for(&mut listener, &bc.name, 1).await,
                 vec![ext_ev.sequence]
@@ -1458,11 +1469,8 @@ fn transactional_notify_runs_before_commit_on_all_write_paths() {
             let Ok(CreateExternalEventOutcome::Created(eb1)) = &one_ext[0] else {
                 panic!("expected 1-item batch created: {one_ext:?}");
             };
-            assert_notify_before_commit(
-                "create_and_insert_external_events (1-item)",
-                &log.snapshot(),
-                false,
-            );
+            assert_notify_after_commit("create_and_insert_external_events (1-item)", &log, false)
+                .await;
             assert_eq!(
                 recv_notifications_for(&mut listener, &bc.name, 1).await,
                 vec![eb1.sequence]
@@ -1506,11 +1514,12 @@ fn transactional_notify_runs_before_commit_on_all_write_paths() {
             else {
                 panic!("expected 2-item batch created: {two_ext:?}");
             };
-            assert_notify_before_commit(
+            assert_notify_after_commit(
                 "create_and_insert_external_events (multi-item)",
-                &log.snapshot(),
+                &log,
                 true,
-            );
+            )
+            .await;
             let mut got_seqs = recv_notifications_for(&mut listener, &bc.name, 2).await;
             got_seqs.sort();
             assert_eq!(got_seqs, vec![eb2.sequence, eb3.sequence]);
@@ -1532,7 +1541,7 @@ fn transactional_notify_runs_before_commit_on_all_write_paths() {
             )
             .await
             .unwrap();
-            assert_notify_before_commit("create_and_insert_direct_event", &log.snapshot(), false);
+            assert_notify_after_commit("create_and_insert_direct_event", &log, false).await;
             assert_eq!(
                 recv_notifications_for(&mut listener, &bc.name, 1).await,
                 vec![direct_created.sequence]
@@ -1555,7 +1564,7 @@ fn transactional_notify_runs_before_commit_on_all_write_paths() {
             .await
             .unwrap()
             .expect("scheduled HeartBeat must fire");
-            assert_notify_before_commit("fire_system_event", &log.snapshot(), false);
+            assert_notify_after_commit("fire_system_event", &log, false).await;
             assert_eq!(
                 recv_notifications_for(&mut listener, &bc.name, 1).await,
                 vec![fired.sequence]

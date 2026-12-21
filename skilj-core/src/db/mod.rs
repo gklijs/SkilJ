@@ -31,7 +31,9 @@
 //! `migrations/0001_init.sql`'s own doc comment for the full list of
 //! what's deliberately not here yet (`EncryptionKey`).
 
+mod append_notifier;
 mod master_key;
+pub(crate) use append_notifier::AppendNotifier;
 #[allow(
     deprecated,
     reason = "the deprecated no-op stays exported for source compatibility"
@@ -155,32 +157,34 @@ fn record_event_appended(event: &Event) {
 }
 
 /// Server-side `pg_notification_queue_usage()` ceiling above which
-/// transactional `pg_notify('skilj_events', ...)` is skipped with a warning
-/// to avoid `PreCommit_Notify()` `54000` outages during stalled-listener
-/// incidents (docs/architecture.md §278).
+/// `pg_notify('skilj_events', ...)` is skipped with a warning, so a stalled
+/// listener cannot fill the queue until `PreCommit_Notify()` fails with
+/// `54000` (docs/architecture.md §278).
 pub(in crate::db) const NOTIFY_QUEUE_USAGE_THRESHOLD: f64 = 0.80;
 
 /// PostgreSQL refuses `pg_notify` payloads of 8000 UTF-8 bytes or more with
 /// SQLSTATE `22023`; skip them in Rust before invoking `pg_notify`.
 pub(in crate::db) const MAX_NOTIFY_PAYLOAD_BYTES: usize = 8000;
 
-/// Emits `skilj_events` notifications on `executor` (typically the write
-/// transaction right before [`commit`]), guarded by
-/// `pg_notification_queue_usage() < queue_usage_threshold`.
+/// Emits `skilj_events` notifications for `events` on `executor`, guarded
+/// by `pg_notification_queue_usage() < queue_usage_threshold`.
 ///
-/// Returns `Ok(true)` when the notifications were enqueued (or there were none
+/// Returns `Ok(true)` when the notifications were sent (or there were none
 /// left after filtering oversized payloads) and `Ok(false)` when skipped due
-/// to queue pressure. Statement/connection errors propagate so a transaction
-/// rolls back rather than committing on an aborted connection.
+/// to queue pressure.
 pub(in crate::db) async fn notify_events_appended_on<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     events: &[&Event],
     origin_instance_id: &str,
     queue_usage_threshold: f64,
 ) -> crate::error::Result<bool> {
-    if events.is_empty() {
-        return Ok(true);
-    }
+    let payloads = notify_payloads(events, origin_instance_id);
+    notify_payloads_on(executor, &payloads, queue_usage_threshold).await
+}
+
+/// One `skilj_events` payload per event, leaving out (with a warning) any
+/// that PostgreSQL would refuse for its size.
+pub(in crate::db) fn notify_payloads(events: &[&Event], origin_instance_id: &str) -> Vec<String> {
     let mut payloads: Vec<String> = Vec::with_capacity(events.len());
     for event in events {
         let payload = serde_json::json!({
@@ -200,7 +204,17 @@ pub(in crate::db) async fn notify_events_appended_on<'e>(
         }
         payloads.push(payload);
     }
-    let ok = match payloads.as_slice() {
+    payloads
+}
+
+/// Sends already built `skilj_events` payloads on `executor` in one
+/// statement - see [`notify_events_appended_on`].
+pub(in crate::db) async fn notify_payloads_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    payloads: &[String],
+    queue_usage_threshold: f64,
+) -> crate::error::Result<bool> {
+    let ok = match payloads {
         [] => return Ok(true),
         [payload] => {
             let (ok,): (bool,) = sqlx::query_as(
@@ -222,7 +236,7 @@ pub(in crate::db) async fn notify_events_appended_on<'e>(
                   CROSS JOIN LATERAL pg_notify('skilj_events', u.payload)) \
                  ELSE 0 END FROM gate",
             )
-            .bind(&payloads)
+            .bind(payloads)
             .bind(queue_usage_threshold)
             .fetch_one(executor)
             .await?;
@@ -239,23 +253,27 @@ pub(in crate::db) async fn notify_events_appended_on<'e>(
     Ok(ok)
 }
 
-/// Emits queue-guarded transactional `skilj_events` notifications on `tx` and
-/// then commits via [`commit`]. No savepoint and no second pool checkout.
+/// Commits `tx` via [`commit`], then hands `events`' `skilj_events`
+/// notifications to `broadcaster`'s [`AppendNotifier`], which sends them
+/// on `pool` in commit order without the caller waiting.
+///
+/// Not inside `tx`: a transaction that queued a `NOTIFY` takes
+/// PostgreSQL's database-wide notify lock at commit and holds it until its
+/// commit record is flushed, so every bounded context's commit would wait
+/// on every other's while still holding its own sequence row lock
+/// (docs/architecture.md §278).
 pub(in crate::db) async fn commit_and_notify(
-    mut tx: Transaction<'_, Postgres>,
+    tx: Transaction<'_, Postgres>,
+    pool: &Pool,
+    broadcaster: &crate::event_store::EventBroadcaster,
     events: &[&Event],
-    origin_instance_id: &str,
 ) -> crate::error::Result<()> {
+    crate::db::commit(tx).await?;
     if !events.is_empty() {
-        notify_events_appended_on(
-            &mut *tx,
-            events,
-            origin_instance_id,
-            NOTIFY_QUEUE_USAGE_THRESHOLD,
-        )
-        .await?;
+        let notifier = &broadcaster.notifier;
+        notifier.queue(pool, notify_payloads(events, notifier.instance_id()));
     }
-    crate::db::commit(tx).await
+    Ok(())
 }
 
 /// `crate::cross_instance`'s sending half for the `skilj_registration_changed`

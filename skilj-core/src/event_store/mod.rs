@@ -3944,7 +3944,10 @@ pub struct EventBroadcaster {
     sender: tokio::sync::broadcast::Sender<Event>,
     /// Bumped by [`signal_gap`](Self::signal_gap) - see there.
     gaps: std::sync::Arc<tokio::sync::watch::Sender<u64>>,
-    instance_id: String,
+    /// This instance's id, and the queue the write paths hand their
+    /// committed events' `skilj_events` notifications to, sent after
+    /// commit and in order (docs/architecture.md §278).
+    pub(crate) notifier: std::sync::Arc<crate::db::AppendNotifier>,
 }
 
 impl EventBroadcaster {
@@ -3969,7 +3972,7 @@ impl EventBroadcaster {
         Ok(Self {
             sender,
             gaps: std::sync::Arc::new(gaps),
-            instance_id: crate::shared::try_generate_token_id()?,
+            notifier: crate::db::AppendNotifier::try_new()?,
         })
     }
 
@@ -3988,7 +3991,7 @@ impl EventBroadcaster {
     /// the identical shared destination both the direct `publish` call
     /// and the cross-instance republish write into.
     pub fn instance_id(&self) -> &str {
-        &self.instance_id
+        self.notifier.instance_id()
     }
 
     /// A fresh, independent receiver - `resolvers::event_subscription`'s
@@ -4010,6 +4013,9 @@ impl EventBroadcaster {
     /// call site produced it (REST or GraphQL alike), since this is the
     /// one choke point every event write already funnels through. When no
     /// receiver is currently subscribed, returns without cloning `event`.
+    /// A `SendError` (the last receiver dropped after that check) is the
+    /// same "nobody's listening right now" non-error `tokio::sync::broadcast`
+    /// itself models this way, and is ignored.
     pub fn publish(&self, event: &Event) {
         if !self.has_subscribers() {
             return;
@@ -4999,6 +5005,14 @@ pub(crate) fn authorise_command_trigger_parsed(
     let command_type = &token.command_type;
     let parsed = crate::payload_json::validate_and_parse_payload(&command_type.schema, &payload)
         .ok_or(Error::PayloadDoesNotMatchSchema)?;
+    // Cross-tenant write fix (docs/architecture.md's own write-up of
+    // these passes) - the write-side counterpart to CommandQuery's own
+    // command_owner_scope_satisfied read check: a token that names a
+    // scope may trigger commands only for the owner it names, checked
+    // against its own scope rather than any minting admin's, exactly as
+    // EventFetch's tokens are (see create_event_read_token's own doc
+    // comment). Single-record, so this rejects outright rather than
+    // filtering - there is exactly one command being authorised here.
     crate::payload_json::check_plain_owner_scope_value(
         &command_type.tag_mappings,
         command_type.owner_tag_key.as_deref(),
@@ -5071,6 +5085,18 @@ pub(crate) fn authorise_command_submission_parsed(
     require_active_bounded_context(&command_type.bounded_context)?;
     let parsed = crate::payload_json::validate_and_parse_payload(&command_type.schema, &payload)
         .ok_or(Error::PayloadDoesNotMatchSchema)?;
+    // Cross-tenant write fix (docs/architecture.md's own write-up of
+    // these passes) - the write-side counterpart to CommandQuery's own
+    // CommandsScopedToOwnerWhenDeclared read guarantee: a grant that
+    // names a scope may submit commands only for the owner it names,
+    // checked against the same command_type.owner_tag_key/derived tags
+    // the read side already reads back with command_owner_scope_satisfied,
+    // just before the record exists rather than after. Single-record, so
+    // this rejects outright rather than filtering, the same shape
+    // InspectEvent/InspectSnapshot already have - there is exactly one
+    // command being authorised here, so there is nothing to filter, only
+    // one thing to refuse. Vacuously true, same as always, for a grant
+    // naming no scope or a command type declaring no owner dimension.
     crate::payload_json::check_plain_owner_scope_value(
         &command_type.tag_mappings,
         command_type.owner_tag_key.as_deref(),
@@ -5503,9 +5529,20 @@ pub(crate) fn process_command_at_boundary_parsed(
     resolve_key: impl Fn(&str, &str) -> (EncryptionKey, DataKey),
     blind: &BlindIndex,
 ) -> crate::error::Result<ProcessCommandResult> {
+    // issue #18 - see `valid_correlation_id`'s own doc comment.
+    // Checked here rather than only at the authorisation layer above
+    // this function (docs/architecture.md §8 item 4's own "resolving the
+    // wiring isn't this pure function's job" split notwithstanding):
+    // `ProcessCommand`'s own `requires` names this guard directly, so it
+    // belongs on the function that is this rule's actual implementation.
     if !valid_correlation_id(correlation_id) || !valid_correlation_id(causation_id) {
         return Err(Error::CorrelationIdTooLong.into());
     }
+    // docs/architecture.md §96: archiving stops new commands and events.
+    // The public surfaces refuse an archived context in their own
+    // authorisation rules, but routes, deadlines and parked redrives
+    // submit without one - so the rule every command goes through
+    // enforces it for all of them.
     require_active_bounded_context(&command_type.bounded_context)?;
     let event_specs = match decision {
         CommandDecision::Accepted { events } => events,
@@ -5514,6 +5551,11 @@ pub(crate) fn process_command_at_boundary_parsed(
         }
     };
 
+    // Every stored Command ends up with a correlation_id - generated
+    // here when the caller didn't supply one - per the spec's own
+    // `CorrelationIdIsAlwaysRecorded` invariant. causation_id is never
+    // generated: absent means "this is a root", a true statement for a
+    // plain submission.
     let correlation_id = correlation_id
         .filter(|id| !id.is_empty())
         .map(str::to_string)
@@ -5602,6 +5644,9 @@ pub(crate) fn process_command_at_boundary_parsed(
                 version: event_type.schema_version,
                 client_id: client_id.to_string(),
                 created_at: now,
+                // Every event a command triggers inherits that command's
+                // correlation_id (always present by this point) and is
+                // caused by it directly - issue #18.
                 correlation_id: command.metadata.correlation_id.clone(),
                 causation_id: Some(command.id.clone()),
             },
