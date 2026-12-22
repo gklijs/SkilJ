@@ -148,7 +148,7 @@ fn latest_occurrence_at_or_before_is_none_without_an_earlier_occurrence() {
 fn create_system_event_fires_a_due_occurrence_under_replay_backlog() {
     let et = scheduled_event_type(MissedOccurrencePolicy::ReplayBacklog, timestamp(1000), None);
     let mut payload_calls = 0;
-    let result = event_store::create_system_event(
+    let result = event_store::try_create_system_event(
         &et,
         timestamp(1001),
         timestamp(1001),
@@ -158,7 +158,8 @@ fn create_system_event_fires_a_due_occurrence_under_replay_backlog() {
             "{}".to_string()
         },
         no_key,
-    );
+    )
+    .unwrap();
     let (event, new_position) = result.expect("a due occurrence must fire");
     assert_eq!(new_position, timestamp(1001));
     assert_eq!(event.sequence, 7);
@@ -176,7 +177,7 @@ fn create_system_event_never_calls_resolve_payload_for_an_ineligible_occurrence(
     // Not due yet - occurrence_at is in the future relative to now.
     let et = scheduled_event_type(MissedOccurrencePolicy::ReplayBacklog, timestamp(1000), None);
     let mut called = false;
-    let result = event_store::create_system_event(
+    let result = event_store::try_create_system_event(
         &et,
         timestamp(2000),
         timestamp(1001), // now - well before the occurrence
@@ -186,7 +187,8 @@ fn create_system_event_never_calls_resolve_payload_for_an_ineligible_occurrence(
             "{}".to_string()
         },
         no_key,
-    );
+    )
+    .unwrap();
     assert!(result.is_none());
     assert!(
         !called,
@@ -198,14 +200,15 @@ fn create_system_event_never_calls_resolve_payload_for_an_ineligible_occurrence(
 fn create_system_event_rejects_an_occurrence_already_accounted_for() {
     let et = scheduled_event_type(MissedOccurrencePolicy::ReplayBacklog, timestamp(1000), None);
     // occurrence_at at or before schedule_position - already settled.
-    let result = event_store::create_system_event(
+    let result = event_store::try_create_system_event(
         &et,
         timestamp(1000),
         timestamp(2000),
         1,
         || "{}".to_string(),
         no_key,
-    );
+    )
+    .unwrap();
     assert!(result.is_none());
 }
 
@@ -215,14 +218,15 @@ fn create_system_event_rejects_an_inactive_bounded_context() {
         bounded_context: bounded_context(BoundedContextStatus::Archived),
         ..scheduled_event_type(MissedOccurrencePolicy::ReplayBacklog, timestamp(1000), None)
     };
-    let result = event_store::create_system_event(
+    let result = event_store::try_create_system_event(
         &et,
         timestamp(1001),
         timestamp(1001),
         1,
         || "{}".to_string(),
         no_key,
-    );
+    )
+    .unwrap();
     assert!(result.is_none());
 }
 
@@ -236,7 +240,7 @@ fn create_system_event_replay_backlog_fires_every_occurrence_in_a_backlog() {
     let mut fired = Vec::new();
     for occurrence in [timestamp(1001), timestamp(1002), timestamp(1003)] {
         let et = scheduled_event_type(MissedOccurrencePolicy::ReplayBacklog, position, None);
-        let (event, new_position) = event_store::create_system_event(
+        let (event, new_position) = event_store::try_create_system_event(
             &et,
             occurrence,
             timestamp(1003),
@@ -244,6 +248,7 @@ fn create_system_event_replay_backlog_fires_every_occurrence_in_a_backlog() {
             || "{}".to_string(),
             no_key,
         )
+        .unwrap()
         .unwrap_or_else(|| panic!("occurrence {occurrence:?} must fire under replay_backlog"));
         fired.push(event.sequence);
         position = new_position;
@@ -264,7 +269,7 @@ fn create_system_event_fire_once_collapses_a_backlog_to_its_tail() {
     for occurrence in [timestamp(1001), timestamp(1002), timestamp(1003)] {
         let et = scheduled_event_type(MissedOccurrencePolicy::FireOnce, position, None);
         let result =
-            event_store::create_system_event(&et, occurrence, now, 0, || "{}".to_string(), no_key);
+            event_store::try_create_system_event(&et, occurrence, now, 0, || "{}".to_string(), no_key).unwrap();
         if let Some((event, new_position)) = result {
             fired.push((event.sequence, new_position));
         }
@@ -284,7 +289,7 @@ fn create_system_event_skip_fires_nothing_for_a_backlog() {
     for occurrence in [timestamp(1001), timestamp(1002), timestamp(1003)] {
         let et = scheduled_event_type(MissedOccurrencePolicy::Skip, position, None);
         let result =
-            event_store::create_system_event(&et, occurrence, now, 0, || "{}".to_string(), no_key);
+            event_store::try_create_system_event(&et, occurrence, now, 0, || "{}".to_string(), no_key).unwrap();
         assert!(
             result.is_none(),
             "occurrence {occurrence:?} must not fire under skip"
@@ -297,14 +302,15 @@ fn create_system_event_skip_fires_nothing_for_a_backlog() {
 #[test]
 fn create_system_event_skip_fires_a_single_occurrence_in_steady_state() {
     let et = scheduled_event_type(MissedOccurrencePolicy::Skip, timestamp(1000), None);
-    let result = event_store::create_system_event(
+    let result = event_store::try_create_system_event(
         &et,
         timestamp(1001),
         timestamp(1001),
         0,
         || "{}".to_string(),
         no_key,
-    );
+    )
+    .unwrap();
     assert!(result.is_some());
 }
 
@@ -318,7 +324,7 @@ fn create_system_event_stamps_tags_from_the_payload_it_resolves() {
         }],
         ..scheduled_event_type(MissedOccurrencePolicy::ReplayBacklog, timestamp(1000), None)
     };
-    let (event, _) = event_store::create_system_event(
+    let (event, _) = event_store::try_create_system_event(
         &et,
         timestamp(1001),
         timestamp(1001),
@@ -326,6 +332,7 @@ fn create_system_event_stamps_tags_from_the_payload_it_resolves() {
         || r#"{"kind":"ping"}"#.to_string(),
         no_key,
     )
+    .unwrap()
     .unwrap();
     assert_eq!(
         event.tags,

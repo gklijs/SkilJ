@@ -74,7 +74,7 @@ pub enum FilterOperator {
 /// `correlation_id`" guarantee the spec's `CorrelationIdIsAlwaysRecorded`
 /// invariant makes - that guarantee is a property of the write path
 /// (`event_store::process_command`/`create_external_event`/
-/// `create_direct_event`/`create_system_event` all generate one when the
+/// `create_direct_event`/`try_create_system_event` all generate one when the
 /// caller didn't supply one), not of this type. A row written before
 /// this field existed genuinely has neither, and decoding it as
 /// `Option::None` rather than inventing a value is the honest read.
