@@ -801,7 +801,7 @@ fn process_command_rejects_an_event_spec_naming_an_unregistered_event_type() {
 }
 
 // ---------------------------------------------------------------------
-// DynamicConsistencyBoundaryHonoured / consistency_boundary_and_matching_events
+// DynamicConsistencyBoundaryHonoured / consistency_boundary
 // ---------------------------------------------------------------------
 
 #[test]
@@ -813,14 +813,10 @@ fn consistency_boundary_is_the_highest_sequence_among_tag_matching_events() {
         event_with_tags(3, vec![tag("account", "B")]),
     ];
 
-    let (boundary, matching) =
-        event_store::consistency_boundary_and_matching_events(&events, &[tag("account", "A")]);
+    let boundary =
+        event_store::consistency_boundary(&events, &[tag("account", "A")]);
 
     assert_eq!(boundary, Some(2));
-    assert_eq!(
-        matching.iter().map(|e| e.sequence).collect::<Vec<_>>(),
-        vec![0, 2]
-    );
 }
 
 /// No `consistency_tags` at all - DCB isn't in play for this command.
@@ -828,25 +824,22 @@ fn consistency_boundary_is_the_highest_sequence_among_tag_matching_events() {
 fn consistency_boundary_is_none_when_no_consistency_tags_are_given() {
     let events = vec![event_with_tags(0, vec![tag("account", "A")])];
 
-    let (boundary, matching) = event_store::consistency_boundary_and_matching_events(&events, &[]);
+    let boundary = event_store::consistency_boundary(&events, &[]);
 
     assert_eq!(boundary, None);
-    assert!(matching.is_empty());
 }
 
 /// `consistency_tags` given, but nothing has matched them yet - also
 /// `None`, and behaviourally indistinguishable from the no-tags case
-/// above (see `consistency_boundary_and_matching_events`'s doc comment
-/// for why that's fine).
+/// above (see `consistency_boundary`'s doc comment for why that's fine).
 #[test]
 fn consistency_boundary_is_none_when_nothing_has_matched_the_given_tags_yet() {
     let events = vec![event_with_tags(0, vec![tag("account", "B")])];
 
-    let (boundary, matching) =
-        event_store::consistency_boundary_and_matching_events(&events, &[tag("account", "A")]);
+    let boundary =
+        event_store::consistency_boundary(&events, &[tag("account", "A")]);
 
     assert_eq!(boundary, None);
-    assert!(matching.is_empty());
 }
 
 /// DynamicConsistencyBoundaryHonoured, restated for a single-snapshot
@@ -854,9 +847,9 @@ fn consistency_boundary_is_none_when_nothing_has_matched_the_given_tags_yet() {
 /// "matching" has `sequence <= boundary` by construction (`boundary` is
 /// exactly that set's own maximum) - so nothing past the boundary can
 /// ever appear in `matching_events`, the property the invariant exists to
-/// guarantee. See the doc comment on `consistency_boundary_and_matching_events`
-/// for what this does and doesn't cover (the concurrent-append case is a
-/// caller/locking concern, not tested here).
+/// guarantee. See the doc comment on `consistency_boundary` for what this
+/// does and doesn't cover (the concurrent-append case is a caller/locking
+/// concern, not tested here).
 #[test]
 fn matching_events_never_exceed_their_own_boundary() {
     let events = vec![
@@ -865,10 +858,12 @@ fn matching_events_never_exceed_their_own_boundary() {
         event_with_tags(9, vec![tag("account", "A")]),
     ];
 
-    let (boundary, matching) =
-        event_store::consistency_boundary_and_matching_events(&events, &[tag("account", "A")]);
-
-    let boundary = boundary.expect("non-empty matching set has a boundary");
+    let matching: Vec<_> = events
+        .iter()
+        .filter(|e| e.tags.contains(&tag("account", "A")))
+        .collect();
+    let boundary = event_store::consistency_boundary(&events, &[tag("account", "A")])
+        .expect("non-empty matching set has a boundary");
     assert!(matching.iter().all(|e| e.sequence <= boundary));
 }
 
@@ -995,22 +990,23 @@ fn a_full_dcb_scenario_uses_real_derive_tags_output_not_hand_built_fixtures() {
         },
     };
 
-    let (boundary, matching) = event_store::consistency_boundary_and_matching_events(
+    let consistency_tags_a =
+        event_store::derive_plain_tags(&ct.tag_mappings, r#"{"account_id":"A"}"#);
+    let boundary = event_store::consistency_boundary(
         std::slice::from_ref(&prior_event),
-        &event_store::derive_plain_tags(&ct.tag_mappings, r#"{"account_id":"A"}"#),
+        &consistency_tags_a,
     );
 
     assert_eq!(boundary, Some(1));
-    assert_eq!(matching.len(), 1);
-    assert_eq!(matching[0].payload, r#"{"account_id":"A"}"#);
 
     // A different account's tag doesn't match at all.
-    let (boundary_other, matching_other) = event_store::consistency_boundary_and_matching_events(
+    let consistency_tags_b =
+        event_store::derive_plain_tags(&ct.tag_mappings, r#"{"account_id":"B"}"#);
+    let boundary_other = event_store::consistency_boundary(
         std::slice::from_ref(&prior_event),
-        &event_store::derive_plain_tags(&ct.tag_mappings, r#"{"account_id":"B"}"#),
+        &consistency_tags_b,
     );
     assert_eq!(boundary_other, None);
-    assert!(matching_other.is_empty());
 }
 
 // ---------------------------------------------------------------------
@@ -1060,8 +1056,8 @@ fn null_tags_do_not_create_a_default_boundary_but_remain_explicitly_queryable() 
     let only_null = vec![null.clone()];
     assert!(event_store::effective_query(&[], &only_null).is_empty());
     assert_eq!(
-        event_store::consistency_boundary_and_matching_events(&events, &only_null),
-        (None, Vec::new())
+        event_store::consistency_boundary(&events, &only_null),
+        None
     );
     let explicit = vec![skilj_core::shared::QueryItem {
         event_types: vec![],
