@@ -22,7 +22,7 @@ use std::time::Duration;
 
 /// This release's schema level: raised by every release that changes the
 /// schema, global or per bounded context.
-pub const SCHEMA_LEVEL: i64 = 2;
+pub const SCHEMA_LEVEL: i64 = 3;
 
 /// The oldest schema level whose binaries may keep running against a
 /// database this release has upgraded. Equal to [`SCHEMA_LEVEL`] unless a
@@ -31,7 +31,9 @@ pub const SCHEMA_LEVEL: i64 = 2;
 ///
 /// Level 2 requires an index that also covers approving proposals. The
 /// level-1 submission lookup cannot handle that conflict (docs/architecture.md §256).
-pub const MIN_COMPATIBLE_SCHEMA_LEVEL: i64 = 2;
+/// Level 3 adds the `partition_count` column to `projection_partition_progress`
+/// and `snapshot_partition_progress` (docs/architecture.md §51).
+pub const MIN_COMPATIBLE_SCHEMA_LEVEL: i64 = 3;
 
 /// The version of [`PreflightReport`]'s own layout.
 pub const REPORT_FORMAT: u32 = 1;

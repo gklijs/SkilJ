@@ -3110,7 +3110,7 @@ fn required_proposal_index_refuses_duplicates_and_recovers() {
         let refusal = index_builder(&url).schema_changes(skilj::SchemaChanges::Refuse)
             .build().await.err().expect("the required index is missing").to_string();
         assert!(refusal.contains("first (approving)"), "{refusal}");
-        assert!(refusal.contains("minimum compatible schema level 2"), "{refusal}");
+        assert!(refusal.contains("minimum compatible schema level 3"), "{refusal}");
         let options = skilj::preflight::MigrateOptions::new();
         let err = skilj::preflight::migrate(&url, &options).await.unwrap_err();
         assert!(err.to_string().contains("second (pending)"), "{err}");
@@ -3147,7 +3147,7 @@ fn required_proposal_index_refuses_duplicates_and_recovers() {
         let rejected = db::reject_command_proposal(&pool, &name, "second", &mapping, None, Timestamp::now()).await.unwrap();
         assert_eq!(rejected.status, skilj_core::approvals::CommandProposalStatus::Rejected);
         let upgraded = skilj::preflight::migrate(&url, &options).await.unwrap();
-        assert_eq!(upgraded.after.compatibility.recorded.unwrap().min_compatible_level, 2);
+        assert_eq!(upgraded.after.compatibility.recorded.unwrap().min_compatible_level, 3);
         assert!(index_of(&pool, &name, open).await.unwrap().1);
         assert_eq!(index_of(&pool, &name, old).await, None);
         let (app, _) = index_builder(&url).schema_changes(skilj::SchemaChanges::Refuse)
