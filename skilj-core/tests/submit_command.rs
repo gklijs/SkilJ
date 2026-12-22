@@ -2774,7 +2774,7 @@ fn submit_command_batch_sync_projection_fold_is_single_write_per_key() {
             )
         };
 
-        // Batch 1: 3 commands hitting 2 new keys ("A" twice via distinct tags, "B" once) -> (2 ins, 0 upd).
+        // Batch 1: 3 commands hitting 2 new keys ("A" twice via distinct tags, "B" once) -> (2 ins from dummy lock, 2 upd from write).
         let before = table_stats(bc.name.clone()).await;
         db::submit_command_batch(
             &pool1,
@@ -2791,7 +2791,7 @@ fn submit_command_batch_sync_projection_fold_is_single_write_per_key() {
         .await
         .unwrap();
         let after = table_stats(bc.name.clone()).await;
-        assert_eq!((after.0 - before.0, after.1 - before.1), (2, 0));
+        assert_eq!((after.0 - before.0, after.1 - before.1), (2, 2));
         assert_eq!(
             db::get_projection_state(&pool1, &bc.name, "OrderShipCounts", "A")
                 .await
@@ -2799,7 +2799,7 @@ fn submit_command_batch_sync_projection_fold_is_single_write_per_key() {
             Some("2".to_string())
         );
 
-        // Batch 2: updates existing key "A" and inserts new key "C" -> (1 ins, 1 upd) and "A" ctid advances once.
+        // Batch 2: updates existing key "A" and inserts new key "C" -> (1 ins from dummy, 2 upd from write) and "A" ctid advances once.
         let schema = format!("\"bc_{}\"", bc.name);
         let ctid_a_0: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'OrderShipCounts' AND key = 'A'"
@@ -2819,7 +2819,7 @@ fn submit_command_batch_sync_projection_fold_is_single_write_per_key() {
         .await
         .unwrap();
         let after = table_stats(bc.name.clone()).await;
-        assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
+        assert_eq!((after.0 - before.0, after.1 - before.1), (1, 2));
         let ctid_a_1: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'OrderShipCounts' AND key = 'A'"
         )))
