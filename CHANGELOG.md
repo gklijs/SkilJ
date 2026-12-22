@@ -19,6 +19,16 @@ README.md, "Status and stability").
   snapshot row after the event granting that ownership was retracted
   (docs/architecture.md §27, §235, §276).
 
+### Upgrading from 0.5
+
+- The schema level and minimum compatible level are raised to 3. The upgrade
+  adds a `partition_count` column to each bounded context's
+  `projection_partition_progress` and `snapshot_partition_progress` tables
+  via an idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` startup patch
+  (no new global migration). Existing rows get `NULL`, treated as "count
+  unknown, trust it" so a deploy of this fix onto a context with no
+  `PARTITION_COUNT` change is a no-op. Stop 0.5 before running migration.
+
 ### Upgrading from 0.4
 
 - Each bounded context's `projection_partition_progress` and
