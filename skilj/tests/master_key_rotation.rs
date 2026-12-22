@@ -4381,7 +4381,7 @@ fn migration_0011_removes_orphans_and_keeps_live_and_suspect_assignments_which_s
             .fetch_one(&pool)
             .await
             .unwrap();
-            assert_eq!(levels, (2, 2));
+            assert_eq!(levels, (3, 3));
             let refused = sqlx::query(
                 "INSERT INTO encryption_key_assignments (bounded_context, key, provider, \
                  assigned_at) VALUES ('nobody', 'live', 'in-memory:live', now())",
