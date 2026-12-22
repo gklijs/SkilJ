@@ -421,6 +421,9 @@ on the pool instead of the write transaction. The new paths are
 `AppendNotifier` (`db/append_notifier.rs`: an unbounded `mpsc` channel, its
 `send`, and one task draining it, started through
 `tokio::runtime::Handle::try_current`) and `notify_payloads` (`db/mod.rs`).
+Removing `db::broadcast_appended_events` and `db::broadcast_appended_batch`,
+which nothing called any more, and `notify_events_appended_on` only removes
+findings: 7,770 to 7,753 potential panic occurrences.
 They remain potential panics; no production `unwrap`, `expect`, unchecked
 indexing, `%`, or unsafe code is added. Tool, configuration, lockfile and the
 3,354 analysis gaps are unchanged.

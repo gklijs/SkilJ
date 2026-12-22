@@ -283,7 +283,7 @@
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 161
+      "count": 159
     },
     {
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
@@ -6841,7 +6841,7 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `error::Error` which can panic",
       "source": "}",
-      "count": 3
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/commands.rs",
@@ -7115,12 +7115,6 @@
     },
     {
       "file": "skilj-core/src/db/commands.rs",
-      "message": "call to drop of `std::vec::Vec<&event_store::Event>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `std::vec::Vec<(std::string::String, std::string::String)>` which can panic",
       "source": ") -> crate::error::Result<()> { if !needed_subjects.is_empty() { let key_service = key_service.ok_or(encryption::Error::MasterKeyNotConfigured)?; for subject in needed_subjects { let provisioned = get_or_create_encryption_key_on( &mut *conn, command_type.bounded_context.clone(), generation, &subject.0, &subject.1, key_service, ) .await?; resolved.insert(subject, provisioned); } } Ok(()) }",
       "count": 1
@@ -7279,12 +7273,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, std::string::String, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to function `db::record_event_appended` which can panic",
-      "source": "record_event_appended(event);",
       "count": 1
     },
     {
@@ -7495,12 +7483,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::find` which can panic",
       "source": "target_tags .iter() .find(|tag| &tag.key == key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
-      "source": "for event in &events {",
       "count": 1
     },
     {
@@ -7789,12 +7771,6 @@
       "file": "skilj-core/src/db/commands.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "batch_delta .iter() .filter(|e| { e.sequence > covered && e.sequence <= locked_highest && crate::event_store::query_matches(&query, e) }) .cloned() .collect()",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/commands.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let events: Vec<&Event> = outcomes .into_iter() .flat_map(|outcome| match outcome { SubmitCommandOutcome::Accepted { events, .. } => events.as_slice(), _ => &[], }) .collect();",
       "count": 1
     },
     {
@@ -19723,7 +19699,7 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
       "source": "}",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -19781,38 +19757,8 @@
     },
     {
       "file": "skilj-core/src/db/mod.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, i64), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to function `db::notify_payloads` which can panic",
-      "source": "let payloads = notify_payloads(events, origin_instance_id);",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
       "message": "call to function `db::notify_payloads` which can panic",
       "source": "notifier.queue(pool, notify_payloads(events, notifier.instance_id()));",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let (ok, _sent): (bool, i64) = sqlx::query_as( \"WITH gate AS MATERIALIZED (SELECT pg_notification_queue_usage() < $2 AS ok) \\ SELECT gate.ok, CASE WHEN gate.ok THEN \\ (SELECT count(*) FROM unnest($1::text[]) AS u(payload) \\ CROSS JOIN LATERAL pg_notify('skilj_events', u.payload)) \\ ELSE 0 END FROM gate\", )",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let (ok,): (bool,) = sqlx::query_as( \"SELECT CASE WHEN pg_notification_queue_usage() < $2 \\ THEN (SELECT true FROM pg_notify('skilj_events', $1)) \\ ELSE false END\", )",
       "count": 1
     },
     {
@@ -19867,30 +19813,6 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "if let Err(err) = sqlx::query(\"SELECT pg_notify('skilj_role_revocations', $1)\") .bind(payload)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (ok, _sent): (bool, i64) = sqlx::query_as( \"WITH gate AS MATERIALIZED (SELECT pg_notification_queue_usage() < $2 AS ok) \\ SELECT gate.ok, CASE WHEN gate.ok THEN \\ (SELECT count(*) FROM unnest($1::text[]) AS u(payload) \\ CROSS JOIN LATERAL pg_notify('skilj_events', u.payload)) \\ ELSE 0 END FROM gate\", ) .bind(payloads)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (ok, _sent): (bool, i64) = sqlx::query_as( \"WITH gate AS MATERIALIZED (SELECT pg_notification_queue_usage() < $2 AS ok) \\ SELECT gate.ok, CASE WHEN gate.ok THEN \\ (SELECT count(*) FROM unnest($1::text[]) AS u(payload) \\ CROSS JOIN LATERAL pg_notify('skilj_events', u.payload)) \\ ELSE 0 END FROM gate\", ) .bind(payloads) .bind(queue_usage_threshold)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (ok,): (bool,) = sqlx::query_as( \"SELECT CASE WHEN pg_notification_queue_usage() < $2 \\ THEN (SELECT true FROM pg_notify('skilj_events', $1)) \\ ELSE false END\", ) .bind(payload)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/mod.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (ok,): (bool,) = sqlx::query_as( \"SELECT CASE WHEN pg_notification_queue_usage() < $2 \\ THEN (SELECT true FROM pg_notify('skilj_events', $1)) \\ ELSE false END\", ) .bind(payload) .bind(queue_usage_threshold)",
       "count": 1
     },
     {

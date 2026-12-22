@@ -230,6 +230,14 @@ README.md, "Status and stability").
   into a new data directory (docs/postgres-compatibility.md, "Local
   mode"). As root, local mode runs the system's Postgres as before.
 
+- `skilj_core::db::broadcast_appended_events` and
+  `skilj_core::db::broadcast_appended_batch` are removed (#275,
+  docs/architecture.md §278). Every write path, and `CommandBatcher`,
+  already publishes, caches and notifies other instances after its commit;
+  `db::commit_command_batch` and `db::submit_command_batch` only commit, so
+  a caller driving those directly no longer has a way to push their events
+  live and should submit through `CommandBatcher` instead.
+
 ### Changed
 
 - Every transaction commits through `skilj_core::db::commit`, which first

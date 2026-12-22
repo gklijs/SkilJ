@@ -49,7 +49,7 @@ same-batch events cannot be hidden and allocation cannot escape the transaction.
 | Write | `db/commands.rs::write_planned_commands` | Savepoint, transactional counter update, set inserts of commands/events/key links/idempotency rows, synchronous projection folds. |
 | Recover individual failures | `commit_command_batch_per_command` | Roll back the set savepoint and replay per command with savepoints. Counter changes roll back with records. |
 | Commit | `commit_command_batch` | Commit before releasing transaction locks or answering acceptance. |
-| Publish | `broadcast_appended_batch` | Publish/cache/notify after commit. These costs affect response latency but are outside the row-lock critical section. |
+| Publish | `publish_appended_batch`, `AppendNotifier` | Publish and cache after commit; the `NOTIFY` is queued to the instance's notifier, which sends it without the caller waiting (docs/architecture.md §278). Outside the row-lock critical section. |
 
 Source files are under `skilj-core/src/`.
 The single-command `db::submit_command` also takes the sequence lock before its

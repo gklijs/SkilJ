@@ -360,59 +360,6 @@ pub(super) async fn lock_bounded_context_sequence_with_limits(
     ))
 }
 
-/// `EventSubscription`'s own real-time delivery - after the commit, not
-/// before, the same rule `insert_event_and_update_sync_projections`
-/// itself already follows. Shared by `submit_command`'s own single-request
-/// path and `command_batcher::CommandBatcher`'s batched one - both commit
-/// once, then need every event that commit produced broadcast exactly
-/// this way; a no-op for `Rejected`/`Deduplicated` outcomes, which
-/// produced nothing to broadcast.
-pub async fn broadcast_appended_events(
-    pool: &Pool,
-    broadcaster: &crate::event_store::EventBroadcaster,
-    event_cache: &crate::event_cache::EventCache,
-    outcome: &SubmitCommandOutcome,
-) {
-    broadcast_appended_batch(pool, broadcaster, event_cache, std::iter::once(outcome)).await;
-}
-
-/// [`broadcast_appended_events`] for every outcome of a committed batch at
-/// once (compatibility shim: `CommandBatcher::run_as_leader` now queues
-/// `pg_notify` after the commit inside `commit_command_batch_with`).
-pub async fn broadcast_appended_batch<'a>(
-    pool: &Pool,
-    broadcaster: &crate::event_store::EventBroadcaster,
-    event_cache: &crate::event_cache::EventCache,
-    outcomes: impl IntoIterator<Item = &'a SubmitCommandOutcome>,
-) {
-    let events: Vec<&Event> = outcomes
-        .into_iter()
-        .flat_map(|outcome| match outcome {
-            SubmitCommandOutcome::Accepted { events, .. } => events.as_slice(),
-            _ => &[],
-        })
-        .collect();
-    for event in &events {
-        broadcaster.publish(event);
-        record_event_appended(event);
-    }
-    event_cache.append_batch(&events).await;
-    if let Err(err) = notify_events_appended_on(
-        pool,
-        &events,
-        broadcaster.instance_id(),
-        NOTIFY_QUEUE_USAGE_THRESHOLD,
-    )
-    .await
-    {
-        tracing::warn!(
-            error = %err,
-            "NOTIFY skilj_events failed - other instances may miss these events' live push \
-             until their next poll-based read"
-        );
-    }
-}
-
 /// Where a command's re-check under the lock starts: where its optimistic
 /// read is complete through, when the caller knows that, else the highest
 /// event the read holds (or the snapshot's position, when it holds none) -
@@ -1822,6 +1769,12 @@ pub struct CommandBatchLeaderTx {
 /// (`command_batcher::CommandBatcher`) is expected to treat every command
 /// in the batch as failed identically, not to guess from whatever this
 /// function got partway through computing.
+///
+/// It only commits: it publishes nothing to local subscribers, appends
+/// nothing to the event cache and sends no `skilj_events` notification, so
+/// the batch's events reach subscribers and other instances only when they
+/// read them. `CommandBatcher` does all three after the commit
+/// (docs/architecture.md §278).
 pub async fn commit_command_batch(
     leader_tx: CommandBatchLeaderTx,
     dispatcher: &dyn crate::plugin::CommandDispatcher,
@@ -2056,7 +2009,8 @@ pub(super) async fn commit_command_batch_per_command(
 /// `submit_command.rs` tests, which hand-build a batch up front) wants.
 /// `command_batcher::CommandBatcher::run_as_leader` calls the two halves
 /// separately instead, draining its own queue in the gap between them -
-/// see that function's own doc comment for why.
+/// see that function's own doc comment for why. Like
+/// [`commit_command_batch`], it publishes and notifies nothing.
 pub async fn submit_command_batch(
     pool: &Pool,
     dispatcher: &dyn crate::plugin::CommandDispatcher,
