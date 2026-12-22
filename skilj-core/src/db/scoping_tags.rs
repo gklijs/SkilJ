@@ -10,10 +10,13 @@ use crate::shared::TagMapping;
 
 /// Version marker embedded in the scoping-tag PL/pgSQL functions so
 /// `ensure_scoping_tags` detects missing or outdated definitions via `pg_proc`
-/// without taking table locks. Every function embeds both the prior marker
-/// (`scoping_tags v1`) and this one so older `v1` binaries do not overwrite
-/// `v2` definitions during mixed-version rollouts.
-const SCOPING_TAGS_MARKER: &str = "scoping_tags v2";
+/// without taking table locks. Every function embeds the prior markers
+/// (`scoping_tags v1`, `scoping_tags v2`) and this one so older binaries do
+/// not overwrite newer definitions during mixed-version rollouts. v3 writes a
+/// fractional number with the fewest digits that read back as it, as
+/// `event_store::json_number_to_string` does, where v2 used PostgreSQL's
+/// float output.
+const SCOPING_TAGS_MARKER: &str = "scoping_tags v3";
 
 pub(super) fn plain_tag_mappings_equal(a: &[TagMapping], b: &[TagMapping]) -> bool {
     a.iter()
@@ -48,7 +51,7 @@ pub(super) fn extract_plain_tags_fn_sql(schema: &str) -> String {
          LANGUAGE plpgsql IMMUTABLE \
          SET extra_float_digits = 1 \
          AS $extract$
-         -- scoping_tags v1, {SCOPING_TAGS_MARKER}
+         -- scoping_tags v1, scoping_tags v2, {SCOPING_TAGS_MARKER}
          DECLARE
              payload_json JSON;
              mapping JSONB;
@@ -66,11 +69,26 @@ pub(super) fn extract_plain_tags_fn_sql(schema: &str) -> String {
              f_val DOUBLE PRECISION;
              ftext TEXT;
              sign_str TEXT;
-             u TEXT;
              e_pos INT;
              dot_f INT;
              mant_str TEXT;
-             exp_val INT;
+             f_abs DOUBLE PRECISION;
+             bits BYTEA;
+             b_exp INT;
+             b_man BIGINT;
+             e2 INT;
+             pw NUMERIC;
+             pb NUMERIC;
+             pn INT;
+             all_digits TEXT;
+             point INT;
+             prec INT;
+             lo_n NUMERIC;
+             hi_n NUMERIC;
+             lo_ok BOOLEAN;
+             hi_ok BOOLEAN;
+             hi_txt TEXT;
+             half_cmp INT;
              int_part TEXT;
              frac_part TEXT;
              lz INT;
@@ -233,36 +251,72 @@ pub(super) fn extract_plain_tags_fn_sql(schema: &str) -> String {
                                  ELSIF ftext IN ('Infinity', '-Infinity', 'NaN') THEN
                                      RETURN '[]'::jsonb;
                                  ELSE
-                                     IF left(ftext, 1) = '-' THEN
-                                         sign_str := '-';
-                                         u := substr(ftext, 2);
+                                     -- The fewest digits that read back as f_val, closest
+                                     -- to it, the even one on a tie (the derive_tags number
+                                     -- rule). Not f_val::text: PostgreSQL's float output can
+                                     -- give a longer form (2e23 prints 1.9999999999999998e+23).
+                                     -- The exact value is read from the bits: mantissa times a
+                                     -- power of two, as an integer times a power of ten.
+                                     sign_str := CASE WHEN f_val < 0 THEN '-' ELSE '' END;
+                                     f_abs := abs(f_val);
+                                     bits := float8send(f_abs);
+                                     b_exp := ((get_byte(bits, 0) & 127) << 4) | (get_byte(bits, 1) >> 4);
+                                     b_man := ((get_byte(bits, 1) & 15)::bigint << 48)
+                                         | (get_byte(bits, 2)::bigint << 40) | (get_byte(bits, 3)::bigint << 32)
+                                         | (get_byte(bits, 4)::bigint << 24) | (get_byte(bits, 5)::bigint << 16)
+                                         | (get_byte(bits, 6)::bigint << 8) | get_byte(bits, 7)::bigint;
+                                     IF b_exp = 0 THEN
+                                         e2 := -1074;
                                      ELSE
-                                         sign_str := '';
-                                         u := ftext;
+                                         b_man := b_man + 4503599627370496;
+                                         e2 := b_exp - 1075;
                                      END IF;
-                                     e_pos := strpos(u, 'e');
-                                     IF e_pos > 0 THEN
-                                         mant_str := replace(substr(u, 1, e_pos - 1), '.', '');
-                                         exp_val := substr(u, e_pos + 1)::int;
-                                         kk := exp_val + 1;
-                                     ELSE
-                                         dot_f := strpos(u, '.');
-                                         IF dot_f = 0 THEN
-                                             kk := length(u);
-                                             mant_str := rtrim(u, '0');
-                                         ELSE
-                                             int_part := substr(u, 1, dot_f - 1);
-                                             frac_part := substr(u, dot_f + 1);
-                                             IF int_part <> '0' THEN
-                                                 kk := length(int_part);
-                                                 mant_str := int_part || frac_part;
+                                     -- m * 2^e2 = m * 2^e2 (e2 >= 0), or m * 5^-e2 * 10^e2.
+                                     pw := 1;
+                                     pb := CASE WHEN e2 >= 0 THEN 2 ELSE 5 END;
+                                     pn := abs(e2);
+                                     WHILE pn > 0 LOOP
+                                         IF pn % 2 = 1 THEN pw := pw * pb; END IF;
+                                         pb := pb * pb;
+                                         pn := pn / 2;
+                                     END LOOP;
+                                     all_digits := trunc(b_man::numeric * pw)::text;
+                                     point := length(all_digits) + CASE WHEN e2 >= 0 THEN 0 ELSE e2 END;
+                                     all_digits := rtrim(all_digits, '0');
+                                     mant_str := all_digits;
+                                     kk := point;
+                                     FOR prec IN 1 .. length(all_digits) - 1 LOOP
+                                         lo_n := substr(all_digits, 1, prec)::numeric;
+                                         hi_n := lo_n + 1;
+                                         BEGIN
+                                             lo_ok := (lo_n::text || 'e' || (point - prec))::double precision = f_abs;
+                                         EXCEPTION WHEN numeric_value_out_of_range THEN
+                                             lo_ok := false;
+                                         END;
+                                         BEGIN
+                                             hi_ok := (hi_n::text || 'e' || (point - prec))::double precision = f_abs;
+                                         EXCEPTION WHEN numeric_value_out_of_range THEN
+                                             hi_ok := false;
+                                         END;
+                                         IF lo_ok AND hi_ok THEN
+                                             half_cmp := sign(('0.' || substr(all_digits, prec + 1))::numeric - 0.5);
+                                             IF half_cmp < 0 OR (half_cmp = 0 AND lo_n % 2 = 0) THEN
+                                                 hi_ok := false;
                                              ELSE
-                                                 lz := length(frac_part) - length(ltrim(frac_part, '0'));
-                                                 kk := -lz;
-                                                 mant_str := ltrim(frac_part, '0');
+                                                 lo_ok := false;
                                              END IF;
                                          END IF;
-                                     END IF;
+                                         IF lo_ok THEN
+                                             mant_str := rtrim(lo_n::text, '0');
+                                             kk := point;
+                                             EXIT;
+                                         ELSIF hi_ok THEN
+                                             hi_txt := hi_n::text;
+                                             mant_str := rtrim(hi_txt, '0');
+                                             kk := point + CASE WHEN length(hi_txt) > prec THEN 1 ELSE 0 END;
+                                             EXIT;
+                                         END IF;
+                                     END LOOP;
                                      l_len := length(mant_str);
                                      k := kk - l_len;
                                      IF 0 <= k AND kk <= 16 THEN
@@ -301,7 +355,7 @@ pub(super) fn sync_command_proposal_tags_fn_sql(schema: &str) -> String {
     format!(
         "CREATE OR REPLACE FUNCTION {schema}.sync_command_proposal_tags() RETURNS trigger \
          LANGUAGE plpgsql AS $sync$
-         -- scoping_tags v1, {SCOPING_TAGS_MARKER}
+         -- scoping_tags v1, scoping_tags v2, {SCOPING_TAGS_MARKER}
          BEGIN
              IF TG_OP = 'DELETE' THEN
                  DELETE FROM {schema}.command_proposal_tags WHERE proposal_id = OLD.id;
@@ -342,7 +396,7 @@ pub(super) fn sync_parked_delivery_tags_fn_sql(schema: &str) -> String {
     format!(
         "CREATE OR REPLACE FUNCTION {schema}.sync_parked_delivery_tags() RETURNS trigger \
          LANGUAGE plpgsql AS $sync$
-         -- scoping_tags v1, {SCOPING_TAGS_MARKER}
+         -- scoping_tags v1, scoping_tags v2, {SCOPING_TAGS_MARKER}
          BEGIN
              IF TG_OP = 'DELETE' THEN
                  DELETE FROM {schema}.parked_delivery_tags WHERE delivery_id = OLD.id;

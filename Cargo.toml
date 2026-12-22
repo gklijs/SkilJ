@@ -138,7 +138,17 @@ tokio = { version = "1", features = ["full"] }
 # allocator". The libraries never set one.
 tikv-jemallocator = "0.8"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a decimal payload number is read as the nearest double.
+# Without it serde_json reads some one step off, and the tag derived from it
+# changes (the derive_tags number rule in specs/skilj.allium). jsonschema
+# enables it too; it is named here so it doesn't depend on that.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# The text of a fractional tag value (event_store::json_number_to_string):
+# the fewest digits that read back as the double. Called directly rather
+# than through serde_json's Display, whose formatter is the application's
+# serde_json version's choice (it moved from ryu to zmij) - a change of
+# formatter must not change which tag a payload gets.
+zmij = "1"
 schemars = { version = "1", features = ["jiff02"] }
 thiserror = "2"
 sha2 = "0.11"

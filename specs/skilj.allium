@@ -2832,8 +2832,10 @@ default SystemCreator skilj = { }
 --     a negative one. "-0" is the float -0.0.
 --   - Any other literal is read as the nearest binary64 value (correctly
 --     rounded, ties to even) and written with the fewest significant
---     digits that read back as that value (correctly rounded when several
---     qualify). With those digits d1..dn and the decimal point after
+--     digits that read back as that value - the one closest to the value
+--     when several qualify, the even one on a tie. For a power of two,
+--     whose gap to the next value below is half the gap above, the only
+--     one may lie above the value. With those digits d1..dn and the decimal point after
 --     position k (the value is 0.d1..dn x 10^k):
 --       * a whole number below 10^16 (n <= k <= 16) is the digits, k - n
 --         zeros and ".0": 1e2 -> "100.0", 1e15 -> "1000000000000000.0";

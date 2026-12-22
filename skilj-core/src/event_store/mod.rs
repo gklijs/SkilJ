@@ -1364,15 +1364,30 @@ pub fn payload_field_value_mut<'a>(
 
 /// A payload field's own JSON value, as the plain string
 /// `EncryptionKey.subject_value`/`protect_sensitive_fields`'s own
-/// plaintext-to-encrypt both need - a bare JSON string is used as-is; any
-/// other scalar (number, boolean) is rendered via its own JSON literal
-/// text. `None` for anything structured (object/array/null), which has no
-/// sound single-string reading.
+/// plaintext-to-encrypt both need, and a tag's value - a bare JSON string is
+/// used as-is, a boolean is `true` or `false`, a number is
+/// [`json_number_to_string`]. `None` for anything structured
+/// (object/array/null), which has no sound single-string reading.
 pub(crate) fn json_scalar_to_string(value: &serde_json::Value) -> Option<String> {
     match value {
         serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => Some(value.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        serde_json::Value::Number(n) => Some(json_number_to_string(n)),
         _ => None,
+    }
+}
+
+/// A JSON number as tag text, by the derive_tags number rule in
+/// specs/skilj.allium, which every implementation sharing a database
+/// follows: an integer within the 64-bit range is its digits; anything else
+/// is a double, written with the fewest digits that read back as it (`1e2`
+/// is `100.0`, `2e23` is `2e+23`). Formatted with zmij directly rather than
+/// through `Number`'s `Display`, so the application's serde_json version
+/// doesn't decide it.
+pub(crate) fn json_number_to_string(n: &serde_json::Number) -> String {
+    match n.as_f64() {
+        Some(f) if n.is_f64() => zmij::Buffer::new().format_finite(f).to_owned(),
+        _ => n.to_string(),
     }
 }
 
@@ -5892,5 +5907,47 @@ mod panic_recovery_tests {
         .unwrap_err();
         assert_eq!(crate::payload_json::derive_query_parse_count(), 1);
         assert_eq!(err.code(), "blind_tag_not_declared");
+    }
+}
+
+#[cfg(test)]
+mod number_text_tests {
+    use super::*;
+
+    /// The derive_tags number rule (specs/skilj.allium), pinned to its text
+    /// rather than to whatever a JSON library writes: every implementation
+    /// sharing a database derives these, and a dependency update that changed
+    /// one would split consistency boundaries.
+    #[test]
+    fn numbers_become_the_specified_tag_text() {
+        for (literal, text) in [
+            ("0", "0"),
+            ("-0", "-0.0"),
+            ("42", "42"),
+            ("-9223372036854775808", "-9223372036854775808"),
+            ("18446744073709551615", "18446744073709551615"),
+            ("18446744073709551616", "1.8446744073709552e+19"),
+            ("1e2", "100.0"),
+            ("1e15", "1000000000000000.0"),
+            ("1e16", "1e+16"),
+            ("1.5", "1.5"),
+            ("0.0001", "0.0001"),
+            ("0.00001", "0.00001"),
+            ("1.5e-7", "1.5e-7"),
+            ("5e-324", "5e-324"),
+            // Exact parsing (float_roundtrip): without it this reads as ...69.
+            ("123456789012345.67", "123456789012345.67"),
+            // The fewest digits, where ryu - and PostgreSQL's float output -
+            // give a longer form.
+            ("2e23", "2e+23"),
+            ("1e23", "1e+23"),
+            ("2879208991438367700", "2879208991438367700"),
+            ("2.8792089914383677e18", "2.879208991438368e+18"),
+            // A power of two, whose shortest form lies in the wider gap above.
+            ("7.1202363472230444e-307", "7.120236347223045e-307"),
+        ] {
+            let value: serde_json::Value = serde_json::from_str(literal).unwrap();
+            assert_eq!(json_scalar_to_string(&value).as_deref(), Some(text), "{literal}");
+        }
     }
 }
