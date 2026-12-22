@@ -3,7 +3,7 @@
 
 -- Scope: SkilJ, a library for building event-sourced, DDD-style
 --   applications backed by a single shared Postgres database (implemented
---   in Rust as skilj and in Clojure as skilj-clojure - see Implementations
+--   in Rust as skilj and in Clojure as skilj-clj - see Implementations
 --   below), exposing
 --   two clearly separated callers: a GraphQL surface for admin and
 --   website consumers, and a REST surface for machine callers.
@@ -160,11 +160,11 @@
 --     a timer for a decision, not an orchestration of a process.
 -- Dependencies: none yet
 -- Implementations: two libraries implement this specification against the
---   same Postgres layout: skilj, in Rust, and skilj-clojure, in Clojure.
+--   same Postgres layout: skilj, in Rust, and skilj-clj, in Clojure.
 --   The database is the contract between them. Both may serve one
 --   database at once - different bounded contexts, or the same one - and
 --   an application may move from either to the other with its data as it
---   is. Releases keep step: a skilj-clojure release with a version number
+--   is. Releases keep step: a skilj-clj release with a version number
 --   is compliant with the skilj release of that number before it ships.
 --   Nothing in the rules below differs between the two; where an
 --   implementation does not yet have a rule or surface, it lists it as a
@@ -174,11 +174,11 @@
 --   both: what the running application itself declares, as opposed to
 --   registered state in the database. In skilj it is compiled Rust - types
 --   implementing EventType, CommandType and Projection, decide() as a
---   trait method. In skilj-clojure it is data and functions handed to the
+--   trait method. In skilj-clj it is data and functions handed to the
 --   library at start: maps naming each type, with decide, project and keys
 --   as functions.
 --
---   skilj implements all of it. skilj-clojure lists the rules and
+--   skilj implements all of it. skilj-clj lists the rules and
 --   surfaces it does not have yet in its own repository, in
 --   specs/STATUS.md; a skilj instance on the same database keeps serving
 --   those, since the tables are the same.
@@ -2849,7 +2849,7 @@ default SystemCreator skilj = { }
 --     refused.
 -- A payload's stored text writes its numbers the same way, so the same
 -- payload is the same text whichever implementation wrote it. (This is
--- what serde_json writes with exact float parsing; skilj-clojure checks it
+-- what serde_json writes with exact float parsing; skilj-clj checks it
 -- against recorded serde_json output.)
 --
 -- Two consequences of the list case are worth naming rather than leaving
@@ -5064,7 +5064,7 @@ rule ProcessCommand {
     -- formally specified interface; contract CommandDecider gives it a
     -- signature and nothing more. Whether the implementation expresses
     -- decide() as a trait each command type implements (skilj, in Rust),
-    -- as a function in the command type's declaration (skilj-clojure), or
+    -- as a function in the command type's declaration (skilj-clj), or
     -- as something else again, is
     -- a language and tooling concern this spec deliberately does not reach
     -- into - the same register in which it never says how
