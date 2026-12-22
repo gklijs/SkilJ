@@ -1708,7 +1708,7 @@ async fn notify_guard_skips_pressure_oversized_rejects_aborted_tx_and_keeps_orde
     // 1. Threshold 0.0 skips pg_notify and commits durably with zero notifications.
     let ev_normal = make_event(format!("ntf0_{}", crate::shared::generate_token_id()), 1);
     let mut tx = pool.begin().await.unwrap();
-    let sent = notify_events_appended_on(&mut *tx, &[&ev_normal], "inst-a", 0.0)
+    let sent = notify_payloads_on(&mut *tx, &notify_payloads(&[&ev_normal], "inst-a"), 0.0)
         .await
         .unwrap();
     assert!(!sent, "threshold=0.0 must skip pg_notify");
@@ -1723,7 +1723,7 @@ async fn notify_guard_skips_pressure_oversized_rejects_aborted_tx_and_keeps_orde
     // 2. Oversized (>= 8000 byte) payload skips pg_notify without 22023 and commits durably.
     let ev_big = make_event("x".repeat(8100), 2);
     let mut tx = pool.begin().await.unwrap();
-    let sent = notify_events_appended_on(&mut *tx, &[&ev_big], "inst-a", 0.80)
+    let sent = notify_payloads_on(&mut *tx, &notify_payloads(&[&ev_big], "inst-a"), 0.80)
         .await
         .unwrap();
     assert!(sent, "oversized payload is skipped cleanly in Rust");

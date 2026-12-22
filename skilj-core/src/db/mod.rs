@@ -166,22 +166,6 @@ pub(in crate::db) const NOTIFY_QUEUE_USAGE_THRESHOLD: f64 = 0.80;
 /// SQLSTATE `22023`; skip them in Rust before invoking `pg_notify`.
 pub(in crate::db) const MAX_NOTIFY_PAYLOAD_BYTES: usize = 8000;
 
-/// Emits `skilj_events` notifications for `events` on `executor`, guarded
-/// by `pg_notification_queue_usage() < queue_usage_threshold`.
-///
-/// Returns `Ok(true)` when the notifications were sent (or there were none
-/// left after filtering oversized payloads) and `Ok(false)` when skipped due
-/// to queue pressure.
-pub(in crate::db) async fn notify_events_appended_on<'e>(
-    executor: impl sqlx::PgExecutor<'e>,
-    events: &[&Event],
-    origin_instance_id: &str,
-    queue_usage_threshold: f64,
-) -> crate::error::Result<bool> {
-    let payloads = notify_payloads(events, origin_instance_id);
-    notify_payloads_on(executor, &payloads, queue_usage_threshold).await
-}
-
 /// One `skilj_events` payload per event, leaving out (with a warning) any
 /// that PostgreSQL would refuse for its size.
 pub(in crate::db) fn notify_payloads(events: &[&Event], origin_instance_id: &str) -> Vec<String> {
@@ -208,7 +192,11 @@ pub(in crate::db) fn notify_payloads(events: &[&Event], origin_instance_id: &str
 }
 
 /// Sends already built `skilj_events` payloads on `executor` in one
-/// statement - see [`notify_events_appended_on`].
+/// statement, guarded by `pg_notification_queue_usage() <
+/// queue_usage_threshold`.
+///
+/// Returns `Ok(true)` when the notifications were sent (or there were none)
+/// and `Ok(false)` when skipped due to queue pressure.
 pub(in crate::db) async fn notify_payloads_on<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     payloads: &[String],
