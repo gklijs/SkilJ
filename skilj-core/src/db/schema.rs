@@ -1843,8 +1843,16 @@ pub async fn ensure_deadline_cursors_table<'e>(
 /// `wait_until_caught_up`), rolled up as the `MIN(caught_up_to)` across
 /// a projection's own partition rows every tick. `DEFAULT -1` matches
 /// `projection_state.as_of_sequence`'s own "nothing folded yet"
-/// convention. Same `impl PgExecutor`/`CREATE TABLE IF NOT EXISTS`
-/// treatment as every sibling `ensure_*_table` function here - see
+/// convention. `partition_count` records the `Projection::PARTITION_COUNT`
+/// the writing instance used, so `catch_up_partitioned_projection` can
+/// detect a rolling deploy running a different count and refuse to trust
+/// watermarks advanced under a different key→partition mapping (see that
+/// function's own doc comment for the full safety argument). `NULL` for
+/// rows written before this column existed — treated as "count unknown,
+/// trust it" so a deploy of this fix onto an already-provisioned context
+/// with no count change is a no-op. Same `impl PgExecutor`/`CREATE TABLE
+/// IF NOT EXISTS` + `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` treatment
+/// as every sibling `ensure_*_table` function here - see
 /// `ensure_idempotency_keys_table`'s own doc comment for the full
 /// "brand-new bounded context vs. patching an already-provisioned one"
 /// story.
@@ -1853,14 +1861,22 @@ pub async fn ensure_projection_partition_progress_table<'e>(
     bounded_context: &str,
 ) -> crate::error::Result<()> {
     let schema = schema_ident(bounded_context);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE IF NOT EXISTS {schema}.projection_partition_progress (
             projection_name TEXT NOT NULL REFERENCES {schema}.projections (name),
             partition_index INT NOT NULL,
             caught_up_to BIGINT NOT NULL DEFAULT -1,
+            partition_count INT,
             updated_at TIMESTAMPTZ NOT NULL,
             PRIMARY KEY (projection_name, partition_index)
-        )"
+        );
+        {patch}",
+        patch = add_columns_patch(
+            &schema,
+            "projection_partition_progress",
+            &["partition_count"],
+            format!("ALTER TABLE {schema}.projection_partition_progress ADD COLUMN IF NOT EXISTS partition_count INT")
+        )
     )))
     .execute(executor)
     .await?;
@@ -1877,7 +1893,10 @@ pub async fn ensure_projection_partition_progress_table<'e>(
 /// a snapshot's own partition rows every tick), the identical relation
 /// `projections.caught_up_to`/`projection_partition_progress` already
 /// has. `DEFAULT -1` matches `snapshots.as_of_sequence`'s own "nothing
-/// folded yet" convention. No `REFERENCES` clause, unlike the
+/// folded yet" convention. `partition_count` records the writing
+/// instance's `Snapshot::PARTITION_COUNT` for the identical mismatch-
+/// detection purpose `ensure_projection_partition_progress_table`'s own
+/// doc comment describes. No `REFERENCES` clause, unlike the
 /// `Projection` twin - `snapshots` has no backing registration table to
 /// reference, so there's nothing to foreign-key against and no
 /// table-creation-ordering constraint here.
@@ -1886,14 +1905,22 @@ pub async fn ensure_snapshot_partition_progress_table<'e>(
     bounded_context: &str,
 ) -> crate::error::Result<()> {
     let schema = schema_ident(bounded_context);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE IF NOT EXISTS {schema}.snapshot_partition_progress (
             snapshot_name TEXT NOT NULL,
             partition_index INT NOT NULL,
             caught_up_to BIGINT NOT NULL DEFAULT -1,
+            partition_count INT,
             updated_at TIMESTAMPTZ NOT NULL,
             PRIMARY KEY (snapshot_name, partition_index)
-        )"
+        );
+        {patch}",
+        patch = add_columns_patch(
+            &schema,
+            "snapshot_partition_progress",
+            &["partition_count"],
+            format!("ALTER TABLE {schema}.snapshot_partition_progress ADD COLUMN IF NOT EXISTS partition_count INT")
+        )
     )))
     .execute(executor)
     .await?;

@@ -725,7 +725,11 @@ pub trait Projection {
     /// registration/admin-visible surface, the identical treatment
     /// `OWNER_TAG_KEY`/`REQUIRES_CAPABILITY` above already get: it's a pure
     /// work-distribution detail, invisible to what `project()` actually
-    /// folds, so changing it between deploys needs no rebuild (unlike
+    /// folds. Changing it between deploys needs no rebuild: the writing
+    /// instance's count is recorded alongside each partition watermark
+    /// row, and `catch_up_partitioned_projection` detects a mismatch and
+    /// resets the inherited watermarks to `parent_caught_up` before any
+    /// rollup advance, forcing a re-fold under the new mapping (unlike
     /// `schema`/`consumed_event_types`/`sync`, which change what gets
     /// folded - see `register_projection`'s own rebuild-trigger logic).
     /// Meaningful only for `sync() == false`; inert (never validated
