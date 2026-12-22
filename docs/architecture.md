@@ -10129,7 +10129,7 @@ A `ParkedDelivery` stores the request its redrive will resubmit (`request_json`)
 
   The stored row is untouched, and a redrive submits it in full.
 - **`db::parked_delivery_visible_to`**: an unscoped grant sees every row. A scoped one sees a row when the payload's owner tag, derived with the type's own tag mappings as a stored record's would be, equals its scope. A type that declares no owner tag is unowned and visible, as its events are to `queryEvents`. A row whose type can't be resolved fails closed.
-- **`parkedDeliveries`** fills its page from as many stored pages as that takes, skipping rows the grant can't see, so a short page still means the end. `retryParkedDelivery` and `discardParkedDelivery` answer `ParkedDelivery_not_found` for a row the grant can't see, before any lock, redrive or delete. All three render what they return.
+- **`parkedDeliveries`** filters scoped rows directly in SQL (§275), so a short page still means the end. `retryParkedDelivery` and `discardParkedDelivery` answer `ParkedDelivery_not_found` for a row the grant can't see, before any lock, redrive or delete. All three render what they return.
 
 Test: `parked_requests_are_masked_and_scoped_per_caller` (`skilj/tests/parked_deliveries_graphql.rs`). The command `Admit` has a sensitive `ssn` (subject `patient_id`), a private `notes` and owner tag `company`. Three rows are parked: acme and globex rows for `Admit`, and an acme row for a command type that no longer exists.
 - A plain Admin sees all three, with `ssn` and `notes` `null` and the third row's payload `null`.
