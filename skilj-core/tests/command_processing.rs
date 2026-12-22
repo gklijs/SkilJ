@@ -813,8 +813,7 @@ fn consistency_boundary_is_the_highest_sequence_among_tag_matching_events() {
         event_with_tags(3, vec![tag("account", "B")]),
     ];
 
-    let boundary =
-        event_store::consistency_boundary(&events, &[tag("account", "A")]);
+    let boundary = event_store::consistency_boundary(&events, &[tag("account", "A")]);
 
     assert_eq!(boundary, Some(2));
 }
@@ -836,8 +835,7 @@ fn consistency_boundary_is_none_when_no_consistency_tags_are_given() {
 fn consistency_boundary_is_none_when_nothing_has_matched_the_given_tags_yet() {
     let events = vec![event_with_tags(0, vec![tag("account", "B")])];
 
-    let boundary =
-        event_store::consistency_boundary(&events, &[tag("account", "A")]);
+    let boundary = event_store::consistency_boundary(&events, &[tag("account", "A")]);
 
     assert_eq!(boundary, None);
 }
@@ -992,20 +990,16 @@ fn a_full_dcb_scenario_uses_real_derive_tags_output_not_hand_built_fixtures() {
 
     let consistency_tags_a =
         event_store::derive_plain_tags(&ct.tag_mappings, r#"{"account_id":"A"}"#);
-    let boundary = event_store::consistency_boundary(
-        std::slice::from_ref(&prior_event),
-        &consistency_tags_a,
-    );
+    let boundary =
+        event_store::consistency_boundary(std::slice::from_ref(&prior_event), &consistency_tags_a);
 
     assert_eq!(boundary, Some(1));
 
     // A different account's tag doesn't match at all.
     let consistency_tags_b =
         event_store::derive_plain_tags(&ct.tag_mappings, r#"{"account_id":"B"}"#);
-    let boundary_other = event_store::consistency_boundary(
-        std::slice::from_ref(&prior_event),
-        &consistency_tags_b,
-    );
+    let boundary_other =
+        event_store::consistency_boundary(std::slice::from_ref(&prior_event), &consistency_tags_b);
     assert_eq!(boundary_other, None);
 }
 
@@ -1055,10 +1049,7 @@ fn null_tags_do_not_create_a_default_boundary_but_remain_explicitly_queryable() 
     assert_eq!(event_store::consistency_boundary(&events, &tags), Some(1));
     let only_null = vec![null.clone()];
     assert!(event_store::effective_query(&[], &only_null).is_empty());
-    assert_eq!(
-        event_store::consistency_boundary(&events, &only_null),
-        None
-    );
+    assert_eq!(event_store::consistency_boundary(&events, &only_null), None);
     let explicit = vec![skilj_core::shared::QueryItem {
         event_types: vec![],
         tags: only_null,
