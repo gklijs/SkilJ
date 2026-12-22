@@ -268,8 +268,15 @@ fn create_system_event_fire_once_collapses_a_backlog_to_its_tail() {
     let mut fired = Vec::new();
     for occurrence in [timestamp(1001), timestamp(1002), timestamp(1003)] {
         let et = scheduled_event_type(MissedOccurrencePolicy::FireOnce, position, None);
-        let result =
-            event_store::try_create_system_event(&et, occurrence, now, 0, || "{}".to_string(), no_key).unwrap();
+        let result = event_store::try_create_system_event(
+            &et,
+            occurrence,
+            now,
+            0,
+            || "{}".to_string(),
+            no_key,
+        )
+        .unwrap();
         if let Some((event, new_position)) = result {
             fired.push((event.sequence, new_position));
         }
@@ -288,8 +295,15 @@ fn create_system_event_skip_fires_nothing_for_a_backlog() {
     let now = timestamp(1003);
     for occurrence in [timestamp(1001), timestamp(1002), timestamp(1003)] {
         let et = scheduled_event_type(MissedOccurrencePolicy::Skip, position, None);
-        let result =
-            event_store::try_create_system_event(&et, occurrence, now, 0, || "{}".to_string(), no_key).unwrap();
+        let result = event_store::try_create_system_event(
+            &et,
+            occurrence,
+            now,
+            0,
+            || "{}".to_string(),
+            no_key,
+        )
+        .unwrap();
         assert!(
             result.is_none(),
             "occurrence {occurrence:?} must not fire under skip"
