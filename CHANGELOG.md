@@ -621,6 +621,14 @@ README.md, "Status and stability").
 
 ### Documentation
 
+- `specs/skilj.allium` is now the specification of both implementations,
+  skilj and skilj-clojure, which share one database layout. Its Rust- and
+  library-specific wording is neutral: "compiled into the binary" is
+  "declared in the application's code", and so on. A new *Implementations*
+  section in its header states the shared-database contract and that
+  releases keep step. The text a numeric tag value becomes is now an exact
+  rule in the `derive_tags` contract instead of "what serde_json writes".
+  No rule changed.
 - Every public item of `skilj-graphql`, `skilj-bridge` and `skilj-codegen` is documented, and
   those crates now fail CI on an undocumented one, as the other library crates already did.
   Every crate takes its lints from the workspace's `[workspace.lints]`, which adds two clippy

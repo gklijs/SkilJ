@@ -1,15 +1,18 @@
 -- allium: 3
 -- skilj.allium
 
--- Scope: SkilJ, a Rust library for building event-sourced, DDD-style
---   applications backed by a single shared Postgres database, exposing
+-- Scope: SkilJ, a library for building event-sourced, DDD-style
+--   applications backed by a single shared Postgres database (implemented
+--   in Rust as skilj and in Clojure as skilj-clojure - see Implementations
+--   below), exposing
 --   two clearly separated callers: a GraphQL surface for admin and
 --   website consumers, and a REST surface for machine callers.
 -- Includes: Bounded contexts, Commands, Events and their possible
 --   origins, Command/Event type registration with JSON-Schema payload
 --   definitions, the admin bounded context that registers other bounded
 --   contexts and their types, projections built from events - registered
---   from the compiled binary the same way event and command types are,
+--   from the running application's own declarations the same way event
+--   and command types are,
 --   updated asynchronously by default with an opt-in synchronous mode,
 --   and queried over GraphQL as richly-typed fields with an optional
 --   read-your-writes wait - raw event stream subscriptions with
@@ -156,6 +159,29 @@
 --     occurrences) for one entity and calls no external system, so it is
 --     a timer for a decision, not an orchestration of a process.
 -- Dependencies: none yet
+-- Implementations: two libraries implement this specification against the
+--   same Postgres layout: skilj, in Rust, and skilj-clojure, in Clojure.
+--   The database is the contract between them. Both may serve one
+--   database at once - different bounded contexts, or the same one - and
+--   an application may move from either to the other with its data as it
+--   is. Releases keep step: a skilj-clojure release with a version number
+--   is compliant with the skilj release of that number before it ships.
+--   Nothing in the rules below differs between the two; where an
+--   implementation does not yet have a rule or surface, it lists it as a
+--   gap rather than the rule being specified differently.
+--
+--   "Deployed declaration" and "declared in code" are the same idea in
+--   both: what the running application itself declares, as opposed to
+--   registered state in the database. In skilj it is compiled Rust - types
+--   implementing EventType, CommandType and Projection, decide() as a
+--   trait method. In skilj-clojure it is data and functions handed to the
+--   library at start: maps naming each type, with decide, project and keys
+--   as functions.
+--
+--   skilj implements all of it. skilj-clojure lists the rules and
+--   surfaces it does not have yet in its own repository, in
+--   specs/STATUS.md; a skilj instance on the same database keeps serving
+--   those, since the tables are the same.
 
 ------------------------------------------------------------
 -- Value Types
@@ -464,7 +490,7 @@ value CommandDecision {
 -- The two sides of a decision. A command type's own code implements
 -- decide() and returns a CommandDecision; the library takes that decision and
 -- turns it into the stored command and events, or into a rejection:
--- skilj-core's process_command takes the decision as an argument.
+-- An implementation's command processing takes the decision as an argument.
 contract CommandDecider {
     decide: (command_type: CommandType, payload: String, matching_events: List<Event>, now: Timestamp) -> CommandDecision
 
@@ -543,8 +569,9 @@ value EncryptedPayload {
 -- The two directions of field encryption, both black boxes to the rules (see
 -- the protect_sensitive_fields note above the rules). The rules write
 -- protect_sensitive_fields(type, payload) for the fields that type declares.
--- skilj-core's reveal_sensitive_fields takes the protected payload's string
--- and a key lookup rather than this value, which is the same information:
+-- An implementation's reveal_sensitive_fields may take the protected
+-- payload's string and a key lookup rather than this value, which is the
+-- same information:
 -- encryption_keys names the keys that lookup finds.
 contract SensitiveFieldProtection {
     protect_sensitive_fields: (sensitive_fields: Set<SensitiveField>, payload: String) -> EncryptedPayload
@@ -765,7 +792,7 @@ entity BoundedContext {
     -- becomes its own the instant it is registered
 
     dispatch_template: String?
-                                            -- the name of the context whose compiled
+                                            -- the name of the context whose deployed
                                             -- declarations serve this one's decide() and
                                             -- project(), set once at
                                             -- creation by CreateBoundedContextFromTemplate and
@@ -779,17 +806,17 @@ entity BoundedContext {
                                             -- template is deleted (see rule
                                             -- DeleteBoundedContext), because there is then
                                             -- nothing left to resync from. dispatch_template
-                                            -- is how a running process finds the compiled
+                                            -- is how a running process finds the declared
                                             -- code for a tenant whose name it never saw when
-                                            -- it was built: a tenant's name is chosen at
-                                            -- runtime, while a `.bounded_context(name)` declaration is compiled under
-                                            -- the template's name.
+                                            -- it was deployed: a tenant's name is chosen at
+                                            -- runtime, while the application declares a
+                                            -- bounded context's code under the template's name.
                                             -- Deleting the template must not silently stop the
                                             -- tenant from deciding or projecting, so this link
                                             -- is never cleared - not by deletion, archival or
                                             -- anything else. It names the template's
                                             -- declaration, not the template's row, so a
-                                            -- process resolves it from its own compiled maps
+                                            -- process resolves it from its own declarations
                                             -- rather than from current registered state.
                                             --
                                             -- A process that carries no declaration for this
@@ -966,7 +993,7 @@ variant SystemCreator : ContextCreator
 -- AuthoriseCommandTrigger for a command's - at authorisation, before
 -- ProcessCommand and decide() ever see it, which is the same boundary
 -- crossing the two event rules check at. A payload produced by a bounded
--- context's own compiled-in code carries the same obligation but is not
+-- context's own declared code carries the same obligation but is not
 -- re-checked at runtime: see decide()'s EventSpec payloads in
 -- ProcessCommand, and scheduled_payload in the note above rule
 -- CreateSystemEvent.
@@ -1011,8 +1038,8 @@ entity CommandType {
     -- owner scoping reads.
     --
     -- Unlike every field above, this is not registration state. It is
-    -- part of the deployed declaration: compiled into the instance
-    -- alongside decide() and read from the same build, the register the
+    -- part of the deployed declaration: declared in the instance's code
+    -- alongside decide() and read from the same deployed version, the register the
     -- summary behind surface SnapshotInspection and decide() itself are
     -- in. RegisterCommandType neither takes nor stores it, so it is never
     -- compared across registrations and is not additive-only. Two
@@ -1090,7 +1117,7 @@ entity CommandType {
     rest_trigger_allowed: Boolean
     required_role: String?           -- an optional Role.name a GraphQL caller must hold in
                                       -- addition to its write-level grant (the
-                                      -- #[requires_role] attribute). Deployed declaration,
+                                      -- command type's declared required role). Deployed declaration,
                                       -- not registration state: it is not persisted and
                                       -- cannot be changed by RegisterCommandType. It gates
                                       -- submission only; approval has its own policy.
@@ -1163,7 +1190,7 @@ entity CommandProposal {
 -- Per-entity deadlines (docs/architecture.md §46, §115, §212, §213): a
 -- reaction to one committed event schedules a one-shot or recurring
 -- command for one entity, cancellable by tag before it fires. It is a
--- Rust-only plugin, not a wire surface: decide() stays pure and a
+-- plugin declared in the application's code, not a wire surface: decide() stays pure and a
 -- background poller performs the write. One row per occurrence, not one
 -- mutating row, so a cancel matches pending rows by their tags and ends
 -- the chain naturally.
@@ -1206,8 +1233,8 @@ entity Deadline {
 
 -- A cross-context route (docs/architecture.md §36): one bounded context's
 -- committed events turned into another's commands, with no external
--- system in between. Like a deadline it is a Rust-only plugin: the route
--- is compiled, its cursor is durable, and a background poller performs
+-- system in between. Like a deadline it is a plugin declared in code: the
+-- route is part of the deployed application, its cursor is durable, and a background poller performs
 -- the write. The target command is submitted under the route's own client
 -- id and an idempotency key derived from the source event, so a crash
 -- between commit and cursor advance does not run it twice.
@@ -1779,7 +1806,7 @@ entity RoleAccessMapping {
 -- become blind - its values are stored in the clear. A key's blindness
 -- never changes afterwards.
 --
--- The normalizer and the root key are compiled and configured, not
+-- The normalizer and the root key are declared in code and configured, not
 -- stored, so only the version and a fingerprint of the derived key chain
 -- are compared. key_fingerprint is the hex HMAC-SHA256 of an empty
 -- message under a key derived from the root with a fixed label, chained
@@ -2060,7 +2087,7 @@ entity Projection {
     schema: String              -- JSON Schema describing the queryable fields this projection
                                  -- answers with, in exactly the same register as
                                  -- EventType.schema and CommandType.schema: a black box to this
-                                 -- spec, derived from the Rust projection definition. It is what
+                                 -- spec, derived from the projection's declaration in code. It is what
                                  -- the GraphQL type for this projection is generated from, so a
                                  -- projection is introspectable and a client (a mobile app, say)
                                  -- consumes a real, typed subset of the graph rather than
@@ -2070,8 +2097,8 @@ entity Projection {
                                  -- registration exactly as an event or command type's schema is
                                  -- (see the note above RegisterEventType)
 
-    -- Which EventTypes feed this projection. Known at compile time,
-    -- derived from the Rust projection definition the same way
+    -- Which EventTypes feed this projection. Known from the deployed
+    -- declaration before any event is processed, derived from it the same way
     -- EventType/CommandType schemas are, and reconciled here by
     -- RegisterProjection. Knowing it statically is what lets an event
     -- being created inline find exactly the sync projections it must
@@ -2080,9 +2107,9 @@ entity Projection {
 
     -- The capability a grant must hold to query this projection at all, or
     -- null for one anybody with read access may query. Declared by the
-    -- Rust projection definition and reconciled here by RegisterProjection
+    -- projection's declaration in code and reconciled here by RegisterProjection
     -- like schema, so an admin can read it back (CapabilityOverview) -
-    -- unlike the compiled-only team requirement it replaces. Covers the
+    -- unlike the code-only team requirement it replaces. Covers the
     -- projection whole rather than one instance of it, and composes with
     -- the owner dimension: a projection may require both, and a query
     -- must satisfy both. A change takes effect on the next query; it
@@ -2221,10 +2248,10 @@ entity ProjectionRebuild {
     }
 }
 
--- A summary: the compiled, deployed definition of one fold that a command
+-- A summary: the deployed definition of one fold that a command
 -- type can read through a snapshot item (see QueryItemMapping.snapshot
 -- and the ProcessCommand note on summaries). It is not registration state
--- and no rule creates one: an instance's binary declares it beside the
+-- and no rule creates one: an instance's code declares it beside the
 -- decide() that reads it, exactly as CommandType.consistency_query is
 -- deployed. What is state here is SummaryState below, one row per folded
 -- tag value, which may be persisted and caught up in the background or
@@ -2795,6 +2822,34 @@ default SystemCreator skilj = { }
 -- multiplying the ways to be absent would multiply the states a
 -- consistency boundary or filter has to address.
 --
+-- A tag value is text, and which text a scalar becomes is part of the
+-- contract, not of any JSON library: implementations sharing a database
+-- must derive the same tag from the same payload, or their consistency
+-- boundaries stop meeting. A string is its own text; a boolean is "true"
+-- or "false". A number is taken from its JSON literal:
+--   - An integer literal (no fraction, no exponent) within the range of
+--     signed or unsigned 64-bit integers is its digits, a leading "-" for
+--     a negative one. "-0" is the float -0.0.
+--   - Any other literal is read as the nearest binary64 value (correctly
+--     rounded, ties to even) and written with the fewest significant
+--     digits that read back as that value (correctly rounded when several
+--     qualify). With those digits d1..dn and the decimal point after
+--     position k (the value is 0.d1..dn x 10^k):
+--       * a whole number below 10^16 (n <= k <= 16) is the digits, k - n
+--         zeros and ".0": 1e2 -> "100.0", 1e15 -> "1000000000000000.0";
+--       * any other value with 0 < k <= 16 is plain: "1.5", "123456789.123";
+--       * a value with -5 < k <= 0 is "0.", -k zeros and the digits:
+--         "0.0001", "0.00001";
+--       * anything else is scientific, "d1.d2..dn" (just "d1" when n = 1),
+--         "e", and k - 1 with a "+" when it isn't negative: 1e16 -> "1e+16",
+--         1.5e-7 -> "1.5e-7", 2e23 -> "2e+23";
+--     zero is "0.0" or "-0.0", and a literal beyond the binary64 range is
+--     refused.
+-- A payload's stored text writes its numbers the same way, so the same
+-- payload is the same text whichever implementation wrote it. (This is
+-- what serde_json writes with exact float parsing; skilj-clojure checks it
+-- against recorded serde_json output.)
+--
 -- Two consequences of the list case are worth naming rather than leaving
 -- to be rediscovered, and both fall out of Event.tags and
 -- Command.consistency_tags already being Set<Tag>:
@@ -2927,7 +2982,7 @@ default SystemCreator skilj = { }
 -- query is a fact a concurrent command can change unseen.
 --
 -- How the implementation serves it - reading the query from the
--- compiled command type, the same place decide() comes from, and serving
+-- declared command type, the same place decide() comes from, and serving
 -- typed items through a per-tag index - is the same register as the
 -- Postgres and indexing notes elsewhere here, and changes nothing above.
 -- A summary (see the ProcessCommand note on it) joins a query as a
@@ -2983,7 +3038,7 @@ default SystemCreator skilj = { }
 --     alike, for every sync projection in the bounded context whose
 --     consumed_event_types include the type of event just created;
 --     caught_up_to advances for every sync projection in that context
---     regardless. Because consumed_event_types is known at compile time
+--     regardless. Because consumed_event_types is known from the deployed declaration
 --     (see Projection), the set to update is resolved statically, with no
 --     runtime discovery. This is deliberate friction, not a fast path:
 --     see Projection.sync.
@@ -3379,7 +3434,7 @@ rule CreateDirectEvent {
 -- genuine, correctly stamped SystemTriggered event of that type in that
 -- bounded context; the bounded context owns what the event says. It is
 -- registered the same way the rest of a bounded context's plugged-in code
--- is - compiled into the running binary alongside the schedule that fires
+-- is - declared in the running application alongside the schedule that fires
 -- it (see the note above RegisterEventType) - so nothing new carries it in.
 -- Like next_sequence and generate_token_secret, and unlike valid_filters,
 -- it is not expected to return the same thing on every call: the
@@ -3391,7 +3446,7 @@ rule CreateDirectEvent {
 -- differs is where it lands. A caller's payload is checked at the boundary
 -- it crosses, because it arrives from outside; this one crosses no
 -- boundary, so the obligation rests on the bounded context's own
--- compiled-in code rather than on a guard in this rule - exactly as it does
+-- declared code rather than on a guard in this rule - exactly as it does
 -- for the EventSpec payloads decide() returns, which ProcessCommand does
 -- not re-check either.
 --
@@ -4219,8 +4274,8 @@ rule QueryProjection {
         -- may optionally declare which tag key names its "owner"
         -- dimension - "customer", say, or "tenant". That declaration is
         -- deliberately not a field on entity Projection and has no
-        -- registration or admin-visible surface anywhere: it is compiled,
-        -- deployed configuration only, the same register the summary
+        -- registration or admin-visible surface anywhere: it is deployed
+        -- configuration declared in code only, the same register the summary
         -- behind surface SnapshotInspection is drawn from (see the
         -- guidance above ProcessCommand's decide() call) and the same
         -- register in which this spec never says what project() folds or
@@ -4261,7 +4316,7 @@ rule QueryProjection {
         -- Unlike the owner tag key just above, the requirement is
         -- registered and admin-readable, because who may hold it is admin
         -- data (RoleAccessMapping.capabilities) and an admin needs to see
-        -- what a name gates. It replaces the earlier compiled-only team
+        -- what a name gates. It replaces the earlier code-only team
         -- requirement, which matched Role.name exactly and so needed every
         -- member's Role to carry one shared name.
         --
@@ -4594,7 +4649,7 @@ rule AuthoriseCommandSubmission {
     requires: valid_payload(command_type.schema, payload)
 
     -- A type may name one Role that a GraphQL submitter must hold on top
-    -- of its grant (#[requires_role], docs/architecture.md §1.3.1). This
+    -- of its grant (its declared required role, docs/architecture.md §1.3.1). This
     -- is a second gate, not a substitute for the grant; it is deployed
     -- declaration, so it is checked live and never registered.
     requires:
@@ -5006,8 +5061,9 @@ rule ProcessCommand {
     -- Resolved: that plugin boundary's behaviour stays prose here, not a
     -- formally specified interface; contract CommandDecider gives it a
     -- signature and nothing more. Whether the implementation expresses
-    -- decide() as a Rust trait each bounded context implements, as a
-    -- closure registered per command type, or as something else again, is
+    -- decide() as a trait each command type implements (skilj, in Rust),
+    -- as a function in the command type's declaration (skilj-clojure), or
+    -- as something else again, is
     -- a language and tooling concern this spec deliberately does not reach
     -- into - the same register in which it never says how
     -- protect_sensitive_fields encrypts, or how next_sequence takes its
@@ -5065,7 +5121,7 @@ rule ProcessCommand {
     requires: decision.accepted = true
 
     -- Every event an accepted decision names is a registered type of this
-    -- command's own bounded context. decide() is compiled code and can
+    -- command's own bounded context. decide() is application code and can
     -- still name a type the deploy forgot to register, or one from another
     -- context; committing it would make an event whose EventType the
     -- context does not hold, breaking both EventTagsMatchDeclaredMappings
@@ -5446,8 +5502,9 @@ rule ListCommandProposals {
         -- other owners' rows or historical statuses (docs/architecture.md §275).
         -- Un-tenanted types (owner_tag_key = null) stay visible; re-registering
         -- owner_tag_key takes effect immediately on stored proposals, and JSON
-        -- numeric scalars follow serde_json formatting (e.g. 1e2 -> "100.0",
-        -- matching event derivation and write-time check_plain_owner_scope).
+        -- numeric scalars become tag text by the derive_tags number rule
+        -- (e.g. 1e2 -> "100.0"), matching event derivation and write-time
+        -- check_plain_owner_scope.
 }
 
 rule ExpireCommandProposals {
@@ -6324,7 +6381,7 @@ rule QueryEvents {
         --
         -- What differs from the projection half is where the owner
         -- dimension is declared and where the owner value is read. A
-        -- projection's owner tag key is compiled, deployed configuration
+        -- projection's owner tag key is deployed configuration declared in code
         -- with no registration surface at all; an event type's is
         -- registered state an admin submits and this library validates -
         -- EventType.owner_tag_key, checked against the type's own
@@ -6660,8 +6717,8 @@ rule ArchiveBoundedContext {
 --
 -- The tenant keeps its dispatch_template name as well. Clearing the
 -- resync link must not also leave the tenant with no decider once its
--- template row is gone: the template's compiled declarations are still in
--- the running binary, and the tenant resolves them by that name (see
+-- template row is gone: the template's declarations are still in
+-- the running application, and the tenant resolves them by that name (see
 -- BoundedContext.dispatch_template). So the ensures below clears template
 -- and only template; dispatch_template is never written after creation.
 -- A process that does not carry the named declaration answers as it does
@@ -7039,8 +7096,8 @@ rule ApplyTemplateRegistrations {
 -- RegisterEventType, RegisterCommandType and RegisterProjection below are
 -- idempotent upserts, meant to be driven by a startup reconciliation
 -- loop: the running instance discovers the EventType/CommandType/
--- Projection definitions compiled into its own binary (derived from the
--- Rust type and projection definitions themselves - a black box here, the
+-- Projection definitions declared in its own code (derived from the
+-- application's type and projection declarations themselves - a black box here, the
 -- same as decide() and protect_sensitive_fields) and registers each one
 -- against its bounded context. Re-registering an unchanged shape is a
 -- no-op, so the loop can run on every startup, and on every instance:
@@ -7386,7 +7443,7 @@ rule ApplyTemplateRegistrations {
 -- GraphQL type name: it starts with a letter or underscore, contains only
 -- letters, digits and underscores, and is at most 100 characters. It is a
 -- black box in the same register as valid_bounded_context_name. Unlike a
--- bounded context name, case is preserved - existing Rust declarations are
+-- bounded context name, case is preserved - existing declarations are
 -- PascalCase - so the check constrains shape, not case.
 --
 -- Registration is also where the two REST opt-ins are set:
@@ -7434,10 +7491,10 @@ rule ApplyTemplateRegistrations {
 -- the ones still owed.
 
 -- Rolling deploys and startup reconciliation. The loop above is also what
--- makes an older binary meet a newer registration - a rollback, or an
+-- makes an older deployed version meet a newer registration - a rollback, or an
 -- instance still on the old version restarting mid-rollout. Applying it
 -- as an ordinary registration would narrow the stored registration back
--- to what the older binary declares: an older schema, a dropped tag
+-- to what the older version declares: an older schema, a dropped tag
 -- mapping, and, worst, a dropped sensitive field, private field or owner
 -- tag key - turning off encryption, redaction or owner scoping for every
 -- instance, the newer ones included. Startup registration is therefore
@@ -7782,7 +7839,7 @@ rule RegisterCommandType {
 --
 -- Staging is idempotent the same way registration is: a non-trivial change
 -- with a pending rebuild already staged overwrites that pending row rather
--- than accumulating rows, so redeploying the same binary stages the same
+-- than accumulating rows, so redeploying the same version stages the same
 -- definition once. A non-trivial change arriving while a rebuild is
 -- already building leaves that build strictly alone - it runs to
 -- completion and promotion under the definition it was triggered with -
@@ -8053,7 +8110,7 @@ rule RebuildProjection {
     let staged = ProjectionRebuild{projection: projection, status: pending}
 
     -- Nothing staged is a rejection, not a silent no-op: an admin calling
-    -- this expects a replay to start, and when the running binary declares
+    -- this expects a replay to start, and when the running application declares
     -- exactly what the projection already serves there is nothing to
     -- replay. The same treatment RevokeToken gives an already-revoked
     -- token. A rebuild already building is not a second trigger either -
@@ -8093,10 +8150,10 @@ rule RebuildProjection {
 --
 -- Discarding is a decision about now, not a standing refusal. Against an
 -- active context the next deploy declaring that same definition stages it
--- again, and correctly so - the running binary still says that is what the
+-- again, and correctly so - the running application still says that is what the
 -- projection should be. What a discard buys is that the staged row and the
 -- replay it implies stop waiting on an admin who has already decided
--- against them; it does not overrule what the binary declares.
+-- against them; it does not overrule what the application declares.
 
 rule DiscardProjectionRebuild {
     when: DiscardProjectionRebuild(access_mapping, projection)
@@ -8639,7 +8696,7 @@ rule RevokeToken {
 -- section.
 --
 -- Owning the bootstrap in the library rather than leaving it to the
--- consuming application, a migration script or a separate CLI binary is
+-- consuming application, a migration script or a separate CLI tool is
 -- the point rather than a convenience: it is what keeps Role's schema
 -- entirely internal to SkilJ, with no raw SQL and no internal write path
 -- handed to consumers just to get started. CreateSuperadmin is modelled as
@@ -10582,7 +10639,7 @@ surface ProjectionQuery {
         -- Folds and summaries receive stored ciphertext. Decrypt only on
         -- read, for can_read_sensitive or an external_subject matching the
         -- instance key, and only within the projection's explicitly declared
-        -- subject namespace (Rust Projection::SUBJECT_KEY). The instance key
+        -- subject namespace (the projection's declared subject key). The instance key
         -- is the subject value; other namespaces with that value are never
         -- tried. An absent declaration leaves all state encrypted, including
         -- for can_read_sensitive. Destroyed keys leave ciphertext. No
@@ -11106,7 +11163,7 @@ surface SnapshotInspection {
         -- own decide() call is itself observable. No context clause:
         -- unlike Event or Projection, the Summary definition is never
         -- created by any rule in this specification - it exists only as
-        -- compiled, deployed configuration (see value Summary), the same
+        -- deployed configuration declared in code (see value Summary), the same
         -- register CommandType.consistency_query itself is drawn from,
         -- with no registration surface of its own and so nothing here for
         -- a context clause to range over. The SummaryState rows it reads
@@ -11187,7 +11244,7 @@ surface CommandSubmission {
         -- whatever the grant's scope holds.
 
     @guarantee RequiredRoleIsAnExtraGate
-        -- A command type may declare one Role name (#[requires_role]);
+        -- A command type may declare one Role name (its required role);
         -- submitting it then requires both the write-level grant and that
         -- exact Role.name. The check is deployed declaration, not
         -- registration state, and never replaces the grant.
@@ -11876,7 +11933,7 @@ surface TypeRegistration {
         -- Projections are reconciled the same way as event and command
         -- types, and belong here for the same reason: a projection's
         -- schema, the event types it consumes and whether it updates
-        -- synchronously are all compiled into the running binary, so the
+        -- synchronously are all declared in the running application, so the
         -- same loop that registers types registers them too. schema_version
         -- advances only when schema itself changed; consumed_event_types
         -- and sync are reconciled to the given values on every call when
@@ -11898,7 +11955,7 @@ surface TypeRegistration {
         -- running one has replayed (caught_up_to). Without it an admin's
         -- only notice that a rebuild is outstanding is having run the
         -- deploy that staged it, and a projection may drift arbitrarily
-        -- far from what its own binary declares unnoticed. Deliberately
+        -- far from what its own application declares unnoticed. Deliberately
         -- coarse, as everywhere else on this track: this establishes that
         -- the pending rebuild is visible and scoped, not how it is paged
         -- or shaped on the wire (see the scope header's exclusions).

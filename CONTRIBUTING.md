@@ -295,8 +295,11 @@ far as a test exercises them, and some aren't checked at all
 - [`specs/skilj.allium`](specs/skilj.allium) is the behavioural
   specification, written in Allium (a spec language/tooling used to
   describe system behaviour independent of any implementation). It
-  describes *what* the system guarantees, independent of the Rust
-  implementation.
+  describes *what* the system guarantees, for both implementations: this
+  one and skilj-clojure, a Clojure library that shares the database layout
+  and keeps a copy of this file. Keep its wording language-neutral. What an application declares in code is
+  "declared in code" or "deployed declaration", not "compiled" or a Rust
+  type name.
 - [`docs/architecture.md`](docs/architecture.md) explains *how* the
   spec is realised in Rust - crate boundaries, design decisions, and
   the reasoning behind them.
@@ -304,8 +307,10 @@ far as a test exercises them, and some aren't checked at all
 If your change affects observable system behaviour (a new rule, a
 changed guarantee, a new surface), please update `specs/skilj.allium`
 alongside the code, and run `allium check` against it if you have the
-Allium CLI installed. Changes that are pure implementation detail
-(refactors, performance work, doc fixes) don't need a spec change.
+Allium CLI installed. A spec change is one skilj-clojure has to follow
+before its release of the same version. Changes that are pure
+implementation detail (refactors, performance work, doc fixes) don't need
+a spec change.
 
 ## Pull requests
 
