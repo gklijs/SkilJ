@@ -642,7 +642,7 @@ README.md, "Status and stability").
 ### Documentation
 
 - `specs/skilj.allium` is now the specification of both implementations,
-  skilj and skilj-clojure, which share one database layout. Its Rust- and
+  skilj and skilj-clj, which share one database layout. Its Rust- and
   library-specific wording is neutral: "compiled into the binary" is
   "declared in the application's code", and so on. A new *Implementations*
   section in its header states the shared-database contract and that
