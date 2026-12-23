@@ -204,6 +204,7 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `self_approval_not_allowed` | graphql, rest |  |  |
 | `self_grant_refused` | graphql, rest |  |  |
 | `sensitive_field_tag_overlap` | graphql, rest | `make the tag on the sensitive field blind (TagMapping::blind), or tag the subject field instead` | `skilj-uniqueness#errors` |
+| `sensitive_field_unresolvable` | graphql, rest |  |  |
 | `sensitive_field_without_subject` | graphql, rest |  |  |
 | `sensitive_history_unavailable` | graphql, rest | `decide() can't get this event's decrypted copy: its subject was forgotten or its key is unavailable` | `skilj-uniqueness#the-pattern` |
 | `snapshot_retracted_meanwhile` | graphql, rest | `retry the command: a retraction reached a snapshot it read` | `skilj-uniqueness#correcting-a-value` |
