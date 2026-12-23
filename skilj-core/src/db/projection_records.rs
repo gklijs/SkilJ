@@ -253,9 +253,21 @@ pub(super) struct ProjectionFoldState {
 /// and initializes any absent keys in memory with `default_state_json` at
 /// `as_of_sequence = -1`.
 ///
-/// Replaces dummy `INSERT ... ON CONFLICT DO UPDATE SET state = table.state`
-/// locking so folding an existing key performs one heap write and one WAL record
-/// instead of two (docs/architecture.md §276).
+/// A dummy `INSERT ... ON CONFLICT DO NOTHING` for the keys that have no
+/// row yet runs first, within the same transaction. This restores
+/// first-writer serialization on absent rows that commit `3070b2c`
+/// inadvertently removed: `SELECT ... FOR NO KEY UPDATE` cannot lock a row
+/// that does not exist, so two concurrent first-writers both initialized an
+/// absent key in memory and raced to `write_projection_states`, where the
+/// monotonic `as_of_sequence < EXCLUDED.as_of_sequence` guard is a
+/// stale-overwrite guard, not an update-loss guard — the complete fold
+/// was silently discarded (equal `as_of`) or overwritten by a partial
+/// higher-`as_of` fold. The dummy insert blocks a concurrent first-writer
+/// on the winner's uncommitted row, exactly as the old
+/// `get_or_create_projection_state_for_update`'s `INSERT ... ON CONFLICT
+/// DO UPDATE` did, but with `DO NOTHING` so existing rows incur no
+/// update WAL — the subsequent `SELECT ... FOR NO KEY UPDATE` is what
+/// locks those (docs/architecture.md §276).
 pub(super) async fn lock_projection_states(
     conn: &mut sqlx::PgConnection,
     schema: &str,
@@ -267,6 +279,43 @@ pub(super) async fn lock_projection_states(
     if keys.is_empty() {
         return Ok(std::collections::HashMap::new());
     }
+    let mut sorted_keys = keys.to_vec();
+    sorted_keys.sort_unstable();
+    sorted_keys.dedup();
+
+    // Create-and-serialize absent rows: `ON CONFLICT DO NOTHING` blocks a
+    // concurrent first-writer on this transaction's uncommitted insert, so
+    // the subsequent `SELECT ... FOR NO KEY UPDATE` reads the winner's
+    // committed state and folds on top of it rather than from a stale
+    // in-memory default.
+    if rebuild {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.projection_rebuild_state \
+             (projection_name, status, key, state, as_of_sequence, updated_at) \
+             SELECT $1, 'building', u.key, $2, -1, now() \
+             FROM unnest($3::text[]) AS u(key) \
+             ON CONFLICT (projection_name, status, key) DO NOTHING"
+        )))
+        .bind(projection_name)
+        .bind(default_state_json)
+        .bind(&sorted_keys)
+        .execute(&mut *conn)
+        .await?;
+    } else {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.projection_state \
+             (projection_name, key, state, as_of_sequence, updated_at) \
+             SELECT $1, u.key, $2, -1, now() \
+             FROM unnest($3::text[]) AS u(key) \
+             ON CONFLICT (projection_name, key) DO NOTHING"
+        )))
+        .bind(projection_name)
+        .bind(default_state_json)
+        .bind(&sorted_keys)
+        .execute(&mut *conn)
+        .await?;
+    }
+
     let rows: Vec<(String, i64, String)> = if rebuild {
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT key, as_of_sequence, state FROM {schema}.projection_rebuild_state \
@@ -281,7 +330,7 @@ pub(super) async fn lock_projection_states(
         )))
     }
     .bind(projection_name)
-    .bind(keys)
+    .bind(&sorted_keys)
     .fetch_all(&mut *conn)
     .await?;
 
@@ -1597,6 +1646,102 @@ pub async fn delete_projection_rebuild(
     .bind(projection_name)
     .bind(status)
     .execute(pool)
+    .await?;
+    Ok(())
+}
+
+// --- Partition progress tables ---
+
+/// issue #25's investigation (docs/architecture.md §50/§51) -
+/// one row per `(projection_name, partition_index)` a partitioned async
+/// `Projection` (`Projection::PARTITION_COUNT > 1`) has ever had a
+/// `catch_up_partitioned_projection` tick seed or advance. `caught_up_to`
+/// here is this one partition's own position, distinct from
+/// `projections.caught_up_to` - the latter stays the single external
+/// source of truth (`Projection.caughtUpTo` over GraphQL,
+/// `wait_until_caught_up`), rolled up as the `MIN(caught_up_to)` across
+/// a projection's own partition rows every tick. `DEFAULT -1` matches
+/// `projection_state.as_of_sequence`'s own "nothing folded yet"
+/// convention. `partition_count` records the `Projection::PARTITION_COUNT`
+/// the writing instance used, so `catch_up_partitioned_projection` can
+/// detect a rolling deploy running a different count and refuse to trust
+/// watermarks advanced under a different key→partition mapping (see that
+/// function's own doc comment for the full safety argument). `NULL` for
+/// rows written before this column existed — treated as "count unknown,
+/// trust it" so a deploy of this fix onto an already-provisioned context
+/// with no count change is a no-op. Same `impl PgExecutor`/`CREATE TABLE
+/// IF NOT EXISTS` + `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` treatment
+/// as every sibling `ensure_*_table` function here - see
+/// `ensure_idempotency_keys_table`'s own doc comment for the full
+/// "brand-new bounded context vs. patching an already-provisioned one"
+/// story.
+pub async fn ensure_projection_partition_progress_table<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    bounded_context: &str,
+) -> crate::error::Result<()> {
+    let schema = schema_ident(bounded_context);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE IF NOT EXISTS {schema}.projection_partition_progress (
+            projection_name TEXT NOT NULL REFERENCES {schema}.projections (name),
+            partition_index INT NOT NULL,
+            caught_up_to BIGINT NOT NULL DEFAULT -1,
+            partition_count INT,
+            updated_at TIMESTAMPTZ NOT NULL,
+            PRIMARY KEY (projection_name, partition_index)
+        );
+        {patch}",
+        patch = add_columns_patch(
+            &schema,
+            "projection_partition_progress",
+            &["partition_count"],
+            format!("ALTER TABLE {schema}.projection_partition_progress ADD COLUMN IF NOT EXISTS partition_count INT")
+        )
+    )))
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// `Snapshot`'s own twin of `ensure_projection_partition_progress_table`
+/// just above - one row per `(snapshot_name, partition_index)` a
+/// partitioned `Snapshot` (`Snapshot::PARTITION_COUNT > 1`) has ever had
+/// a `catch_up_partitioned_snapshot` tick seed or advance
+/// (docs/architecture.md §52). `caught_up_to` is this one partition's
+/// own position, distinct from `snapshot_progress.caught_up_to` - the
+/// latter stays the single external rollup (`MIN(caught_up_to)` across
+/// a snapshot's own partition rows every tick), the identical relation
+/// `projections.caught_up_to`/`projection_partition_progress` already
+/// has. `DEFAULT -1` matches `snapshots.as_of_sequence`'s own "nothing
+/// folded yet" convention. `partition_count` records the writing
+/// instance's `Snapshot::PARTITION_COUNT` for the identical mismatch-
+/// detection purpose `ensure_projection_partition_progress_table`'s own
+/// doc comment describes. No `REFERENCES` clause, unlike the
+/// `Projection` twin - `snapshots` has no backing registration table to
+/// reference, so there's nothing to foreign-key against and no
+/// table-creation-ordering constraint here.
+pub async fn ensure_snapshot_partition_progress_table<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    bounded_context: &str,
+) -> crate::error::Result<()> {
+    let schema = schema_ident(bounded_context);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE IF NOT EXISTS {schema}.snapshot_partition_progress (
+            snapshot_name TEXT NOT NULL,
+            partition_index INT NOT NULL,
+            caught_up_to BIGINT NOT NULL DEFAULT -1,
+            partition_count INT,
+            updated_at TIMESTAMPTZ NOT NULL,
+            PRIMARY KEY (snapshot_name, partition_index)
+        );
+        {patch}",
+        patch = add_columns_patch(
+            &schema,
+            "snapshot_partition_progress",
+            &["partition_count"],
+            format!("ALTER TABLE {schema}.snapshot_partition_progress ADD COLUMN IF NOT EXISTS partition_count INT")
+        )
+    )))
+    .execute(executor)
     .await?;
     Ok(())
 }
