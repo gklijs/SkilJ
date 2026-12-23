@@ -97,6 +97,17 @@ pub struct DevAdmin {
 /// safe to run on every start against the same database. Pass the role
 /// to [`SkiljBuilder::reconciliation_role`](crate::SkiljBuilder::reconciliation_role)
 /// so `build()` can register types onto those bounded contexts.
+///
+/// A bounded context that is no longer [`Active`](BoundedContextStatus::Active)
+/// (archived, for instance) is skipped: no grant is created on it, and it
+/// is absent from the returned [`DevAdmin`]'s mappings. `build()` then
+/// reports its types as `skipped_no_access` and succeeds, the same as any
+/// other context the reconciliation role has no grant on. This matches
+/// [`access_control::grant_role_access_mapping`], which refuses to grant
+/// onto a non-active context - without this check `seed_admin` would
+/// silently manufacture a grant the granting rules exist to prevent, and
+/// the next `build()` would fail hard with `bounded_context_archived`
+/// instead of skipping.
 pub async fn seed_admin(
     database_url: &str,
     name: &str,
@@ -142,6 +153,15 @@ pub async fn seed_admin(
         let bounded_context = db::get_bounded_context(&pool, bounded_context)
             .await?
             .ok_or_else(Error::row_not_found)?;
+        if bounded_context.status != BoundedContextStatus::Active {
+            tracing::warn!(
+                bounded_context = %bounded_context.name,
+                status = ?bounded_context.status,
+                "seed_admin skips a non-active bounded context; \
+                 build() will report its types as skipped_no_access",
+            );
+            continue;
+        }
         let mapping = RoleAccessMapping {
             role: role.clone(),
             bounded_context,
