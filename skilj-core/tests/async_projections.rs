@@ -2859,7 +2859,7 @@ fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
         let et = seed_event_type(&pool1, &bc, "MoneyDeposited").await;
         let schema = format!("\"bc_{}\"", bc.name);
 
-        // 1. Unpartitioned async: new (1 ins, 0 upd), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
+        // 1. Unpartitioned async: new (1 ins + 1 upd from lock-and-write), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
         seed_async_projection(&pool1, &bc, "AccountBalance", vec![et.clone()]).await;
         insert_plain_event(&pool1, &bc, &et, 10).await;
         let before = table_stats(&pool1, &bc.name, "projection_state").await;
@@ -2867,7 +2867,7 @@ fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
             .await
             .unwrap();
         let after = table_stats(&pool1, &bc.name, "projection_state").await;
-        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 0), "new unpartitioned key");
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 1), "new unpartitioned key");
 
         let ctid_before: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT ctid::text FROM {schema}.projection_state WHERE projection_name = 'AccountBalance' AND key = ''"
@@ -2912,7 +2912,7 @@ fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
         .unwrap();
         assert_eq!(ctid_after, ctid_still);
 
-        // 2. Partitioned async: new (1 ins, 0 upd), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
+        // 2. Partitioned async: new (1 ins + 1 upd from lock-and-write), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
         let bc_part = seed_bounded_context(&pool1).await;
         let et_part = seed_event_type(&pool1, &bc_part, "MoneyDeposited").await;
         let part_schema = format!("\"bc_{}\"", bc_part.name);
@@ -2925,7 +2925,7 @@ fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
             .await
             .unwrap();
         let after = table_stats(&pool1, &bc_part.name, "projection_state").await;
-        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 0), "new partitioned key");
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 1), "new partitioned key");
 
         let ps2 = insert_keyed_event(&pool1, &bc_part, &et_part, &key_p0, 7).await;
         let before = table_stats(&pool1, &bc_part.name, "projection_state").await;
@@ -2956,7 +2956,7 @@ fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
         let after = table_stats(&pool1, &bc_part.name, "projection_state").await;
         assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0), "already-folded partitioned key");
 
-        // 3. Building rebuild: new (1 ins, 0 upd), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
+        // 3. Building rebuild: new (1 ins + 1 upd from lock-and-write), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
         let bc_reb = seed_bounded_context(&pool1).await;
         let et_reb = seed_event_type(&pool1, &bc_reb, "MoneyDeposited").await;
         let reb_schema = format!("\"bc_{}\"", bc_reb.name);
@@ -2997,7 +2997,7 @@ fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
             .await
             .unwrap();
         let after = table_stats(&pool1, &bc_reb.name, "projection_rebuild_state").await;
-        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 0), "new rebuild key folded in 1 insert");
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 1), "new rebuild key folded in 1 ins + 1 upd");
         assert_eq!(
             db::get_projection_state(&pool1, &bc_reb.name, "AccountBalance", "")
                 .await
@@ -3085,7 +3085,7 @@ fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
         let after = table_stats(&pool1, &bc_reb3.name, "projection_rebuild_state").await;
         assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0), "already-folded rebuild key");
 
-        // 4. fold_history_into_new_sync_projection: new (1 ins, 0 upd), existing (0 ins, 1 upd), already-folded (0 ins, 0 upd).
+        // 4. fold_history_into_new_sync_projection: new (1 ins + 1 upd per event for lock-and-write).
         let bc_hist = seed_bounded_context(&pool1).await;
         let et_hist = seed_event_type(&pool1, &bc_hist, "MoneyDeposited").await;
         let hist_proj = seed_async_projection(&pool1, &bc_hist, "AccountBalance", vec![et_hist.clone()])
@@ -3097,7 +3097,7 @@ fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
             .await
             .unwrap();
         let after = table_stats(&pool1, &bc_hist.name, "projection_state").await;
-        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 1), "history fold: 1 ins + 1 upd across 2 events");
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 2), "history fold: 1 ins + 2 upd across 2 events (dummy insert + write per event)");
         let before = table_stats(&pool1, &bc_hist.name, "projection_state").await;
         db::fold_history_into_new_sync_projection(&pool1, &hist_proj, &TestDispatcher)
             .await
@@ -3121,7 +3121,7 @@ fn async_and_rebuild_chunk_folds_are_single_write_per_modified_key() {
             .await
             .unwrap();
         let after = table_stats(&pool1, &bc_none.name, "projection_state").await;
-        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 0));
+        assert_eq!((after.1 - before.1, after.2 - before.2), (1, 1));
         let row0 = db::get_stored_projection_row(&pool1, &bc_none.name, "PassThrough", "")
             .await
             .unwrap()

@@ -14,7 +14,7 @@ use crate::shared::TagMapping;
 /// (`scoping_tags v1`, `scoping_tags v2`) and this one so older binaries do
 /// not overwrite newer definitions during mixed-version rollouts. v3 writes a
 /// fractional number with the fewest digits that read back as it, as
-/// `event_store::json_number_to_string` does, where v2 used PostgreSQL's
+/// `payload_json::json_number_to_string` does, where v2 used PostgreSQL's
 /// float output.
 const SCOPING_TAGS_MARKER: &str = "scoping_tags v3";
 

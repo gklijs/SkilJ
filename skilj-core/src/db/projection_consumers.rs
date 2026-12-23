@@ -589,14 +589,14 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
 /// fold below still goes through `lock_projection_states` →
 /// `as_of_sequence` guard → `dispatcher.project()` → single-write
 /// `write_projection_states` (`INSERT ... ON CONFLICT DO UPDATE` guarded
-/// by `as_of_sequence < EXCLUDED.as_of_sequence`), so even a hash
-/// disagreement between instances (a theoretical `hashtext` collision, or
-/// a rolling deploy briefly running two different `PARTITION_COUNT`
-/// values) could only ever cause wasted duplicate work, never a
-/// double-fold. Each partition transaction locks `{schema}.projections`
-/// with `FOR SHARE` (allowing concurrent partitions across instances
-/// while still excluding rebuild promotion (`FOR UPDATE NOWAIT`), rebuild
-/// staging (`FOR NO KEY UPDATE`), and metadata updates).
+/// by `as_of_sequence < EXCLUDED.as_of_sequence`). A rolling deploy
+/// running two different `PARTITION_COUNT` values is detected via the
+/// `partition_count` column on `projection_partition_progress`: when an
+/// instance observes a stored count different from its own, it deletes
+/// the inherited watermarks and re-seeds at `parent_caught_up`, forcing
+/// a re-fold under the correct key→partition mapping before any rollup
+/// advance. This prevents the silent, permanent event-loss corruption
+/// that trusting watermarks across a count change would otherwise cause.
 ///
 /// One transaction per `(partition, tick)`, not per-event: a
 /// non-blocking lock re-acquired per event would force stopping at the
@@ -652,21 +652,68 @@ pub(super) async fn catch_up_partitioned_projection(
     if (0..partition_count).any(|p| !progress.contains_key(&p)) {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {schema}.projection_partition_progress \
-             (projection_name, partition_index, caught_up_to, updated_at) \
-             SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \
+             (projection_name, partition_index, caught_up_to, partition_count, updated_at) \
+             SELECT $1, gs, $3, $4, now() FROM generate_series(0, $2::int - 1) AS gs \
              ON CONFLICT (projection_name, partition_index) DO NOTHING"
         )))
         .bind(&projection.name)
         .bind(partition_count as i32)
         .bind(parent_caught_up)
+        .bind(partition_count as i32)
         .execute(pool)
         .await?;
         progress = list_projection_partition_progress(pool, schema, &projection.name).await?;
     }
 
-    let effective = |p: u32, map: &std::collections::HashMap<u32, i64>| {
+    // A rolling deploy running a different `PARTITION_COUNT` reinterprets
+    // partition watermarks under a new key→partition mapping. A partition
+    // that inherits a watermark higher than what was actually folded for
+    // the keys it now owns would skip those events forever, and the
+    // `MIN` rollup would advance `caught_up_to` past them — silent,
+    // permanent projection state corruption. The `partition_count` column
+    // records which count produced each watermark; a mismatch means the
+    // watermarks cannot be trusted. The only sound recovery is to delete
+    // them and re-seed at `parent_caught_up` (the value `caught_up_to`
+    // still claims is fully folded), forcing a re-fold under the correct
+    // mapping. If `parent_caught_up` was already advanced past unfolded
+    // events (by a prior tick before this fix), a manual rebuild is the
+    // only recovery — but this fix prevents that from ever happening,
+    // because the mismatch is detected here, before any rollup advance.
+    let count_mismatch = progress
+        .values()
+        .any(|(_, stored_count)| stored_count.is_some_and(|c| c != partition_count as i32));
+    if count_mismatch {
+        tracing::warn!(
+            projection = %projection.name,
+            stored_partition_count = ?progress.values().filter_map(|(_, c)| *c).collect::<Vec<_>>(),
+            current_partition_count = partition_count,
+            "PARTITION_COUNT mismatch detected during rolling deploy; \
+             resetting partition watermarks to prevent silent event loss"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {schema}.projection_partition_progress WHERE projection_name = $1"
+        )))
+        .bind(&projection.name)
+        .execute(pool)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.projection_partition_progress \
+             (projection_name, partition_index, caught_up_to, partition_count, updated_at) \
+             SELECT $1, gs, $3, $4, now() FROM generate_series(0, $2::int - 1) AS gs \
+             ON CONFLICT (projection_name, partition_index) DO NOTHING"
+        )))
+        .bind(&projection.name)
+        .bind(partition_count as i32)
+        .bind(parent_caught_up)
+        .bind(partition_count as i32)
+        .execute(pool)
+        .await?;
+        progress = list_projection_partition_progress(pool, schema, &projection.name).await?;
+    }
+
+    let effective = |p: u32, map: &std::collections::HashMap<u32, (i64, Option<i32>)>| {
         map.get(&p)
-            .copied()
+            .map(|(seq, _)| *seq)
             .unwrap_or(parent_caught_up)
             .max(parent_caught_up)
     };
@@ -789,8 +836,8 @@ pub(super) async fn catch_up_partitioned_projection(
 
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {schema}.projection_partition_progress \
-                 (projection_name, partition_index, caught_up_to, updated_at) \
-                 VALUES ($1, $2, $3, now()) \
+                 (projection_name, partition_index, caught_up_to, partition_count, updated_at) \
+                 VALUES ($1, $2, $3, $4, now()) \
                  ON CONFLICT (projection_name, partition_index) DO UPDATE SET \
                     caught_up_to = GREATEST(\
                         {schema}.projection_partition_progress.caught_up_to, EXCLUDED.caught_up_to), \
@@ -799,11 +846,15 @@ pub(super) async fn catch_up_partitioned_projection(
             .bind(&projection.name)
             .bind(partition_index as i32)
             .bind(this_partition_progress)
+            .bind(partition_count as i32)
             .execute(&mut *tx)
             .await?;
 
             crate::db::commit(tx).await?;
-            progress.insert(partition_index, this_partition_progress);
+            progress.insert(
+                partition_index,
+                (this_partition_progress, Some(partition_count as i32)),
+            );
         }
     }
 
@@ -898,19 +949,25 @@ pub(super) fn partition_lock_key(
 
 /// `catch_up_partitioned_projection`'s own progress read - every
 /// `projection_partition_progress` row for one projection, as a
-/// `partition_index -> caught_up_to` map. A partition index with no row
-/// yet (shouldn't happen once that function's own seed step has run,
-/// but not assumed) is simply absent from the map - every caller already
-/// treats a missing entry as `-1` via `.unwrap_or(-1)`, the same
-/// "nothing folded yet" convention `projection_state.as_of_sequence`'s
-/// own default uses.
+/// `partition_index -> (caught_up_to, partition_count)` map. The
+/// `partition_count` is the `Projection::PARTITION_COUNT` the writing
+/// instance recorded, so a rolling deploy running a different count can
+/// be detected and the inherited watermarks refused (see
+/// `catch_up_partitioned_projection`'s own mismatch-detection logic).
+/// `NULL` for rows written before the column existed — treated as
+/// "count unknown, trust it" for backwards compatibility. A partition
+/// index with no row yet (shouldn't happen once that function's own seed
+/// step has run, but not assumed) is simply absent from the map - every
+/// caller already treats a missing entry as `-1` via `.unwrap_or(-1)`,
+/// the same "nothing folded yet" convention
+/// `projection_state.as_of_sequence`'s own default uses.
 pub(super) async fn list_projection_partition_progress(
     pool: &Pool,
     schema: &str,
     projection_name: &str,
-) -> crate::error::Result<std::collections::HashMap<u32, i64>> {
-    let rows: Vec<(i32, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT partition_index, caught_up_to \
+) -> crate::error::Result<std::collections::HashMap<u32, (i64, Option<i32>)>> {
+    let rows: Vec<(i32, i64, Option<i32>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT partition_index, caught_up_to, partition_count \
          FROM {schema}.projection_partition_progress WHERE projection_name = $1"
     )))
     .bind(projection_name)
@@ -918,7 +975,7 @@ pub(super) async fn list_projection_partition_progress(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(idx, seq)| (idx as u32, seq))
+        .map(|(idx, seq, count)| (idx as u32, (seq, count)))
         .collect())
 }
 
@@ -1633,8 +1690,11 @@ pub async fn catch_up_snapshots(
 /// via the existing `list_events_for_bounded_context_from_limited`, idle
 /// fast-path skipping when `parent_caught_up >= latest`, parent-seeded
 /// missing partition progress and `stored.max(parent_caught_up)` clamping
-/// for raised `PARTITION_COUNT` transitions, and a monotonic-only rollup into
-/// `snapshot_progress.caught_up_to` written only when `rolled_up > parent_caught_up`.
+/// for raised `PARTITION_COUNT` transitions, `partition_count`-mismatch
+/// detection and watermark reset (see `catch_up_partitioned_projection`'s
+/// own doc comment for the full safety argument), and a monotonic-only
+/// rollup into `snapshot_progress.caught_up_to` written only when
+/// `rolled_up > parent_caught_up`.
 #[allow(
     clippy::too_many_arguments,
     reason = "takes the engine's shared services (the pool, dispatchers and the like) as separate borrows, beside the call's own inputs"
@@ -1658,21 +1718,57 @@ pub(super) async fn catch_up_partitioned_snapshot(
     if (0..partition_count).any(|p| !progress.contains_key(&p)) {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {schema}.snapshot_partition_progress \
-             (snapshot_name, partition_index, caught_up_to, updated_at) \
-             SELECT $1, gs, $3, now() FROM generate_series(0, $2::int - 1) AS gs \
+             (snapshot_name, partition_index, caught_up_to, partition_count, updated_at) \
+             SELECT $1, gs, $3, $4, now() FROM generate_series(0, $2::int - 1) AS gs \
              ON CONFLICT (snapshot_name, partition_index) DO NOTHING"
         )))
         .bind(name)
         .bind(partition_count as i32)
         .bind(parent_caught_up)
+        .bind(partition_count as i32)
         .execute(pool)
         .await?;
         progress = list_snapshot_partition_progress(pool, schema, name).await?;
     }
 
-    let effective = |p: u32, map: &std::collections::HashMap<u32, i64>| {
+    // See `catch_up_partitioned_projection`'s own mismatch-detection
+    // comment for the full safety argument — the identical risk and
+    // recovery apply here.
+    let count_mismatch = progress
+        .values()
+        .any(|(_, stored_count)| stored_count.is_some_and(|c| c != partition_count as i32));
+    if count_mismatch {
+        tracing::warn!(
+            snapshot = name,
+            stored_partition_count = ?progress.values().filter_map(|(_, c)| *c).collect::<Vec<_>>(),
+            current_partition_count = partition_count,
+            "PARTITION_COUNT mismatch detected during rolling deploy; \
+             resetting partition watermarks to prevent silent event loss"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {schema}.snapshot_partition_progress WHERE snapshot_name = $1"
+        )))
+        .bind(name)
+        .execute(pool)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.snapshot_partition_progress \
+             (snapshot_name, partition_index, caught_up_to, partition_count, updated_at) \
+             SELECT $1, gs, $3, $4, now() FROM generate_series(0, $2::int - 1) AS gs \
+             ON CONFLICT (snapshot_name, partition_index) DO NOTHING"
+        )))
+        .bind(name)
+        .bind(partition_count as i32)
+        .bind(parent_caught_up)
+        .bind(partition_count as i32)
+        .execute(pool)
+        .await?;
+        progress = list_snapshot_partition_progress(pool, schema, name).await?;
+    }
+
+    let effective = |p: u32, map: &std::collections::HashMap<u32, (i64, Option<i32>)>| {
         map.get(&p)
-            .copied()
+            .map(|(seq, _)| *seq)
             .unwrap_or(parent_caught_up)
             .max(parent_caught_up)
     };
@@ -1746,8 +1842,8 @@ pub(super) async fn catch_up_partitioned_snapshot(
 
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {schema}.snapshot_partition_progress \
-                 (snapshot_name, partition_index, caught_up_to, updated_at) \
-                 VALUES ($1, $2, $3, now()) \
+                 (snapshot_name, partition_index, caught_up_to, partition_count, updated_at) \
+                 VALUES ($1, $2, $3, $4, now()) \
                  ON CONFLICT (snapshot_name, partition_index) DO UPDATE SET \
                     caught_up_to = GREATEST(\
                         {schema}.snapshot_partition_progress.caught_up_to, EXCLUDED.caught_up_to), \
@@ -1756,11 +1852,15 @@ pub(super) async fn catch_up_partitioned_snapshot(
             .bind(name)
             .bind(partition_index as i32)
             .bind(this_partition_progress)
+            .bind(partition_count as i32)
             .execute(&mut *tx)
             .await?;
 
             crate::db::commit(tx).await?;
-            progress.insert(partition_index, this_partition_progress);
+            progress.insert(
+                partition_index,
+                (this_partition_progress, Some(partition_count as i32)),
+            );
         }
     }
 
@@ -1806,14 +1906,16 @@ pub(super) fn snapshot_partition_lock_key(
 }
 
 /// `catch_up_partitioned_snapshot`'s own progress read - `list_projection_partition_progress`'s
-/// identical shape, for `snapshot_partition_progress` instead.
+/// identical shape, for `snapshot_partition_progress` instead, returning
+/// `(caught_up_to, partition_count)` per partition for the identical
+/// mismatch-detection purpose.
 pub(super) async fn list_snapshot_partition_progress(
     pool: &Pool,
     schema: &str,
     snapshot_name: &str,
-) -> crate::error::Result<std::collections::HashMap<u32, i64>> {
-    let rows: Vec<(i32, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT partition_index, caught_up_to \
+) -> crate::error::Result<std::collections::HashMap<u32, (i64, Option<i32>)>> {
+    let rows: Vec<(i32, i64, Option<i32>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT partition_index, caught_up_to, partition_count \
          FROM {schema}.snapshot_partition_progress WHERE snapshot_name = $1"
     )))
     .bind(snapshot_name)
@@ -1821,7 +1923,7 @@ pub(super) async fn list_snapshot_partition_progress(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(idx, seq)| (idx as u32, seq))
+        .map(|(idx, seq, count)| (idx as u32, (seq, count)))
         .collect())
 }
 
