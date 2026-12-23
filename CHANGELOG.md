@@ -496,6 +496,26 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- A fractional number in a tagged field no longer gets a tag that depends on
+  dependency versions (the derive_tags number rule in specs/skilj.allium):
+  - The tag text is written with zmij, named directly, instead of through
+    serde_json's `Display`, whose formatter is the application's serde_json
+    version's choice: up to 1.0.128 it used ryu, which gives a longer form
+    for some values (`2e23` as `1.9999999999999998e+23`, where zmij gives
+    `2e+23`).
+  - serde_json's `float_roundtrip` is enabled by skilj itself rather than
+    only through jsonschema. Without it a decimal is read up to one step off
+    (`123456789012345.67` as `...69`), and gets a different tag.
+  - `extract_plain_tags`, the SQL behind owner-scoped proposal and parked
+    delivery listings, now derives the same text (`scoping_tags v3`). It used
+    PostgreSQL's float output, which matches ryu, so a scoped admin could
+    miss their own proposal when its owner tag was such a value. It no longer
+    depends on `extra_float_digits`. Startup replaces the function and
+    re-derives the stored tags of `command_proposals` and
+    `parked_deliveries`, as for v2. `bounded_context_shape.txt` is
+    re-recorded.
+  Event tags already stored keep their text. Only fractional values where
+  the two formatters differ are affected: 3 of the 602 doubles tested.
 - Hardened authorization across blob downloads, blob uploads, and bounded-context
   archival (#271, docs/architecture.md §274):
   - `skilj_core::db::blob_access_for_mapping` now gates `command_id` references
@@ -622,7 +642,7 @@ README.md, "Status and stability").
 ### Documentation
 
 - `specs/skilj.allium` is now the specification of both implementations,
-  skilj and skilj-clojure, which share one database layout. Its Rust- and
+  skilj and skilj-clj, which share one database layout. Its Rust- and
   library-specific wording is neutral: "compiled into the binary" is
   "declared in the application's code", and so on. A new *Implementations*
   section in its header states the shared-database contract and that

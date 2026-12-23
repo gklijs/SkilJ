@@ -5512,6 +5512,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "zeroize",
+ "zmij",
 ]
 
 [[package]]

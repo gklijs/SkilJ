@@ -472,6 +472,13 @@ fn extract_plain_tags_matches_rust_and_numeric_jsonb_canonical_parity() {
             r#"{"count":-0e-500}"#,
             r#"{"tags":[1e2,-0,1.0e-7,12345678901234567890123]}"#,
             r#"{"count":1,"count":1e2}"#,
+            // Where PostgreSQL's float output gives a longer form than the
+            // fewest digits (scoping_tags v3), and a power of two.
+            r#"{"count":2e23}"#,
+            r#"{"count":1e23}"#,
+            r#"{"count":2.8792089914383677e18}"#,
+            r#"{"count":7.1202363472230444e-307}"#,
+            r#"{"count":123456789012345.67}"#,
         ];
         for payload in valid_payloads {
             let expected: Vec<Tag> =
@@ -3672,7 +3679,11 @@ fn v1_to_v2_upgrade_and_proconfig_drift_repair() {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(reset_cp_tags.0[0].value.as_deref(), Some(drifted));
+        // Since v3 the digits come from the double's bits, not from the
+        // float output `extra_float_digits` governs, so a drifted definition
+        // still derives the canonical tag; the drift itself is still repaired
+        // below.
+        assert_eq!(reset_cp_tags.0[0].value.as_deref(), Some(canonical));
         for pd_id in [&drift_pd.id, &drift_pd_ext.id] {
             let pd_tags: sqlx::types::Json<Vec<Tag>> = sqlx::query_scalar(sqlx::AssertSqlSafe(
                 format!("SELECT tags FROM {schema}.parked_deliveries WHERE id = $1"),
@@ -3681,7 +3692,7 @@ fn v1_to_v2_upgrade_and_proconfig_drift_repair() {
             .fetch_one(&pool)
             .await
             .unwrap();
-            assert_eq!(pd_tags.0[0].value.as_deref(), Some(drifted), "{pd_id}");
+            assert_eq!(pd_tags.0[0].value.as_deref(), Some(canonical), "{pd_id}");
         }
         let bc_reset = reset_report.bounded_contexts.iter().find(|r| r.name == bc.name).unwrap();
         assert_eq!(

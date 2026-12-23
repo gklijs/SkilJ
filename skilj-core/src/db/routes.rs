@@ -1231,7 +1231,7 @@ pub fn render_parked_delivery(
             return rendered;
         };
         let subject = crate::event_store::payload_field_value(&original, &sf.subject_field)
-            .and_then(crate::event_store::json_scalar_to_string);
+            .and_then(crate::payload_json::json_scalar_to_string);
         let granted = subject.is_some_and(|subject| {
             crate::event_store::sensitive_field_is_granted(
                 access_mapping,
@@ -1388,7 +1388,7 @@ pub(super) async fn forget_subject_in_holder_deadlines(
 pub(super) fn json_mentions(json: &serde_json::Value, value: &str) -> bool {
     match json {
         serde_json::Value::String(s) => s == value,
-        serde_json::Value::Number(n) => n.to_string() == value,
+        serde_json::Value::Number(n) => crate::payload_json::json_number_to_string(n) == value,
         serde_json::Value::Bool(b) => b.to_string() == value,
         serde_json::Value::Array(items) => items.iter().any(|v| json_mentions(v, value)),
         serde_json::Value::Object(fields) => fields.values().any(|v| json_mentions(v, value)),
@@ -1408,7 +1408,7 @@ pub(super) fn collect_json_mentions(json: &serde_json::Value) -> Vec<String> {
                 mentions.insert(s.clone());
             }
             serde_json::Value::Number(n) => {
-                mentions.insert(n.to_string());
+                mentions.insert(crate::payload_json::json_number_to_string(n));
             }
             serde_json::Value::Bool(b) => {
                 mentions.insert(b.to_string());

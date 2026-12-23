@@ -20,6 +20,7 @@ use crate::access_control::{
 use crate::blind::BlindIndex;
 use crate::encryption::DataKey;
 use crate::error::SkiljRejection;
+use crate::payload_json::json_scalar_to_string;
 pub use crate::registration_checks::{
     command_type_declaration_problems, event_type_declaration_problems, schema_incompatibilities,
     schema_is_backwards_compatible, DeclarationProblem, SchemaIncompatibility,
@@ -1359,20 +1360,6 @@ pub fn payload_field_value_mut<'a>(
     match field.split_once('.') {
         None => payload.get_mut(field),
         Some((outer, inner)) => payload.get_mut(outer)?.get_mut(inner),
-    }
-}
-
-/// A payload field's own JSON value, as the plain string
-/// `EncryptionKey.subject_value`/`protect_sensitive_fields`'s own
-/// plaintext-to-encrypt both need - a bare JSON string is used as-is; any
-/// other scalar (number, boolean) is rendered via its own JSON literal
-/// text. `None` for anything structured (object/array/null), which has no
-/// sound single-string reading.
-pub(crate) fn json_scalar_to_string(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => Some(value.to_string()),
-        _ => None,
     }
 }
 
