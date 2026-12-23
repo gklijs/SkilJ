@@ -34,7 +34,7 @@ pub(super) fn protected_subjects(
     payload: &serde_json::Value,
 ) -> Vec<(String, String)> {
     let mut subjects = Vec::new();
-    crate::event_store::push_sensitive_field_subjects(sensitive_fields, payload, &mut subjects);
+    crate::payload_json::push_sensitive_field_subjects(sensitive_fields, payload, &mut subjects);
     crate::blob::push_blob_field_subjects(blob_fields, payload, &mut subjects);
     subjects
 }
@@ -806,7 +806,7 @@ pub(super) async fn resolve_encryption_keys_in_value(
         return Ok(());
     }
     let mut subjects = Vec::new();
-    crate::event_store::push_sensitive_field_subjects(sensitive_fields, payload, &mut subjects);
+    crate::payload_json::push_sensitive_field_subjects(sensitive_fields, payload, &mut subjects);
     resolve_encryption_key_subjects(
         pool,
         bounded_context,

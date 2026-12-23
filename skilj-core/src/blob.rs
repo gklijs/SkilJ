@@ -398,7 +398,7 @@ pub(crate) fn has_subject_encrypted_blob(fields: &[BlobField]) -> bool {
 
 /// Adds to `subjects` each `(subject_key, subject_value)` pair the parsed
 /// `payload` names for subject-encrypted `blob_fields` that it doesn't hold
-/// yet. Mirrors [`crate::event_store::push_sensitive_field_subjects`].
+/// yet. Mirrors [`crate::payload_json::push_sensitive_field_subjects`].
 pub(crate) fn push_blob_field_subjects(
     blob_fields: &[BlobField],
     payload: &serde_json::Value,
