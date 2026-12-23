@@ -974,18 +974,11 @@ pub(super) fn command_approval_policies_table_ddl(schema: &str) -> String {
             command_type_name TEXT PRIMARY KEY REFERENCES {schema}.command_types (name),
             approver_role TEXT,
             deadline_seconds BIGINT CHECK (deadline_seconds IS NULL OR \
-                (deadline_seconds > 0 AND deadline_seconds <= {MAX_DEADLINE_SECONDS})),
+                (deadline_seconds > 0 AND deadline_seconds <= 100000000000)),
             allow_self_approval BOOLEAN NOT NULL DEFAULT false
         )"
     )
 }
-
-/// The upper bound the `command_approval_policies.deadline_seconds` CHECK
-/// mirrors. Must match [`crate::approvals::MAX_APPROVAL_DEADLINE_SECONDS`]:
-/// the CHECK is a backstop for direct DB writes, the Rust validation is the
-/// primary gate (existing tables keep the older `> 0` CHECK until their
-/// schema is rebuilt). Kept as a literal so the DDL stays a constant string.
-const MAX_DEADLINE_SECONDS: i64 = crate::approvals::MAX_APPROVAL_DEADLINE_SECONDS;
 
 /// Creates `command_approval_policies` and `command_proposals` (plus the
 /// initial `command_proposals_by_status` index) for contexts provisioned before
