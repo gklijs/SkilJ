@@ -2,6 +2,13 @@
 
 [SkilJ documentation](index.md)
 
+# Evaluate SkilJ
+
+- [When to choose SkilJ](when-to-choose-skilj.md)
+- [Dynamic Consistency Boundaries (DCB) in Rust on PostgreSQL](dcb-rust-postgresql.md)
+- [GDPR crypto-shredding and blind-tag uniqueness in PostgreSQL](gdpr-crypto-shredding.md)
+- [Scoped, auditable AI-agent writes via MCP](mcp-agent-writes.md)
+
 # Learn the model
 
 - [Build and test a wallet](wallet-tutorial.md)

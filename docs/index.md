@@ -4,6 +4,13 @@ Choose a path for the task you are doing. The guides use the wallet template
 and courses demo checked into this repository; open documentation from the
 Git tag matching your dependency when working with an older release.
 
+## Evaluate SkilJ
+
+- [When to choose SkilJ](when-to-choose-skilj.md): compare SkilJ against `cqrs-es`, EventStoreDB / KurrentDB, Marten, and DIY `axum` + `sqlx` + `async-graphql`, with low lock-in guarantees, coding-agent guardrails, and honest limits.
+- [Dynamic Consistency Boundaries (DCB) in Rust on PostgreSQL](dcb-rust-postgresql.md): check multi-entity invariants atomically in one bounded context without sagas, with contention limits and verified Rust and `.skilj.toml` snippets.
+- [GDPR crypto-shredding and blind-tag uniqueness in PostgreSQL](gdpr-crypto-shredding.md): encrypt personal data per subject, erase it with `forgetSubject`, and enforce uniqueness with HMAC-SHA256 blind tags.
+- [Scoped, auditable AI-agent writes via MCP](mcp-agent-writes.md): expose opt-in commands as MCP tools with rejection kinds, idempotency keys, human approval, and honest provenance boundaries.
+
 ## Learn the model
 
 1. [Build and test a wallet](wallet-tutorial.md): events, tags, decisions,

@@ -16,6 +16,13 @@ Start with the [documentation guide](docs/index.md):
 [check two entities in one decision](docs/courses-dcb.md), or
 [prepare a deployment](docs/deployment.md).
 
+Evaluate SkilJ:
+
+- [When to choose SkilJ](docs/when-to-choose-skilj.md) — compare SkilJ against `cqrs-es`, EventStoreDB / KurrentDB, Marten, and DIY `axum` + `sqlx` + `async-graphql`, with low lock-in guarantees, coding-agent guardrails, and honest limits.
+- [Dynamic Consistency Boundaries (DCB) in Rust on PostgreSQL](docs/dcb-rust-postgresql.md) — check multi-entity invariants atomically in one bounded context without sagas, with contention limits and verified Rust and `.skilj.toml` snippets.
+- [GDPR crypto-shredding and blind-tag uniqueness in PostgreSQL](docs/gdpr-crypto-shredding.md) — encrypt personal data per subject, erase it with `forgetSubject`, and enforce uniqueness with HMAC-SHA256 blind tags.
+- [Scoped, auditable AI-agent writes via MCP](docs/mcp-agent-writes.md) — expose opt-in commands as MCP tools with rejection kinds, idempotency keys, human approval, and honest provenance boundaries.
+
 Try it in a minute, with nothing but Rust installed (no database to set up):
 
 ```sh
