@@ -18,6 +18,7 @@ README.md, "Status and stability").
   scope-restricted admin could otherwise keep `inspectSnapshot` access to a
   snapshot row after the event granting that ownership was retracted
   (docs/architecture.md §27, §235, §276).
+
 ### Upgrading from 0.4
 
 - Each bounded context's `projection_partition_progress` and
@@ -509,22 +510,6 @@ README.md, "Status and stability").
   turns the records into the scoreboard in `docs/agent-guidance.md` (docs/architecture.md §257).
 
 ### Fixed
-
-- `forgetSubject` no longer crypto-shreds a re-provisioned encryption key
-  under a concurrent overlapping erasure. The destroy step matched the key
-  row by subject identity (`subject_key`, `subject_value`,
-  `status = 'active'`) rather than by the validated row's `id`, and
-  discarded `rows_affected`, so a second erasure still running from a stale
-  read of a key the first erasure already destroyed could latch onto a
-  freshly re-provisioned key (docs/architecture.md §107: data written after
-  an erasure gets a new key) and crypto-shred it, making all post-erasure
-  data written under it permanently unreadable while returning `Ok` with a
-  payload describing the stale key it never destroyed. The destroy is now
-  scoped to `WHERE id = $n AND status = 'active'` via the new
-  `destroy_encryption_key_by_id`, the resolver reads with
-  `get_active_encryption_key_with_id`, and a zero-row destroy returns
-  `encryption_key_not_active` instead of silent success. The mutation
-  payload is built from the row actually destroyed (`RETURNING`).
 
 - A fractional number in a tagged field no longer gets a tag that depends on
   dependency versions (the derive_tags number rule in specs/skilj.allium):
