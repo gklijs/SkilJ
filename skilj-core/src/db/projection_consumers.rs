@@ -1011,6 +1011,72 @@ pub(super) struct SnapshotChunkRow {
     pub(super) folded: bool,
 }
 
+/// Writes a `tag_value`-sorted batch of folded snapshot rows in one
+/// `INSERT ... ON CONFLICT DO UPDATE`, guarded by
+/// `snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version OR
+/// as_of_sequence < EXCLUDED.as_of_sequence` (docs/architecture.md §197, §276).
+///
+/// `owner_on_conflict` is the SQL fragment assigned to `owner` on conflict.
+/// Ordinary folds (`history_through = None`) pass the `COALESCE` CASE: a
+/// chunk whose events lack the owner tag must not clear an established owner
+/// (pinned by
+/// `catch_up_snapshots_leaves_an_established_owner_untouched_when_a_later_event_lacks_the_tag`).
+/// Refolded rows (`history_through` set) pass `EXCLUDED.owner`: a refold
+/// recomputes `owner` from the full surviving history, so its derived value
+/// — `None` included — is authoritative, the same treatment the version-bump
+/// `ELSE` branch already gives (docs/architecture.md §235). Without this
+/// distinction the same-version `COALESCE` would resurrect a stale
+/// pre-retraction owner for a refolded row whose surviving history proves
+/// none.
+async fn upsert_snapshot_chunk_rows(
+    conn: &mut sqlx::PgConnection,
+    schema: &str,
+    name: &str,
+    tag_key: &str,
+    version: i64,
+    rows: &[(&str, &SnapshotChunkRow)],
+    owner_on_conflict: &str,
+) -> crate::error::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut values = Vec::with_capacity(rows.len());
+    let mut states = Vec::with_capacity(rows.len());
+    let mut owners = Vec::with_capacity(rows.len());
+    let mut as_of_sequences = Vec::with_capacity(rows.len());
+    for (value, row) in rows {
+        values.push(*value);
+        states.push(row.state.as_str());
+        owners.push(row.owner.as_deref());
+        as_of_sequences.push(row.as_of_sequence);
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {schema}.snapshots \
+            (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \
+         SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \
+         FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \
+             AS u(tag_value, state, owner, as_of_sequence) \
+         ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \
+             snapshot_version = EXCLUDED.snapshot_version, \
+             state = EXCLUDED.state, \
+             owner = {owner_on_conflict}, \
+             as_of_sequence = EXCLUDED.as_of_sequence, \
+             updated_at = now() \
+         WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \
+             OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence"
+    )))
+    .bind(name)
+    .bind(tag_key)
+    .bind(version)
+    .bind(&values)
+    .bind(&states)
+    .bind(&owners)
+    .bind(&as_of_sequences)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Folds the events of `events` past `after` into snapshot `name`'s rows,
 /// on `conn` - the caller's transaction, which it commits. `partition`,
 /// `(index, count)`, keeps only the tag values that hash to that
@@ -1029,11 +1095,17 @@ pub(super) struct SnapshotChunkRow {
 ///    chunk - one paged read for every such row at once
 ///    ([`refold_snapshot_histories`]).
 /// 3. The rest are folded in memory, keeping the `as_of_sequence` guard.
-/// 4. Every folded row is written back in one `tag_value`-sorted
+/// 4. Every folded row is written back in `tag_value`-sorted
 ///    `INSERT ... ON CONFLICT DO UPDATE` guarded by
 ///    `snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version OR as_of_sequence < EXCLUDED.as_of_sequence`.
-///    Rows whose `as_of_sequence` was already `>= event.sequence` (with no
-///    version change or retraction) are left untouched (`folded = false`).
+///    Refolded rows (`history_through` set) and ordinary folds
+///    (`history_through = None`) are written in separate batches: a
+///    refold's derived `owner` — `None` included — is authoritative, while
+///    an ordinary fold keeps the `COALESCE(EXCLUDED.owner, snapshots.owner)`
+///    contract that a chunk whose events lack the owner tag must not clear
+///    an established owner. Rows whose `as_of_sequence` was already
+///    `>= event.sequence` (with no version change or retraction) are left
+///    untouched (`folded = false`).
 ///
 /// `reached` is set to the index in `events` of the event a failing fold
 /// was folding, and left alone otherwise - see
@@ -1219,43 +1291,41 @@ pub(super) async fn fold_snapshot_chunk_in_tx(
     }
     to_write.sort_unstable_by(|a, b| a.0.cmp(b.0));
 
-    let mut written_values = Vec::with_capacity(to_write.len());
-    let mut states = Vec::with_capacity(to_write.len());
-    let mut owners = Vec::with_capacity(to_write.len());
-    let mut as_of_sequences = Vec::with_capacity(to_write.len());
-    for (value, row) in to_write {
-        written_values.push(value);
-        states.push(row.state.as_str());
-        owners.push(row.owner.as_deref());
-        as_of_sequences.push(row.as_of_sequence);
-    }
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {schema}.snapshots \
-            (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \
-         SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \
-         FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \
-             AS u(tag_value, state, owner, as_of_sequence) \
-         ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \
-             snapshot_version = EXCLUDED.snapshot_version, \
-             state = EXCLUDED.state, \
-             owner = CASE \
-                 WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \
-                 THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \
-                 ELSE EXCLUDED.owner \
-             END, \
-             as_of_sequence = EXCLUDED.as_of_sequence, \
-             updated_at = now() \
-         WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \
-             OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence"
-    )))
-    .bind(name)
-    .bind(tag_key)
-    .bind(version)
-    .bind(&written_values)
-    .bind(&states)
-    .bind(&owners)
-    .bind(&as_of_sequences)
-    .execute(&mut *conn)
+    // A refolded row (`history_through` set) recomputed `owner` from the
+    // full surviving history, so its derived value — `None` included — is
+    // authoritative: the same-version `COALESCE` that ordinary folds use
+    // would resurrect a stale pre-retraction owner
+    // (docs/architecture.md §235). Ordinary folds keep `COALESCE`: a chunk
+    // whose events lack the owner tag must not clear an established owner
+    // (pinned by `catch_up_snapshots_leaves_an_established_owner_untouched_
+    // when_a_later_event_lacks_the_tag`).
+    let (refolded, ordinary): (Vec<_>, Vec<_>) = to_write
+        .into_iter()
+        .partition(|(_, row)| row.history_through.is_some());
+    let ordinary_owner = format!(
+        "CASE WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \
+         THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \
+         ELSE EXCLUDED.owner END"
+    );
+    upsert_snapshot_chunk_rows(
+        &mut *conn,
+        schema,
+        name,
+        tag_key,
+        version,
+        &ordinary,
+        &ordinary_owner,
+    )
+    .await?;
+    upsert_snapshot_chunk_rows(
+        &mut *conn,
+        schema,
+        name,
+        tag_key,
+        version,
+        &refolded,
+        "EXCLUDED.owner",
+    )
     .await?;
     Ok(())
 }
