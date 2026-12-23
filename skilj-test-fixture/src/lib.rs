@@ -6,7 +6,7 @@
 //! command's own consistency tags from its payload, and filtering a
 //! bounded context's full event history down to the `matching_events`
 //! slice `decide()` actually sees, is real machinery
-//! (`skilj_core::event_store::consistency_boundary_and_matching_events`)
+//! (`skilj_core::event_store::consistency_boundary`)
 //! that already has its own coverage, end to end, in `skilj-core`'s and
 //! `skilj`'s own integration test suites (real Postgres, real DCB conflict
 //! handling, real access control). Re-deriving that here, from a plugin

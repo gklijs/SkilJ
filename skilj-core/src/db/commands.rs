@@ -76,7 +76,7 @@ pub enum SubmitCommandOutcome {
 /// can under-report as `None` for a snapshot-accelerated command whose
 /// own `events_since_snapshot` is empty, even though the snapshot's own
 /// folded prefix represents real prior history -
-/// `consistency_boundary_and_matching_events` has no way to know about
+/// `consistency_boundary` has no way to know about
 /// `as_of_sequence`, only about `bounded_context_events`. This never
 /// affects `decide_from_snapshot`'s own inputs or the decision it
 /// produces - only that one audit field - so it's left as a documented

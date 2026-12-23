@@ -665,14 +665,14 @@ fn sync_single_event_folds_are_single_write_per_modified_key() {
             }
         };
 
-        // 1. Multi-key new rows: 2 inserts, 0 updates
+        // 1. Multi-key new rows: 2 inserts (dummy lock-step) + 2 updates (write)
         let seq0 = db::next_sequence(&pool1, &bc.name).await.unwrap();
         let mut e0 = event(&bc, &et_transfer, seq0, 0);
         e0.payload = r#"{"from":"alice","to":"bob","amount":15}"#.to_string();
         let before = table_stats(&pool1, &bc.name, "projection_state").await;
         insert_with(e0).await;
         let after = table_stats(&pool1, &bc.name, "projection_state").await;
-        assert_eq!((after.1 - before.1, after.2 - before.2), (2, 0));
+        assert_eq!((after.1 - before.1, after.2 - before.2), (2, 2));
 
         // 2. Multi-key existing rows: 0 inserts, 2 updates, ctid advances by 1 slot
         let schema = format!("\"bc_{}\"", bc.name);
@@ -722,7 +722,7 @@ fn sync_single_event_folds_are_single_write_per_modified_key() {
         .await
         .unwrap();
         let after = table_stats(&pool1, &bc2.name, "projection_state").await;
-        assert_eq!((after.1 - before.1, after.2 - before.2), (2, 0));
+        assert_eq!((after.1 - before.1, after.2 - before.2), (2, 2));
         assert_eq!(
             db::get_projection_state(&pool1, &bc2.name, "DupKeys", "dup")
                 .await

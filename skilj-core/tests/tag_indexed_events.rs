@@ -2,7 +2,7 @@
 //! [docs/architecture.md §19](../../docs/architecture.md#optional-snapshotting-matching-events)'s "Problem 1" fix: a GIN-indexed,
 //! `tags @> ...`-based query replacing the "fetch the whole bounded
 //! context, filter in memory" shape `list_events_for_bounded_context`/
-//! `consistency_boundary_and_matching_events` used to be the only way to
+//! `consistency_boundary` used to be the only way to
 //! get a tag-scoped `matching_events` set. Same "test the layer in
 //! isolation" shape `skilj-core/tests/submit_command.rs` already uses
 //! for `db::submit_command` - see that file's own doc comment for the
@@ -317,7 +317,7 @@ fn results_are_ordered_by_sequence() {
     });
 }
 
-/// Mirrors `consistency_boundary_and_matching_events`'s own "no
+/// Mirrors `consistency_boundary`'s own "no
 /// `tag_mappings` declared" case exactly - see this function's own doc
 /// comment for why this must never touch Postgres at all, not just
 /// return an empty result.
