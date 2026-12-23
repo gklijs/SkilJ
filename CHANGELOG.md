@@ -19,6 +19,23 @@ README.md, "Status and stability").
   snapshot row after the event granting that ownership was retracted
   (docs/architecture.md §27, §235, §276).
 
+### Fixed
+
+- **Sensitive/private field redaction and encryption now fail closed for
+  non-object JSON payloads and unresolvable nested paths** (SEC-04): a
+  payload that parses as valid JSON but is not an object (a bare string,
+  number, boolean, or array), or an object whose declared nested path's
+  outer segment is not an object, was previously echoed verbatim by
+  `redact_payload` (MCP read path) and stored in plaintext by
+  `try_protect_sensitive_fields_from_value` (write path), because the
+  declared sensitive/private field could not be located and the code
+  returned the payload unchanged. Both paths now fail closed — the write
+  is refused with `sensitive_field_unresolvable`, and MCP tools show a
+  redaction marker — matching the `render_parked_delivery` SEC-04
+  precedent. A permissive schema (one without a top-level
+  `"type": "object"`) admits such payloads, since JSON Schema
+  `properties`/`required` are no-ops on non-object instances.
+
 ### Upgrading from 0.4
 
 - Each bounded context's `projection_partition_progress` and
@@ -511,6 +528,31 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- `forgetSubject` no longer crypto-shreds a re-provisioned encryption key
+  under a concurrent overlapping erasure. The destroy step matched the key
+  row by subject identity (`subject_key`, `subject_value`,
+  `status = 'active'`) rather than by the validated row's `id`, and
+  discarded `rows_affected`, so a second erasure still running from a stale
+  read of a key the first erasure already destroyed could latch onto a
+  freshly re-provisioned key (docs/architecture.md §107: data written after
+  an erasure gets a new key) and crypto-shred it, making all post-erasure
+  data written under it permanently unreadable while returning `Ok` with a
+  payload describing the stale key it never destroyed. The destroy is now
+  scoped to `WHERE id = $n AND status = 'active'` via the new
+  `destroy_encryption_key_by_id`, the resolver reads with
+  `get_active_encryption_key_with_id`, and a zero-row destroy returns
+  `encryption_key_not_active` instead of silent success. The mutation
+  payload is built from the row actually destroyed (`RETURNING`).
+
+- An in-flight (`approving`) command proposal's blob pin was dropped by
+  `collect_blobs` as soon as the proposal was claimed, because the pin-deletion
+  condition checked `status = 'pending'` only. If the approval outlasted one
+  `blob_orphan_grace`, the blob was orphan-collected and the approval failed
+  permanently with "the blob was deleted". The condition now keeps the pin
+  while the proposal is `pending` or `approving`, matching the spec's
+  `ReleaseBlobPin` rule (a holder is released only when "found gone") and the
+  invariant that a proposal that exists can always be approved as far as its
+  blobs go (docs/architecture.md §239).
 - A fractional number in a tagged field no longer gets a tag that depends on
   dependency versions (the derive_tags number rule in specs/skilj.allium):
   - The tag text is written with zmij, named directly, instead of through
@@ -662,6 +704,17 @@ README.md, "Status and stability").
   locks the bounded context's table before `roles`, in the order the
   deletion takes them, and the command reads as having an unknown command
   type, as it does after the deletion (docs/architecture.md §251).
+- An approval policy `deadline_seconds` too large to add to `now` without
+  overflowing `jiff::Timestamp` is now refused with `invalid_approval_policy`
+  at registration (and by the doctor's startup check), the same as a
+  non-positive one, instead of being stored and later panicking every
+  proposal write. `write_proposal`'s `expires_at` arithmetic now uses checked
+  addition and surfaces an overflow as `invalid_approval_policy` rather than
+  panicking, so a value that bypassed the gate (a pre-existing row or a
+  direct DB write) no longer drops the connection on submissions or aborts
+  the whole deadline batch on each tick. The `command_approval_policies`
+  CHECK mirrors the bound for new tables; existing tables keep the older
+  `> 0` CHECK until rebuilt, with the Rust gate as primary.
 
 - `skilj::dev::seed_admin` no longer grants Admin access onto an archived
   bounded context. After a developer archived a context via the admin

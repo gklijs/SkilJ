@@ -860,6 +860,23 @@ pub enum Error {
     )]
     SensitiveFieldWithoutSubject,
 
+    /// A declared sensitive field cannot be located because the payload is
+    /// not a JSON object, or a declared nested path's outer segment is not
+    /// an object. A permissive schema (one without a top-level
+    /// `"type": "object"`) admits such payloads - a bare JSON string, or an
+    /// object whose `address` is a string instead of an object with
+    /// `street` - and the sensitive data might be present in that
+    /// non-object value in a different shape than the declared path
+    /// expects. Storing it would leave the value in plaintext, so the write
+    /// is refused instead - the same fail-closed treatment
+    /// `render_parked_delivery` applies (SEC-04,
+    /// docs/architecture.md §273).
+    #[error(
+        "a declared sensitive field cannot be located on a payload that isn't a JSON object, \
+         or whose nested path's outer segment isn't an object"
+    )]
+    SensitiveFieldUnresolvable,
+
     /// Not spec-modeled: a security-review finding on `CrossContextRoute`
     /// ([docs/architecture.md §36](../../../docs/architecture.md#cross-context-route)) - the `idempotency_keys` table's own
     /// primary key is `(command_type_name, idempotency_key)` with no
@@ -1053,6 +1070,7 @@ impl SkiljRejection for Error {
             Error::RestTriggerNotAllowed => "rest_trigger_not_allowed",
             Error::PayloadDoesNotMatchSchema => "payload_does_not_match_schema",
             Error::SensitiveFieldWithoutSubject => "sensitive_field_without_subject",
+            Error::SensitiveFieldUnresolvable => "sensitive_field_unresolvable",
             Error::ReservedIdempotencyKeyPrefix => "reserved_idempotency_key_prefix",
             Error::IdempotencyKeyTooLong => "idempotency_key_too_long",
             Error::DedupeAndIdempotencyKey => "dedupe_and_idempotency_key",
@@ -2286,7 +2304,7 @@ pub fn protect_sensitive_fields(
 ) -> ProtectedPayload {
     match try_protect_sensitive_fields(sensitive_fields, payload, resolve_key) {
         Ok(protected) => protected,
-        Err(_) => redact_every_sensitive_field(sensitive_fields, payload),
+        Err(_) => crate::payload_json::redact_every_sensitive_field(sensitive_fields, payload),
     }
 }
 
@@ -2315,34 +2333,6 @@ pub fn try_protect_sensitive_fields(
         Some(payload),
         resolve_key,
     )
-}
-
-/// The fail-closed fallback [`protect_sensitive_fields`] returns when
-/// [`try_protect_sensitive_fields`] refuses a payload: every declared
-/// sensitive leaf is set to null, so no value is left readable. A malformed
-/// payload is replaced with JSON null because its leaves cannot be located.
-fn redact_every_sensitive_field(
-    sensitive_fields: &[SensitiveField],
-    payload: &str,
-) -> ProtectedPayload {
-    if sensitive_fields.is_empty() {
-        return ProtectedPayload {
-            payload: payload.to_string(),
-            encryption_keys: Vec::new(),
-        };
-    }
-    let mut parsed: serde_json::Value =
-        serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
-    for sf in sensitive_fields {
-        if let Some(slot) = payload_field_value_mut(&mut parsed, &sf.field) {
-            *slot = serde_json::Value::Null;
-        }
-    }
-    ProtectedPayload {
-        payload: serde_json::to_string(&parsed)
-            .expect("re-serialising a parsed JSON Value is infallible"),
-        encryption_keys: Vec::new(),
-    }
 }
 
 /// `protect_sensitive_fields`' inverse, for the one internal caller that
@@ -4856,7 +4846,10 @@ pub fn try_create_system_event(
         match try_protect_sensitive_fields(&event_type.sensitive_fields, &payload, resolve_key) {
             Ok(protected) => protected,
             Err(crate::error::Error::Encryption(error)) => return Err(error.into()),
-            Err(_) => redact_every_sensitive_field(&event_type.sensitive_fields, &payload),
+            Err(_) => crate::payload_json::redact_every_sensitive_field(
+                &event_type.sensitive_fields,
+                &payload,
+            ),
         };
     let event = Event {
         bounded_context: event_type.bounded_context.clone(),
