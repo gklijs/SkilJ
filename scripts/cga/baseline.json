@@ -21552,6 +21552,12 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "WHERE sequence IN (SELECT DISTINCT sequence FROM {schema}.event_tags \\",
       "count": 1
     },
@@ -21618,25 +21624,25 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
-      "source": "let mut as_of_sequences = Vec::with_capacity(to_write.len());",
+      "source": "let mut as_of_sequences = Vec::with_capacity(rows.len());",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
-      "source": "let mut owners = Vec::with_capacity(to_write.len());",
+      "source": "let mut owners = Vec::with_capacity(rows.len());",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
-      "source": "let mut states = Vec::with_capacity(to_write.len());",
+      "source": "let mut states = Vec::with_capacity(rows.len());",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
-      "source": "let mut written_values = Vec::with_capacity(to_write.len());",
+      "source": "let mut values = Vec::with_capacity(rows.len());",
       "count": 1
     },
     {
@@ -21823,7 +21829,7 @@
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 3
+      "count": 4
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -21846,12 +21852,6 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to drop of `std::vec::IntoIter<(&db::projection_records::ProjectionHeader, u32)>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/projection_consumers.rs",
-      "message": "call to drop of `std::vec::IntoIter<(&str, &db::projection_consumers::SnapshotChunkRow)>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -22218,7 +22218,7 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" )))",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = {owner_on_conflict}, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" )))",
       "count": 1
     },
     {
@@ -22388,6 +22388,12 @@
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for (index, value) in &planned {",
       "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
+      "source": "for (value, row) in rows {",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
@@ -22740,43 +22746,43 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = {owner_on_conflict}, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = {owner_on_conflict}, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = {owner_on_conflict}, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = {owner_on_conflict}, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&values)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values) .bind(&states)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = {owner_on_conflict}, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&values) .bind(&states)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values) .bind(&states) .bind(&owners)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = {owner_on_conflict}, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&values) .bind(&states) .bind(&owners)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = CASE \\ WHEN {schema}.snapshots.snapshot_version = EXCLUDED.snapshot_version \\ THEN COALESCE(EXCLUDED.owner, {schema}.snapshots.owner) \\ ELSE EXCLUDED.owner \\ END, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&written_values) .bind(&states) .bind(&owners) .bind(&as_of_sequences)",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.snapshots \\ (snapshot_name, tag_key, tag_value, snapshot_version, as_of_sequence, state, owner, updated_at) \\ SELECT $1, $2, u.tag_value, $3, u.as_of_sequence, u.state::jsonb, u.owner, now() \\ FROM unnest($4::text[], $5::text[], $6::text[], $7::bigint[]) \\ AS u(tag_value, state, owner, as_of_sequence) \\ ON CONFLICT (snapshot_name, tag_key, tag_value) DO UPDATE SET \\ snapshot_version = EXCLUDED.snapshot_version, \\ state = EXCLUDED.state, \\ owner = {owner_on_conflict}, \\ as_of_sequence = EXCLUDED.as_of_sequence, \\ updated_at = now() \\ WHERE {schema}.snapshots.snapshot_version IS DISTINCT FROM EXCLUDED.snapshot_version \\ OR {schema}.snapshots.as_of_sequence < EXCLUDED.as_of_sequence\" ))) .bind(name) .bind(tag_key) .bind(version) .bind(&values) .bind(&states) .bind(&owners) .bind(&as_of_sequences)",
       "count": 1
     },
     {
@@ -23207,6 +23213,12 @@
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
+      "message": "call to method `std::iter::Iterator::partition` which can panic",
+      "source": "let (refolded, ordinary): (Vec<_>, Vec<_>) = to_write .into_iter() .partition(|(_, row)| row.history_through.is_some());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::iter::range::<impl std::iter::Iterator for std::ops::Range<A>>::next` which can panic",
       "source": "for partition_index in 0..partition_count {",
       "count": 2
@@ -23364,13 +23376,13 @@
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "values.push(value);",
+      "source": "values.push(*value);",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/projection_consumers.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "written_values.push(value);",
+      "source": "values.push(value);",
       "count": 1
     },
     {
