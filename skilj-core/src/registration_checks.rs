@@ -332,6 +332,34 @@ fn declaration_problems(
             problems.push(DeclarationProblem::new(Error::InvalidSensitiveField, bad));
         }
     }
+    // Cross-entry check `valid_sensitive_fields` can't catch per-entry:
+    // a sensitive field whose `subject_field` aliases any sensitive
+    // field's `field`, or a duplicate `field` entry. Both break the
+    // in-place encryption/decryption loop (see
+    // `sensitive_sensitive_field_conflict`'s doc comment).
+    let conflicting: Vec<String> = declared
+        .sensitive_fields
+        .iter()
+        .filter(|s| {
+            declared
+                .sensitive_fields
+                .iter()
+                .any(|other| other.field == s.subject_field)
+                || declared
+                    .sensitive_fields
+                    .iter()
+                    .filter(|other| other.field == s.field)
+                    .count()
+                    > 1
+        })
+        .map(|s| s.field.clone())
+        .collect();
+    if !conflicting.is_empty() {
+        problems.push(DeclarationProblem::new(
+            Error::SensitiveFieldSubjectAlias,
+            conflicting,
+        ));
+    }
     let reserved: Vec<String> = declared
         .sensitive_fields
         .iter()

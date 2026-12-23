@@ -203,6 +203,7 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `secure_randomness_unavailable` | graphql, rest |  |  |
 | `self_approval_not_allowed` | graphql, rest |  |  |
 | `self_grant_refused` | graphql, rest |  |  |
+| `sensitive_field_subject_alias` | graphql, rest | `a sensitive field's subject_field may not name another sensitive field's field, and field entries must be distinct: use a non-sensitive field as the subject_field` | `skilj#if-a-registration-or-a-submission-gets-rejected` |
 | `sensitive_field_tag_overlap` | graphql, rest | `make the tag on the sensitive field blind (TagMapping::blind), or tag the subject field instead` | `skilj-uniqueness#errors` |
 | `sensitive_field_unresolvable` | graphql, rest |  |  |
 | `sensitive_field_without_subject` | graphql, rest |  |  |

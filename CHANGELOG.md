@@ -554,7 +554,36 @@ README.md, "Status and stability").
   invariant that a proposal that exists can always be approved as far as its
   blobs go (docs/architecture.md §239).
 
+- A sensitive field whose `subject_field` names the same payload path as
+  another sensitive field's `field` (an alias), or a duplicate `field`
+  entry, is now rejected at registration with `sensitive_field_subject_alias`
+  (`400` over REST/GraphQL, with hint and guide). The in-place encryption
+  loop mutates the parsed payload while reading each `subject_field` from
+  it; an alias would read an earlier field's ciphertext instead of the
+  plaintext subject the pre-resolution pass collected, panicking the key
+  lookup deterministically on every write. The write path also now
+  snapshots subject values from the pre-mutation tree, so a pre-existing
+  aliased type in the database cannot panic. Both event types and command
+  types are covered, and `declaration_problems` reports it for `doctor`.
+
 - A race between `rebuildProjection` and `discardProjectionRebuild` could
+  resurrect a discarded rebuild and auto-promote it. Both mutations were
+  unlocked read-then-act over separate pool connections:
+  `transition_projection_rebuild_to_building` deleted the pending row
+  without checking the row count and inserted a `building` row without
+  locking or re-checking, so a concurrent discard could be silently undone
+  and the background catch-up worker would fold and promote the resurrected
+  (possibly schema-incompatible) rebuild, overwriting the live projection
+  registration — unrecoverably on an archived bounded context.
+  `discardProjectionRebuild` likewise reported success even when a
+  concurrent transition had already moved the pending row, deleting 0 rows.
+  Both writers now lock the parent `projections` row `FOR NO KEY UPDATE`
+  and re-check the pending row under the lock (the same treatment
+  `upsert_projection_rebuild` and `promote_projection_rebuild` already
+  applied); the transition refuses with `no_projection_rebuild_staged`
+  when the pending row is gone, and the discard refuses with the same error
+  when it deletes 0 rows.
+
 - A fractional number in a tagged field no longer gets a tag that depends on
   dependency versions (the derive_tags number rule in specs/skilj.allium):
   - The tag text is written with zmij, named directly, instead of through

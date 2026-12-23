@@ -1727,3 +1727,308 @@ fn scoped_admin_cannot_remove_record_security_by_reregistering_types() {
     .unwrap_err();
     assert_eq!(err.code(), "unscoped_admin_required");
 }
+
+// ---------------------------------------------------------------------
+// SensitiveFieldSubjectAlias: cross-entry alias and duplicate checks
+// (the panic fixed by snapshotting subject values before the in-place
+// encryption loop, and the registration guard that prevents the
+// unsupported declaration shape)
+// ---------------------------------------------------------------------
+
+/// A schema with three string fields so an alias (`note`'s subject_field
+/// is `currency`, which is itself a sensitive field) can be declared.
+fn schema_with_three_string_fields() -> String {
+    r#"{"type":"object","properties":{"amount":{"type":"integer"},"currency":{"type":"string"},"note":{"type":"string"},"owner_id":{"type":"string"}},"required":["amount"]}"#.into()
+}
+
+/// The exact shape from the bug report: `note`'s `subject_field` is
+/// `email`-equivalent (`currency`), which is also a sensitive `field`.
+/// Registration must reject this rather than panicking on every write.
+#[test]
+fn register_event_type_rejects_a_sensitive_field_subject_aliasing_another_field() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+
+    let err = event_store::register_event_type(
+        &mapping,
+        &bc,
+        "OrderPlaced".into(),
+        schema_with_three_string_fields(),
+        Vec::new(),
+        None,
+        vec![
+            sensitive_field("currency", "owner_id"),
+            sensitive_field("note", "currency"), // subject_field aliases sf1.field
+        ],
+        Vec::new(),
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        None,
+        false,
+        None,
+        timestamp(0),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        err.code(),
+        event_store::Error::SensitiveFieldSubjectAlias.code()
+    );
+}
+
+/// The reversed declaration order - still an alias (`currency`'s
+/// `subject_field` is `note`, which is also a sensitive `field`).
+#[test]
+fn register_event_type_rejects_a_sensitive_field_subject_alias_in_reverse_order() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+
+    let err = event_store::register_event_type(
+        &mapping,
+        &bc,
+        "OrderPlaced".into(),
+        schema_with_three_string_fields(),
+        Vec::new(),
+        None,
+        vec![
+            sensitive_field("note", "owner_id"),
+            sensitive_field("currency", "note"), // subject_field aliases sf1.field
+        ],
+        Vec::new(),
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        None,
+        false,
+        None,
+        timestamp(0),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        err.code(),
+        event_store::Error::SensitiveFieldSubjectAlias.code()
+    );
+}
+
+/// A sensitive field whose `subject_field` is its own `field` - a
+/// self-alias that breaks the read path (the stored ciphertext is read
+/// as the subject value, so the key lookup misses).
+#[test]
+fn register_event_type_rejects_a_self_aliasing_sensitive_field() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+
+    let err = event_store::register_event_type(
+        &mapping,
+        &bc,
+        "OrderPlaced".into(),
+        schema_with_three_string_fields(),
+        Vec::new(),
+        None,
+        vec![sensitive_field("currency", "currency")], // subject_field == field
+        Vec::new(),
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        None,
+        false,
+        None,
+        timestamp(0),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        err.code(),
+        event_store::Error::SensitiveFieldSubjectAlias.code()
+    );
+}
+
+/// Duplicate `field` entries double-encrypt (the second pass encrypts
+/// the first's ciphertext), and the read path cannot undo that.
+#[test]
+fn register_event_type_rejects_duplicate_sensitive_field_entries() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+
+    let err = event_store::register_event_type(
+        &mapping,
+        &bc,
+        "OrderPlaced".into(),
+        schema_with_three_string_fields(),
+        Vec::new(),
+        None,
+        vec![
+            sensitive_field("currency", "owner_id"),
+            sensitive_field("currency", "note"), // duplicate field
+        ],
+        Vec::new(),
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        None,
+        false,
+        None,
+        timestamp(0),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        err.code(),
+        event_store::Error::SensitiveFieldSubjectAlias.code()
+    );
+}
+
+/// Two sensitive fields sharing the same non-sensitive `subject_field`
+/// is fine - neither aliases the other's `field`, and the fields are
+/// distinct. This is the normal multi-field declaration.
+#[test]
+fn register_event_type_accepts_two_sensitive_fields_sharing_a_subject_field() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+
+    let result = event_store::register_event_type(
+        &mapping,
+        &bc,
+        "OrderPlaced".into(),
+        schema_with_three_string_fields(),
+        Vec::new(),
+        None,
+        vec![
+            sensitive_field("currency", "owner_id"),
+            sensitive_field("note", "owner_id"), // same subject_field, different field
+        ],
+        Vec::new(),
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        None,
+        false,
+        None,
+        timestamp(0),
+    )
+    .unwrap();
+
+    assert_eq!(result.event_type().sensitive_fields.len(), 2);
+}
+
+/// The alias check for command types - same reasoning as for event types.
+#[test]
+fn register_command_type_rejects_a_sensitive_field_subject_aliasing_another_field() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+
+    let err = event_store::register_command_type(
+        &mapping,
+        &bc,
+        "PlaceOrder".into(),
+        schema_with_three_string_fields(),
+        Vec::new(),
+        None,
+        vec![
+            sensitive_field("currency", "owner_id"),
+            sensitive_field("note", "currency"), // subject_field aliases sf1.field
+        ],
+        Vec::new(),
+        Vec::new(),
+        false,
+        None,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        err.code(),
+        event_store::Error::SensitiveFieldSubjectAlias.code()
+    );
+}
+
+/// The alias check for command types - duplicate field.
+#[test]
+fn register_command_type_rejects_duplicate_sensitive_field_entries() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+
+    let err = event_store::register_command_type(
+        &mapping,
+        &bc,
+        "PlaceOrder".into(),
+        schema_with_three_string_fields(),
+        Vec::new(),
+        None,
+        vec![
+            sensitive_field("currency", "owner_id"),
+            sensitive_field("currency", "note"), // duplicate field
+        ],
+        Vec::new(),
+        Vec::new(),
+        false,
+        None,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        err.code(),
+        event_store::Error::SensitiveFieldSubjectAlias.code()
+    );
+}
+
+/// `event_type_declaration_problems` reports the alias so the `doctor`
+/// command can surface it for types already in the database.
+#[test]
+fn declaration_problems_reports_a_sensitive_field_subject_alias() {
+    let mut declared = existing_event_type(schema_with_three_string_fields(), Vec::new());
+    declared.sensitive_fields = vec![
+        sensitive_field("currency", "owner_id"),
+        sensitive_field("note", "currency"), // subject_field aliases sf1.field
+    ];
+
+    let problems = event_store::event_type_declaration_problems(&declared, None);
+
+    assert!(problems
+        .iter()
+        .any(|p| { p.error.code() == event_store::Error::SensitiveFieldSubjectAlias.code() }));
+}
+
+/// `event_type_declaration_problems` reports duplicate field entries.
+#[test]
+fn declaration_problems_reports_duplicate_sensitive_field_entries() {
+    let mut declared = existing_event_type(schema_with_three_string_fields(), Vec::new());
+    declared.sensitive_fields = vec![
+        sensitive_field("currency", "owner_id"),
+        sensitive_field("currency", "note"), // duplicate field
+    ];
+
+    let problems = event_store::event_type_declaration_problems(&declared, None);
+
+    assert!(problems
+        .iter()
+        .any(|p| { p.error.code() == event_store::Error::SensitiveFieldSubjectAlias.code() }));
+}
+
+/// `event_type_declaration_problems` does NOT report a problem for a
+/// clean multi-field declaration with no alias or duplicate.
+#[test]
+fn declaration_problems_accepts_two_sensitive_fields_sharing_a_subject_field() {
+    let mut declared = existing_event_type(schema_with_three_string_fields(), Vec::new());
+    declared.sensitive_fields = vec![
+        sensitive_field("currency", "owner_id"),
+        sensitive_field("note", "owner_id"), // same subject_field, different field
+    ];
+
+    let problems = event_store::event_type_declaration_problems(&declared, None);
+
+    assert!(!problems
+        .iter()
+        .any(|p| { p.error.code() == event_store::Error::SensitiveFieldSubjectAlias.code() }));
+}

@@ -795,6 +795,53 @@ fn register_event_type_rejects_a_sensitive_field_on_a_non_string_leaf() {
     });
 }
 
+/// A sensitive field whose `subject_field` aliases another sensitive
+/// field's `field` breaks the in-place encryption loop (it would read
+/// ciphertext instead of the plaintext subject the pre-resolution pass
+/// collected, panicking the key lookup). Registration must reject this
+/// with `sensitive_field_subject_alias` - including the hint and guide
+/// the spec's error shape (§5.4) requires.
+#[test]
+fn register_event_type_rejects_a_sensitive_field_subject_alias_with_hint_and_guide() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, _pool, bc_name, jwt) = setup().await;
+        let router = skilj.graphql_router().await.unwrap();
+
+        let response = graphql_request(
+            &router,
+            Some(&jwt),
+            "mutation($bc: String!, $name: String!) { \
+                registerEventType(boundedContext: $bc, name: $name, \
+                    schema: \"{\\\"properties\\\":{\\\"email\\\":{\\\"type\\\":\\\"string\\\"},\\\"note\\\":{\\\"type\\\":\\\"string\\\"},\\\"owner_id\\\":{\\\"type\\\":\\\"string\\\"}}}\", \
+                    tagMappings: [], \
+                    sensitiveFields: [{field: \"email\", subjectKey: \"account\", subjectField: \"owner_id\"}, {field: \"note\", subjectKey: \"account\", subjectField: \"email\"}], \
+                    privateFields: [], \
+                    externalCreationAllowed: true, directCreationAllowed: true, systemTriggeredAllowed: false, \
+                    eventReadAllowed: true) { name } \
+            }",
+            json!({ "bc": bc_name, "name": "MoneyDeposited" }),
+        )
+        .await;
+
+        assert!(response.get("data").is_none() || response["data"]["registerEventType"].is_null());
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"],
+            "sensitive_field_subject_alias"
+        );
+        assert!(
+            response["errors"][0]["extensions"]["hint"].as_str().is_some(),
+            "hint must be present for a guided code"
+        );
+        assert!(
+            response["errors"][0]["extensions"]["guide"].as_str().is_some(),
+            "guide must be present for a guided code"
+        );
+    });
+}
+
 /// Drift audit finding #16 (2026-08-20, see project memory
 /// `skilj-drift-audit-2026-08-20`): before `valid_schema`, this exact
 /// registration - a malformed schema, no `tagMappings`, no
