@@ -1065,7 +1065,7 @@ pub async fn collect_blobs(
                     WHERE p.id::text = pin.holder_id)) \
                 OR (pin.holder_kind = 'command_proposal' AND NOT EXISTS ( \
                     SELECT 1 FROM {schema}.command_proposals c \
-                    WHERE c.id = pin.holder_id AND c.status = 'pending')) \
+                    WHERE c.id = pin.holder_id AND c.status IN ('pending', 'approving'))) \
              RETURNING pin.blob_id \
          ) \
          UPDATE {schema}.blobs SET grace_from = $1 \
