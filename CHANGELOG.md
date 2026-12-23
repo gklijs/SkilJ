@@ -809,6 +809,15 @@ README.md, "Status and stability").
   JSON if all values are invalid), and a corrupted SDL fails to parse
   so no block is extracted.
 
+- `createBoundedContextFromTemplate`/`resyncBoundedContextFromTemplate`
+  now mirror the template's command approval policies onto the tenant.
+  Previously the command-type rows were copied but the approval-policy
+  rows were not, so a command type that required human approval in the
+  template required none in the tenant - submissions committed directly
+  with no proposal. Resync backfills missing policies without clobbering
+  ones a tenant admin set, and never removes a tenant policy the
+  template later dropped.
+
 ## [0.4.0] - 2026-11-13
 
 ### Upgrading from 0.3
