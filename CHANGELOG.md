@@ -564,6 +564,18 @@ README.md, "Status and stability").
   `ReleaseBlobPin` rule (a holder is released only when "found gone") and the
   invariant that a proposal that exists can always be approved as far as its
   blobs go (docs/architecture.md §239).
+
+- A sensitive field whose `subject_field` names the same payload path as
+  another sensitive field's `field` (an alias), or a duplicate `field`
+  entry, is now rejected at registration with `sensitive_field_subject_alias`
+  (`400` over REST/GraphQL, with hint and guide). The in-place encryption
+  loop mutates the parsed payload while reading each `subject_field` from
+  it; an alias would read an earlier field's ciphertext instead of the
+  plaintext subject the pre-resolution pass collected, panicking the key
+  lookup deterministically on every write. The write path also now
+  snapshots subject values from the pre-mutation tree, so a pre-existing
+  aliased type in the database cannot panic. Both event types and command
+  types are covered, and `declaration_problems` reports it for `doctor`.
 - A fractional number in a tagged field no longer gets a tag that depends on
   dependency versions (the derive_tags number rule in specs/skilj.allium):
   - The tag text is written with zmij, named directly, instead of through

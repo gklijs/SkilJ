@@ -714,7 +714,7 @@ pub enum Error {
     /// A duplicate `field` double-encrypts (encrypting the first pass's
     /// ciphertext), and the read path cannot undo that. Both shapes are
     /// rejected at registration instead - mirroring
-    /// `SensitiveFieldTagOverlap`'s cross-entry rule.
+    /// [`SensitiveFieldTagOverlap`]'s cross-entry rule.
     #[error(
         "a sensitive field's subject_field may not alias another sensitive field's field, \
          and sensitive field entries must have distinct fields"
@@ -1506,6 +1506,32 @@ pub fn valid_sensitive_fields(schema: &str, sensitive_fields: &[SensitiveField])
                 ..
             })
         ) && resolve_field_kind(&properties, definitions.as_ref(), &s.subject_field).is_some()
+    })
+}
+
+/// Cross-entry check `valid_sensitive_fields` can't catch on its own
+/// (it runs per-entry via `std::slice::from_ref`): a sensitive field
+/// whose `subject_field` names the same payload path as any sensitive
+/// field's `field` (an alias), or a duplicate `field` entry. Both
+/// break the in-place encryption/decryption loop that reads each
+/// `subject_field` from the same parsed payload it mutates - an alias
+/// reads ciphertext instead of plaintext, panicking the pre-resolved
+/// key lookup; a duplicate double-encrypts, and the read path can't
+/// undo that. Used by `register_event_type`/`register_command_type`
+/// and `declaration_problems` alike.
+pub(crate) fn sensitive_sensitive_field_conflict(sensitive_fields: &[SensitiveField]) -> bool {
+    sensitive_fields.iter().any(|s| {
+        // Alias: subject_field points at any sensitive field's field
+        // (including its own - self-aliasing breaks the read path).
+        sensitive_fields
+            .iter()
+            .any(|other| other.field == s.subject_field)
+            // Duplicate: another entry shares this field.
+            || sensitive_fields
+                .iter()
+                .filter(|other| other.field == s.field)
+                .count()
+                > 1
     })
 }
 
