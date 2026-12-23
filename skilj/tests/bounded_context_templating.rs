@@ -1225,6 +1225,10 @@ fn a_templates_approval_policies_are_copied_to_its_tenants() {
         assert_eq!(ct[0]["approvalPolicy"]["approverRole"], "Approver");
         assert_eq!(ct[0]["approvalPolicy"]["deadlineSeconds"], 3600);
         assert_eq!(ct[0]["approvalPolicy"]["allowsSelfApproval"], true);
+
+        // Stop its background tasks: the shared runtime outlives the test,
+        // and every instance left running holds database connections.
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
     });
 }
 
@@ -1327,6 +1331,10 @@ fn a_templates_command_type_without_an_approval_policy_stays_approval_free_in_it
         assert_eq!(ct[0]["name"], "FreeCommand");
         assert_eq!(ct[0]["requiresApproval"], false);
         assert!(ct[0]["approvalPolicy"].is_null());
+
+        // Stop its background tasks: the shared runtime outlives the test,
+        // and every instance left running holds database connections.
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
     });
 }
 
@@ -1494,6 +1502,10 @@ fn resync_backfills_and_preserves_tenant_approval_policies() {
                 .unwrap()
                 .expect("the tenant's policy should not be removed by a template-side removal");
         assert_eq!(tenant_policy.deadline_seconds, Some(7200));
+
+        // Stop its background tasks: the shared runtime outlives the test,
+        // and every instance left running holds database connections.
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
     });
 }
 
@@ -1628,5 +1640,9 @@ fn an_approval_required_command_in_a_tenant_created_from_a_template_becomes_a_pr
                 .is_some(),
             "a proposal id should be returned: {response:?}"
         );
+
+        // Stop its background tasks: the shared runtime outlives the test,
+        // and every instance left running holds database connections.
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
     });
 }
