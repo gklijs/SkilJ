@@ -713,7 +713,7 @@ pub enum Error {
     /// A duplicate `field` double-encrypts (encrypting the first pass's
     /// ciphertext), and the read path cannot undo that. Both shapes are
     /// rejected at registration instead - mirroring
-    /// [`SensitiveFieldTagOverlap`]'s cross-entry rule.
+    /// `SensitiveFieldTagOverlap`'s cross-entry rule.
     #[error(
         "a sensitive field's subject_field may not alias another sensitive field's field, \
          and sensitive field entries must have distinct fields"
