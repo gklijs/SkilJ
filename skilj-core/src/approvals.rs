@@ -21,7 +21,7 @@ use crate::shared::Metadata;
 /// The most seconds an approval deadline may be. jiff 0.2's
 /// `Timestamp + SignedDuration` panics on overflow, and a proposal's
 /// `expires_at` is stamped as `now + deadline_seconds` in
-/// [`write_proposal`](crate::db::write_proposal), so an unbounded positive
+/// `write_proposal`, so an unbounded positive
 /// `BIGINT` stored here panics every later proposal write. jiff's latest
 /// representable instant is at unix second 253,402,207,200, so a deadline
 /// near that overflows when added to any recent `now`; this cap sits well
