@@ -639,6 +639,17 @@ README.md, "Status and stability").
   deletion takes them, and the command reads as having an unknown command
   type, as it does after the deletion (docs/architecture.md §251).
 
+- `skilj::dev::seed_admin` no longer grants Admin access onto an archived
+  bounded context. After a developer archived a context via the admin
+  console, the next server start silently re-granted onto it, and
+  `SkiljBuilder::build()` failed with `bounded_context_archived` with no
+  in-product recovery. `seed_admin` now skips a non-`Active` context (logging
+  a warning), so `build()` reports its types as `skipped_no_access` and
+  succeeds — matching the designed behavior for a context the reconciliation
+  role has no grant on, and the rule
+  `access_control::grant_role_access_mapping` already enforced
+  (docs/architecture.md §220).
+
 ### Documentation
 
 - `specs/skilj.allium` is now the specification of both implementations,
