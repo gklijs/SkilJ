@@ -54,8 +54,12 @@ include!(concat!(env!("OUT_DIR"), "/banking_generated.rs"));
 /// independently hand-maintained copies of the same match could.
 fn apply_money_event(balance: i64, event: &BankingEvent) -> i64 {
     match event {
-        BankingEvent::MoneyDeposited(p) => balance + p.amount,
-        BankingEvent::MoneyWithdrawn(p) => balance - p.amount,
+        BankingEvent::MoneyDeposited(p) => balance
+            .checked_add(p.amount)
+            .expect("balance overflow: a deposit exceeded i64::MAX"),
+        BankingEvent::MoneyWithdrawn(p) => balance
+            .checked_sub(p.amount)
+            .expect("balance underflow: a withdrawal exceeded the balance"),
     }
 }
 
@@ -65,11 +69,21 @@ fn balance_of(matching_events: &[BankingEvent]) -> i64 {
 
 fn decide_deposit_money(
     payload: &DepositMoneyPayload,
-    _matching_events: &[BankingEvent],
+    matching_events: &[BankingEvent],
 ) -> CommandDecision {
     if payload.amount <= 0 {
         return CommandDecision::Rejected {
             reason: "deposit amount must be positive".into(),
+            kind: "invalid_amount".into(),
+        };
+    }
+    let balance = balance_of(matching_events);
+    if balance.checked_add(payload.amount).is_none() {
+        return CommandDecision::Rejected {
+            reason: format!(
+                "deposit of {} would overflow account {} balance {}",
+                payload.amount, payload.account_id, balance
+            ),
             kind: "invalid_amount".into(),
         };
     }
@@ -153,8 +167,18 @@ impl skilj::Projection for AccountBalance {
     }
     fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
         match event {
-            BankingEvent::MoneyDeposited(p) => state.balance += p.amount,
-            BankingEvent::MoneyWithdrawn(p) => state.balance -= p.amount,
+            BankingEvent::MoneyDeposited(p) => {
+                state.balance = state
+                    .balance
+                    .checked_add(p.amount)
+                    .expect("balance overflow: a deposit exceeded i64::MAX")
+            }
+            BankingEvent::MoneyWithdrawn(p) => {
+                state.balance = state
+                    .balance
+                    .checked_sub(p.amount)
+                    .expect("balance underflow: a withdrawal exceeded the balance")
+            }
         }
     }
 }
