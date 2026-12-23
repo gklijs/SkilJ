@@ -773,14 +773,6 @@ README.md, "Status and stability").
   docs/architecture.md §214 and the rustdoc of
   `CommandType::approval_allows_self_approval` and `CommandApprovalPolicy`
   say so now.
-- `createBoundedContextFromTemplate`/`resyncBoundedContextFromTemplate`
-  now mirror the template's command approval policies onto the tenant.
-  Previously the command-type rows were copied but the approval-policy
-  rows were not, so a command type that required human approval in the
-  template required none in the tenant - submissions committed directly
-  with no proposal. Resync backfills missing policies without clobbering
-  ones a tenant admin set, and never removes a tenant policy the
-  template later dropped.
 - skilj-demo's banking `DepositMoney` now rejects a deposit whose amount
   would overflow the account's balance past `i64::MAX`, instead of
   accepting it and letting the balance fold wrap (release) or panic in the
