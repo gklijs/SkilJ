@@ -146,3 +146,60 @@ fn two_accounts_never_affect_each_other() {
         assert_eq!(state_b.balance, 0);
     });
 }
+
+/// A deposit that would overflow `i64::MAX` is rejected at decide time
+/// (`invalid_amount`) rather than being accepted and corrupting the
+/// projection/snapshot fold with a wrapped negative balance - the
+/// original bug, which in debug aborted the commit and in release
+/// silently destroyed the balance invariant.
+#[test]
+fn a_deposit_that_would_overflow_the_balance_is_rejected() {
+    runtime().block_on(async {
+        if test_db().await.is_none() {
+            return;
+        }
+        let (skilj, pool, mappings) = setup().await;
+        let mapping = mapping_for(&mappings, BOUNDED_CONTEXT);
+        let router = skilj.rest_router();
+        let account = unique_name("account");
+
+        let deposit = mint_command_token(&pool, mapping, BOUNDED_CONTEXT, "DepositMoney").await;
+
+        // i64::MAX on a fresh account (balance 0) fits exactly, so it is
+        // accepted.
+        let response = trigger(
+            &router,
+            &deposit,
+            serde_json::json!({ "account_id": account, "amount": i64::MAX }),
+        )
+        .await;
+        assert!(
+            accepted(&response),
+            "deposit of i64::MAX on a fresh account should be accepted: {response:?}"
+        );
+
+        // Any further positive deposit would overflow the balance, so it
+        // is rejected with invalid_amount - not accepted to wrap later.
+        let response = trigger(
+            &router,
+            &deposit,
+            serde_json::json!({ "account_id": account, "amount": 1 }),
+        )
+        .await;
+        assert!(
+            !accepted(&response),
+            "a deposit that would overflow the balance must be rejected: {response:?}"
+        );
+        assert_eq!(rejection_kind(&response), "invalid_amount");
+
+        // The balance stays at i64::MAX - the projection fold did not
+        // wrap to a negative value.
+        let state: AccountBalanceState =
+            projection_state(&pool, BOUNDED_CONTEXT, "AccountBalance", &account).await;
+        assert_eq!(
+            state.balance,
+            i64::MAX,
+            "the balance must not have wrapped to a negative value"
+        );
+    });
+}
