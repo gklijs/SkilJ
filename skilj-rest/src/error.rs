@@ -180,6 +180,7 @@ fn status_for(err: &CoreError) -> StatusCode {
             EventStoreError::BlobReferenceInvalid { .. } => StatusCode::BAD_REQUEST,
             EventStoreError::InvalidBlobField(_) => StatusCode::BAD_REQUEST,
             EventStoreError::SensitiveFieldWithoutSubject => StatusCode::BAD_REQUEST,
+            EventStoreError::SensitiveFieldUnresolvable => StatusCode::BAD_REQUEST,
             EventStoreError::ReservedIdempotencyKeyPrefix => StatusCode::BAD_REQUEST,
             EventStoreError::IdempotencyKeyTooLong => StatusCode::BAD_REQUEST,
             EventStoreError::DedupeAndIdempotencyKey => StatusCode::BAD_REQUEST,

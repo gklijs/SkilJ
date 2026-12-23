@@ -19,6 +19,23 @@ README.md, "Status and stability").
   snapshot row after the event granting that ownership was retracted
   (docs/architecture.md §27, §235, §276).
 
+### Fixed
+
+- **Sensitive/private field redaction and encryption now fail closed for
+  non-object JSON payloads and unresolvable nested paths** (SEC-04): a
+  payload that parses as valid JSON but is not an object (a bare string,
+  number, boolean, or array), or an object whose declared nested path's
+  outer segment is not an object, was previously echoed verbatim by
+  `redact_payload` (MCP read path) and stored in plaintext by
+  `try_protect_sensitive_fields_from_value` (write path), because the
+  declared sensitive/private field could not be located and the code
+  returned the payload unchanged. Both paths now fail closed — the write
+  is refused with `sensitive_field_unresolvable`, and MCP tools show a
+  redaction marker — matching the `render_parked_delivery` SEC-04
+  precedent. A permissive schema (one without a top-level
+  `"type": "object"`) admits such payloads, since JSON Schema
+  `properties`/`required` are no-ops on non-object instances.
+
 ### Upgrading from 0.4
 
 - Each bounded context's `projection_partition_progress` and

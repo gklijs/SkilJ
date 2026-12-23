@@ -294,6 +294,74 @@ fn try_protect_sensitive_fields_skips_a_declared_field_that_is_absent() {
     assert!(protected.encryption_keys.is_empty());
 }
 
+#[test]
+fn try_protect_sensitive_fields_refuses_a_non_object_payload() {
+    let sensitive_fields = vec![SensitiveField {
+        field: "email".into(),
+        subject_key: "user".into(),
+        subject_field: "user_id".into(),
+    }];
+    for payload in ["\"a@x.com\"", "42", "true", "[\"a@x.com\"]"] {
+        let err = event_store::try_protect_sensitive_fields(&sensitive_fields, payload, |_, _| {
+            panic!("resolve_key must never be called for a non-object payload")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.code(),
+            event_store::Error::SensitiveFieldUnresolvable.code()
+        );
+    }
+}
+
+#[test]
+fn try_protect_sensitive_fields_refuses_a_nested_path_whose_outer_is_not_an_object() {
+    let sensitive_fields = vec![SensitiveField {
+        field: "address.street".into(),
+        subject_key: "user".into(),
+        subject_field: "user_id".into(),
+    }];
+    // `address` is a string, not an object with `street`.
+    let payload = r#"{"address":"Main 1","user_id":"u1"}"#;
+    let err = event_store::try_protect_sensitive_fields(&sensitive_fields, payload, |_, _| {
+        panic!("resolve_key must never be called when the nested outer is not an object")
+    })
+    .unwrap_err();
+    assert_eq!(
+        err.code(),
+        event_store::Error::SensitiveFieldUnresolvable.code()
+    );
+}
+
+#[test]
+fn protect_sensitive_fields_fails_closed_for_a_non_object_payload() {
+    let sensitive_fields = vec![SensitiveField {
+        field: "email".into(),
+        subject_key: "user".into(),
+        subject_field: "user_id".into(),
+    }];
+    let protected =
+        event_store::protect_sensitive_fields(&sensitive_fields, "\"a@x.com\"", |_, _| {
+            panic!("resolve_key must never be called for a non-object payload")
+        });
+    assert_eq!(protected.payload, "null");
+    assert!(protected.encryption_keys.is_empty());
+}
+
+#[test]
+fn protect_sensitive_fields_fails_closed_for_a_nested_outer_that_is_not_an_object() {
+    let sensitive_fields = vec![SensitiveField {
+        field: "address.street".into(),
+        subject_key: "user".into(),
+        subject_field: "user_id".into(),
+    }];
+    let payload = r#"{"address":"Main 1","user_id":"u1"}"#;
+    let protected = event_store::protect_sensitive_fields(&sensitive_fields, payload, |_, _| {
+        panic!("resolve_key must never be called when the nested outer is not an object")
+    });
+    assert_eq!(protected.payload, "null");
+    assert!(protected.encryption_keys.is_empty());
+}
+
 // --- render_event/render_command: the previously-panicking branch ---
 
 fn event_type_with_sensitive_field() -> EventType {
