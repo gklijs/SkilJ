@@ -59,13 +59,25 @@ pub fn redact_payload(
             if !slot.is_null() {
                 *slot = Value::String(marker.to_string());
             }
-        } else if skilj_core::event_store::payload_outer_is_non_object(&parsed, field) {
+        } else if outer_is_non_object(&parsed, field) {
             return Value::String(
                 "[redacted: a payload whose declared field could not be resolved]".to_string(),
             );
         }
     }
     parsed
+}
+
+/// Whether `field` is a nested path `outer.inner` whose `outer` segment
+/// holds a value that is neither an object nor null, so the declared leaf
+/// cannot resolve although the data may be there in another shape. The
+/// same rule as skilj-core's `payload_json::payload_outer_is_non_object`,
+/// kept private here so skilj-core's public surface doesn't grow.
+fn outer_is_non_object(payload: &Value, field: &str) -> bool {
+    let Some((outer, _)) = field.split_once('.') else {
+        return false;
+    };
+    matches!(payload.get(outer), Some(v) if !v.is_object() && !v.is_null())
 }
 
 #[cfg(test)]

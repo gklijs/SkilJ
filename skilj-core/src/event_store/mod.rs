@@ -1399,11 +1399,6 @@ pub fn payload_field_value_mut<'a>(
     }
 }
 
-/// Whether `field` is a nested path `outer.inner` whose `outer` segment
-/// exists in `payload` but is neither an object nor null. Kept in
-/// `payload_json` to keep this file under its line-count ratchet.
-pub use crate::payload_json::payload_outer_is_non_object;
-
 /// Black box (see the note above rule `RegisterEventType`): a registered
 /// `schema` is well-formed JSON Schema - drift audit finding #16
 /// (2026-08-20, see project memory `skilj-drift-audit-2026-08-20`).

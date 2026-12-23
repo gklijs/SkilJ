@@ -346,7 +346,7 @@ pub(crate) fn json_number_to_string(n: &serde_json::Number) -> String {
 /// the declared path expects. A bare field name (no dot) never matches:
 /// on an object payload an absent bare field is simply absent, with no
 /// value that could be the sensitive data in a different shape.
-pub fn payload_outer_is_non_object(payload: &serde_json::Value, field: &str) -> bool {
+pub(crate) fn payload_outer_is_non_object(payload: &serde_json::Value, field: &str) -> bool {
     let Some((outer, _)) = field.split_once('.') else {
         return false;
     };
