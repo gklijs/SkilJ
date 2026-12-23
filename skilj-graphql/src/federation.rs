@@ -243,7 +243,21 @@ pub fn published_sdl(schema: &Schema) -> String {
 
 /// The text of `type {name} { ... }` in an SDL async-graphql exported,
 /// which puts each type's closing brace alone at the start of a line.
+/// The SDL is parsed first so a raw-text search can't be fooled by
+/// attacker-chosen text at column 0 (e.g. an enum value containing
+/// newlines, written unquoted by async-graphql's SDL exporter) that
+/// creates a fake `type {name} { ... }` block before the real one - a
+/// corrupted SDL fails to parse, so no block is copied into the published
+/// federation SDL.
 fn type_block<'a>(sdl: &'a str, name: &str) -> Option<&'a str> {
+    let document: ServiceDocument = async_graphql::parser::parse_schema(sdl).ok()?;
+    if !document
+        .definitions
+        .iter()
+        .any(|def| matches!(def, TypeSystemDefinition::Type(ty) if ty.node.name.node == name))
+    {
+        return None;
+    }
     let header = format!("type {name} {{\n");
     let start = if sdl.starts_with(&header) {
         0
@@ -400,6 +414,41 @@ mod tests {
         );
         assert_eq!(type_block(sdl, "Query"), Some("type Query {\n\ta: Int\n}"));
         assert_eq!(type_block(sdl, "Mutation"), None);
+    }
+
+    #[test]
+    fn type_block_rejects_sdl_corrupted_by_an_injected_enum_value() {
+        // The SDL that async-graphql would export if an enum value
+        // containing newlines were registered unvalidated: the injected
+        // `type Subscription { ... }` appears at column 0 inside the enum
+        // block, before the real `type Subscription { ... }`. The
+        // corrupted SDL fails to parse, so `type_block` returns None
+        // instead of copying the injected block into the published SDL.
+        let corrupted = "\
+enum Ledgerpoisonctx_state_status {
+\tACTIVE
+\tA
+type Subscription {
+\tb: Int
+}
+B
+}
+
+type Subscription {
+\tb: Int!
+}
+";
+        assert_eq!(
+            type_block(corrupted, "Subscription"),
+            None,
+            "type_block must not extract a block from SDL corrupted by injection"
+        );
+    }
+
+    #[test]
+    fn type_block_rejects_unparseable_sdl() {
+        assert_eq!(type_block("not valid sdl {{{}}}", "Subscription"), None);
+        assert_eq!(type_block("", "Subscription"), None);
     }
 
     #[test]
