@@ -12,6 +12,12 @@ README.md, "Status and stability").
 
 ### Upgrading from 0.4
 
+- Each bounded context's `projection_partition_progress` and
+  `snapshot_partition_progress` tables get a nullable `partition_count`
+  column, added by an idempotent startup patch (part of the unreleased
+  schema level 2, no new global migration). Existing rows get `NULL`, read
+  as "count unknown, trust it", so a deploy onto a context whose
+  `PARTITION_COUNT` didn't change is a no-op.
 - Remaining audit `54e1cf9` security & performance fixes (docs/architecture.md
   §275):
   - **GraphQL `ExpensiveFieldBudget` & `_entities` bounds:** `ExpensiveFieldBudget`

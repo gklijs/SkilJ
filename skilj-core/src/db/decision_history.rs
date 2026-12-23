@@ -72,7 +72,7 @@ pub(super) async fn decision_history<'a>(
             }
             let Some(subject_value) =
                 crate::event_store::payload_field_value(&payload, &field.subject_field)
-                    .and_then(crate::event_store::json_scalar_to_string)
+                    .and_then(crate::payload_json::json_scalar_to_string)
             else {
                 first_parse_err = Some(unavailable());
                 break 'scan;
@@ -218,7 +218,7 @@ pub(super) async fn decision_history<'a>(
             let ciphertext = leaf.as_str().ok_or_else(unavailable)?.to_string();
             let subject_value =
                 crate::event_store::payload_field_value(&payload, &field.subject_field)
-                    .and_then(crate::event_store::json_scalar_to_string)
+                    .and_then(crate::payload_json::json_scalar_to_string)
                     .ok_or_else(unavailable)?;
             let subject = (
                 event.bounded_context.name.clone(),
