@@ -33355,7 +33355,7 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to drop of `serde_json::Value` which can panic",
       "source": "*slot = serde_json::Value::Null;",
-      "count": 3
+      "count": 2
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
@@ -33367,7 +33367,7 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to drop of `serde_json::Value` which can panic",
       "source": "}",
-      "count": 8
+      "count": 7
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
@@ -33521,12 +33521,6 @@
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
-      "message": "call to function `event_store::redact_every_sensitive_field` which can panic",
-      "source": "Err(_) => redact_every_sensitive_field(&event_type.sensitive_fields, &payload),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to function `event_store::redact_unentitled_private_fields` which can panic",
       "source": "redact_unentitled_private_fields(command, &decrypted, access_mapping, grants, |g| { g.bounded_context.same_as(&command.bounded_context) && g.command_id.as_deref() == Some(command.id.as_str()) })",
       "count": 1
@@ -33559,6 +33553,12 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to function `payload_json::derive_mapped_tags` which can panic",
       "source": "crate::payload_json::derive_mapped_tags(tag_mappings, payload, blind, bounded_context)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/event_store/mod.rs",
+      "message": "call to function `payload_json::redact_every_sensitive_field` which can panic",
+      "source": "Err(_) => crate::payload_json::redact_every_sensitive_field( &event_type.sensitive_fields, &payload, ),",
       "count": 1
     },
     {
@@ -33811,7 +33811,7 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to method `std::result::Result::<T, E>::unwrap_or` which can panic",
       "source": "serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);",
-      "count": 3
+      "count": 2
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
@@ -33846,8 +33846,14 @@
     {
       "file": "skilj-core/src/payload_json.rs",
       "message": "call to drop of `serde_json::Value` which can panic",
+      "source": "*slot = serde_json::Value::Null;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/payload_json.rs",
+      "message": "call to drop of `serde_json::Value` which can panic",
       "source": "}",
-      "count": 3
+      "count": 4
     },
     {
       "file": "skilj-core/src/payload_json.rs",
@@ -33983,14 +33989,32 @@
     },
     {
       "file": "skilj-core/src/payload_json.rs",
+      "message": "call to method `core::str::<impl str>::split_once` which can panic",
+      "source": "let Some((outer, _)) = field.split_once('.') else {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/payload_json.rs",
       "message": "call to method `jsonschema::Validator::<F>::is_valid` which can panic",
       "source": "validator.is_valid(&payload_value).then_some(payload_value)",
       "count": 1
     },
     {
       "file": "skilj-core/src/payload_json.rs",
+      "message": "call to method `serde_json::Value::get` which can panic",
+      "source": "matches!(payload.get(outer), Some(v) if !v.is_object() && !v.is_null())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/payload_json.rs",
       "message": "call to method `std::result::Result::<T, E>::unwrap_or` which can panic",
       "source": "let parsed: Value = serde_json::from_str(payload).unwrap_or(Value::Null);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/payload_json.rs",
+      "message": "call to method `std::result::Result::<T, E>::unwrap_or` which can panic",
+      "source": "serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);",
       "count": 1
     },
     {
