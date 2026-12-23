@@ -2944,6 +2944,100 @@ fn destroy_encryption_key_is_irreversible_and_a_later_provision_is_a_new_key() {
     });
 }
 
+/// `destroy_encryption_key_by_id` scopes the destroy to the exact row that
+/// was validated, not to "whatever active key exists for this subject at
+/// destroy time". After a key is destroyed and a fresh one re-provisioned
+/// (docs/architecture.md §107), destroying by the *old* key's id affects
+/// zero rows and returns `encryption_key_not_active` instead of
+/// crypto-shredding the re-provisioned key - the race the resolver's
+/// read-validate-destroy window used to lose silently. The returned
+/// `EncryptionKey` is built from the row actually destroyed (`RETURNING`),
+/// not from the stale pre-sweep pure-rule clone.
+#[test]
+fn destroy_encryption_key_by_id_targets_the_validated_row_and_refuses_a_stale_one() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let master = KeyService::new(InMemoryKeyProvider::from_bytes([2u8; 32]));
+
+        let (_k1, k1_id, _) =
+            db::get_or_create_encryption_key(&pool, &bc.name, "user", "race", &master)
+                .await
+                .unwrap();
+        let now = test_now();
+        let destroyed = db::destroy_encryption_key_by_id(&pool, &bc.name, k1_id, now)
+            .await
+            .unwrap();
+        assert_eq!(destroyed.status, EncryptionKeyStatus::Destroyed);
+        assert_eq!(destroyed.subject_key, "user");
+        assert_eq!(destroyed.subject_value, "race");
+        assert_eq!(destroyed.destroyed_at, Some(now));
+
+        // Re-provision a fresh key for the same subject (§107): a genuinely
+        // different row, not the destroyed one revived.
+        let (k2, k2_id, _) =
+            db::get_or_create_encryption_key(&pool, &bc.name, "user", "race", &master)
+                .await
+                .unwrap();
+        assert_eq!(k2.status, EncryptionKeyStatus::Active);
+        assert_ne!(k2_id, k1_id);
+
+        // Destroying by the *old* (already-destroyed) key's id must affect
+        // zero rows and error, NOT shred the re-provisioned k2.
+        let err = db::destroy_encryption_key_by_id(&pool, &bc.name, k1_id, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "encryption_key_not_active");
+
+        // The re-provisioned key survived.
+        let active = db::get_active_encryption_key(&pool, &bc.name, "user", "race")
+            .await
+            .unwrap()
+            .expect("the re-provisioned key must survive a stale destroy");
+        assert_eq!(active.status, EncryptionKeyStatus::Active);
+
+        // Destroying by k2's id does shred it, and returns k2 (not k1).
+        let destroyed_k2 = db::destroy_encryption_key_by_id(&pool, &bc.name, k2_id, now)
+            .await
+            .unwrap();
+        assert_eq!(destroyed_k2.status, EncryptionKeyStatus::Destroyed);
+        assert_eq!(
+            db::get_active_encryption_key(&pool, &bc.name, "user", "race")
+                .await
+                .unwrap(),
+            None
+        );
+
+        // A non-existent key id is also `encryption_key_not_active`, not
+        // a silent Ok.
+        let err = db::destroy_encryption_key_by_id(&pool, &bc.name, 999_999, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "encryption_key_not_active");
+    });
+}
+
+/// `destroy_encryption_key_on` (the by-identity variant used by the secrets
+/// path and by tests that call `destroy_encryption_key` directly) now
+/// checks `rows_affected`: a destroy that matches zero rows is an error,
+/// not a silent `Ok(())`.
+#[test]
+fn destroy_encryption_key_on_a_subject_with_no_active_key_errors_not_succeeds() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let err =
+            db::destroy_encryption_key(&pool, &bc.name, "user", "never_provisioned", test_now())
+                .await
+                .unwrap_err();
+        assert_eq!(err.code(), "encryption_key_not_active");
+    });
+}
+
 // --- get_active_data_key (real decrypt-on-read) ---
 
 /// `get_active_data_key` round-trips a provisioned key back to the

@@ -986,6 +986,34 @@ pub async fn get_active_encryption_key(
     )
 }
 
+/// [`get_active_encryption_key`] with the validated row's own synthetic
+/// `id` alongside the domain entity (which carries none, matching `entity
+/// EncryptionKey` itself). `resolvers::subject_erasure`'s own
+/// read-validate-destroy cycle uses this so the destroy step can scope its
+/// `UPDATE` to the exact row that was validated - `WHERE id = $n AND
+/// status = 'active'` - instead of matching by subject identity, which
+/// under a concurrent erasure-plus-re-provision would latch onto a
+/// freshly provisioned key the caller never validated and crypto-shred it
+/// (docs/architecture.md §107: data written after an erasure gets a new
+/// key, and that key must survive). The `id` is the same one
+/// `get_or_create_encryption_key` already returns for FK-linking.
+#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
+pub async fn get_active_encryption_key_with_id(
+    pool: &Pool,
+    bounded_context: &str,
+    subject_key: &str,
+    subject_value: &str,
+) -> crate::error::Result<Option<(EncryptionKey, i64)>> {
+    let Some(bc) = get_bounded_context(pool, bounded_context).await? else {
+        return Ok(None);
+    };
+    Ok(
+        get_active_encryption_key_row(pool, bounded_context, subject_key, subject_value)
+            .await?
+            .map(|row| (row.to_domain(bc), row.id)),
+    )
+}
+
 /// The real decrypt-on-read pass's own lookup - the active subject's
 /// `DataKey`, unwrapped and ready to decrypt with, if any. Composes
 /// `get_active_encryption_key_row` (already used by `get_or_create_encryption_key`)
@@ -1132,6 +1160,13 @@ pub async fn list_active_data_keys_for_subject_value(
 /// defensively, since the pure rule already rejects an inactive key
 /// before this is ever called.
 ///
+/// Returns [`crate::event_store::Error::EncryptionKeyNotActive`] when the
+/// `UPDATE` affects zero rows - the validated key was destroyed by a
+/// concurrent erasure between the read and this destroy - instead of
+/// silently reporting success. A concurrent `forgetSubject` that lost the
+/// race is a benign no-op for the *row* it tried to destroy, but it must
+/// not return `Ok` describing a key it never touched.
+///
 /// Refuses the secrets namespace (`secrets::is_reserved_subject_key`): a
 /// secret version's key is only ever shredded by `put_secret_value`/
 /// `revoke_secret`, which retire the version row in the same transaction.
@@ -1150,11 +1185,68 @@ pub async fn destroy_encryption_key(
     destroy_encryption_key_on(pool, &schema, subject_key, subject_value, destroyed_at).await
 }
 
+/// [`destroy_encryption_key`] scoped to the exact row that was validated,
+/// not to "whatever active key exists for this subject at destroy time".
+/// `resolvers::subject_erasure`'s read-validate-destroy cycle reads the
+/// key (unlocked, minutes-to-seconds before this runs) then runs five
+/// erasure sweeps before destroying; matching the destroy by subject
+/// identity in that window lets a concurrent second erasure - still
+/// running from a stale read of a key the first erasure already destroyed
+/// - latch onto a freshly re-provisioned key (docs/architecture.md §107)
+/// and crypto-shred it, making all post-erasure data written under it
+/// permanently unreadable while returning `Ok` with a payload describing
+/// the stale key it never destroyed.
+///
+/// Scoping to `WHERE id = $n AND status = 'active'` closes that window:
+/// the second erasure's `UPDATE` affects zero rows (the id it validated is
+/// already `destroyed`) and returns
+/// [`crate::event_store::Error::EncryptionKeyNotActive`] instead of shredding
+/// the re-provisioned key. The returned `EncryptionKey` is built from the
+/// row actually destroyed (`RETURNING`), not from the stale pre-sweep
+/// pure-rule clone, so the mutation payload cannot describe a row it
+/// never touched.
+///
+/// Not used by the secrets path: a secret version's key is shredded by
+/// `put_secret_value`/`revoke_secret` via the internal
+/// `destroy_encryption_key_on` in the same transaction that retires the
+/// version row, which is safe by construction. This function is the
+/// subject-erasure resolver's own destroy, scoped to the row
+/// [`get_active_encryption_key_with_id`] returned.
+#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
+pub async fn destroy_encryption_key_by_id(
+    pool: &Pool,
+    bounded_context: &str,
+    key_id: i64,
+    destroyed_at: Timestamp,
+) -> crate::error::Result<EncryptionKey> {
+    let bc = require_bounded_context(pool, bounded_context).await?;
+    let schema = schema_ident(bounded_context);
+    let row: Option<EncryptionKeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \
+         wrapped_key = NULL, wrap_nonce = NULL \
+         WHERE id = $2 AND status = 'active' \
+         RETURNING {ENCRYPTION_KEY_COLUMNS}"
+    )))
+    .bind(destroyed_at.to_sqlx())
+    .bind(key_id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(|r| r.to_domain(bc))
+        .ok_or_else(|| crate::error::Error::from(crate::event_store::Error::EncryptionKeyNotActive))
+}
+
 /// [`destroy_encryption_key`] on any executor, with the schema already in
 /// hand - so a secret rotation (`put_secret_value`) or revocation
 /// (`revoke_secret`) can shred the superseded version's key in the *same*
 /// transaction that retires it, never a second pooled connection and never
 /// a window where the version is gone but its key is not.
+///
+/// Returns [`crate::event_store::Error::EncryptionKeyNotActive`] when the
+/// `UPDATE` affects zero rows. The secrets path calls this in the same
+/// transaction that just read the active version, so zero rows is a real
+/// error, not a benign race outcome. The public
+/// [`destroy_encryption_key`] - used by tests that first provision a key -
+/// has the same behaviour.
 pub(super) async fn destroy_encryption_key_on(
     executor: impl sqlx::PgExecutor<'_>,
     schema: &str,
@@ -1162,7 +1254,7 @@ pub(super) async fn destroy_encryption_key_on(
     subject_value: &str,
     destroyed_at: Timestamp,
 ) -> crate::error::Result<()> {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let result = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \
          wrapped_key = NULL, wrap_nonce = NULL \
          WHERE subject_key = $2 AND subject_value = $3 AND status = 'active'"
@@ -1172,6 +1264,11 @@ pub(super) async fn destroy_encryption_key_on(
     .bind(subject_value)
     .execute(executor)
     .await?;
+    if result.rows_affected() == 0 {
+        return Err(crate::error::Error::from(
+            crate::event_store::Error::EncryptionKeyNotActive,
+        ));
+    }
     Ok(())
 }
 
