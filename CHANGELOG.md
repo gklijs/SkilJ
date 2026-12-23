@@ -583,7 +583,6 @@ README.md, "Status and stability").
   applied); the transition refuses with `no_projection_rebuild_staged`
   when the pending row is gone, and the discard refuses with the same error
   when it deletes 0 rows.
-
 - A fractional number in a tagged field no longer gets a tag that depends on
   dependency versions (the derive_tags number rule in specs/skilj.allium):
   - The tag text is written with zmij, named directly, instead of through
