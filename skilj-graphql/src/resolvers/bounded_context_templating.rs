@@ -159,6 +159,40 @@ async fn apply_template_registrations(
         skilj_core::db::upsert_command_type(pool, registration.command_type())
             .await
             .map_err(to_graphql_error)?;
+        // Mirror the template's approval policy onto the tenant. The
+        // `command_types` row itself carries no approval state (issue #98
+        // keeps that in a separate `command_approval_policies` table), so
+        // without this a command type that required human approval in the
+        // template requires none in the tenant - every copied command
+        // type would commit directly with no proposal.
+        //
+        // Backfill only: a tenant policy that already exists is left
+        // untouched. `createBoundedContextFromTemplate`'s tenant is
+        // brand-new here, so this always copies; `resyncBoundedContext-
+        // FromTemplate` never clobbers a policy a tenant admin set or
+        // stripped one the template later removed - the same "startup
+        // never removes a protection" stance §102 takes for the
+        // resolver's `requiresApproval`-omitted arm.
+        let tenant_policy =
+            skilj_core::db::get_command_approval_policy(pool, &tenant.name, &source.name)
+                .await
+                .map_err(to_graphql_error)?;
+        if tenant_policy.is_none() {
+            let template_policy =
+                skilj_core::db::get_command_approval_policy(pool, &template.name, &source.name)
+                    .await
+                    .map_err(to_graphql_error)?;
+            if let Some(template_policy) = &template_policy {
+                skilj_core::db::set_command_approval_policy(
+                    pool,
+                    &tenant.name,
+                    &source.name,
+                    Some(template_policy),
+                )
+                .await
+                .map_err(to_graphql_error)?;
+            }
+        }
     }
 
     let template_projections =
