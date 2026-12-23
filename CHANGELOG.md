@@ -679,6 +679,17 @@ README.md, "Status and stability").
   locks the bounded context's table before `roles`, in the order the
   deletion takes them, and the command reads as having an unknown command
   type, as it does after the deletion (docs/architecture.md §251).
+- An approval policy `deadline_seconds` too large to add to `now` without
+  overflowing `jiff::Timestamp` is now refused with `invalid_approval_policy`
+  at registration (and by the doctor's startup check), the same as a
+  non-positive one, instead of being stored and later panicking every
+  proposal write. `write_proposal`'s `expires_at` arithmetic now uses checked
+  addition and surfaces an overflow as `invalid_approval_policy` rather than
+  panicking, so a value that bypassed the gate (a pre-existing row or a
+  direct DB write) no longer drops the connection on submissions or aborts
+  the whole deadline batch on each tick. The `command_approval_policies`
+  CHECK mirrors the bound for new tables; existing tables keep the older
+  `> 0` CHECK until rebuilt, with the Rust gate as primary.
 
 - `skilj::dev::seed_admin` no longer grants Admin access onto an archived
   bounded context. After a developer archived a context via the admin
