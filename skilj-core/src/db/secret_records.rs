@@ -357,9 +357,15 @@ pub async fn revoke_secret(
     now: Timestamp,
 ) -> crate::error::Result<Secret> {
     secrets::validate_secret_name(name).map_err(crate::error::Error::from)?;
+    let generation = context_generation(pool, bounded_context).await?;
     let bc = require_bounded_context(pool, bounded_context).await?;
     let schema = schema_ident(bounded_context);
     let mut tx = pool.begin().await?;
+    // The bounded context's row first, as every writer takes it before the
+    // context's tables and the key's state row (docs/architecture.md
+    // §230): its deletion waits for this, and a context created again
+    // under the name since the read above is refused.
+    lock_expected_generation(&mut tx, bounded_context, &generation).await?;
     acquire_secret_lock(&mut tx, bounded_context, name).await?;
 
     let Some(row) = get_active_secret_row_on(&mut *tx, bounded_context, name, true).await? else {

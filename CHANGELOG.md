@@ -626,6 +626,15 @@ README.md, "Status and stability").
   context-scoped `rotateMasterKey` for a context deleted meanwhile is
   refused instead of rotating the default key. A delayed check no longer
   records a deleted bounded-context key again.
+- `revoke_secret` now takes the bounded-context generation lock
+  (`lock_expected_generation`) before the per-secret advisory lock, closing
+  the lifetime race the #221 generation mechanism left open for revocation:
+  a revoke that read the context before a `hard_delete_bounded_context` +
+  re-create under the same name used to land on the new lifetime's tables and
+  irreversibly crypto-shred its active secret (NULLing `wrapped_key`/
+  `wrap_nonce`), with no recovery even against the master key. It now
+  refuses with the missing-row error, as `put_secret_value` already did
+  (docs/architecture.md §230).
 - Revoking a role with several grants no longer deadlocks (`40P01`) with
   startup's access-trail baseline running at the same time: it now locks
   all of the role's grants before recording the first `AccessRevoked`.
