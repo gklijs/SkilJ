@@ -973,7 +973,8 @@ pub(super) fn command_approval_policies_table_ddl(schema: &str) -> String {
         "CREATE TABLE IF NOT EXISTS {schema}.command_approval_policies (
             command_type_name TEXT PRIMARY KEY REFERENCES {schema}.command_types (name),
             approver_role TEXT,
-            deadline_seconds BIGINT CHECK (deadline_seconds IS NULL OR deadline_seconds > 0),
+            deadline_seconds BIGINT CHECK (deadline_seconds IS NULL OR \
+                (deadline_seconds > 0 AND deadline_seconds <= 100000000000)),
             allow_self_approval BOOLEAN NOT NULL DEFAULT false
         )"
     )

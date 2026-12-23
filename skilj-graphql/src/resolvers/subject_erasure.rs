@@ -15,10 +15,15 @@ use async_graphql::dynamic::{Field, FieldFuture, FieldValue, InputValue, TypeRef
 /// `forgetSubject(boundedContext: String!, subjectKey: String!, subjectValue: String!): EncryptionKey!`
 ///
 /// "There is no un-forget: destroying an `EncryptionKey` is irreversible
-/// by design" (the surface's own `@guidance`) - `db::destroy_encryption_key`
+/// by design" (the surface's own `@guidance`) - `db::destroy_encryption_key_by_id`
 /// nulls the wrapped data key in the same statement that flips
 /// `status`/`destroyed_at`, real crypto-shredding rather than a status
-/// flag alone (see `skilj_core::encryption`'s own doc comment).
+/// flag alone (see `skilj_core::encryption`'s own doc comment). The
+/// destroy is scoped to the exact row `get_active_encryption_key_with_id`
+/// returned, not to whatever active key exists at destroy time, so a
+/// concurrent erasure that lost the race affects zero rows and returns
+/// `encryption_key_not_active` instead of crypto-shredding a
+/// re-provisioned key (docs/architecture.md §107).
 pub fn field(n: &Naming) -> Field {
     Field::new(
         n.root("forgetSubject"),
@@ -33,7 +38,7 @@ pub fn field(n: &Naming) -> Field {
                 let subject_key = ctx.args.try_get("subjectKey")?.string()?.to_string();
                 let subject_value = ctx.args.try_get("subjectValue")?.string()?.to_string();
 
-                let key = skilj_core::db::get_active_encryption_key(
+                let (key, key_id) = skilj_core::db::get_active_encryption_key_with_id(
                     &state.pool,
                     &bounded_context_name,
                     &subject_key,
@@ -46,7 +51,7 @@ pub fn field(n: &Naming) -> Field {
                 })?;
 
                 let now = jiff::Timestamp::now();
-                let destroyed = skilj_core::event_store::forget_subject(&access_mapping, &key, now)
+                let _ = skilj_core::event_store::forget_subject(&access_mapping, &key, now)
                     .map_err(to_graphql_error)?;
                 // docs/architecture.md §91: parked deliveries hold the plaintext
                 // request, outside the key's reach. Before the key goes, so a
@@ -103,11 +108,10 @@ pub fn field(n: &Naming) -> Field {
                 )
                 .await
                 .map_err(to_graphql_error)?;
-                skilj_core::db::destroy_encryption_key(
+                let destroyed = skilj_core::db::destroy_encryption_key_by_id(
                     &state.pool,
                     &bounded_context_name,
-                    &subject_key,
-                    &subject_value,
+                    key_id,
                     now,
                 )
                 .await

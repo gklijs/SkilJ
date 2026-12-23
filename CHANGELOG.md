@@ -511,6 +511,22 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- `forgetSubject` no longer crypto-shreds a re-provisioned encryption key
+  under a concurrent overlapping erasure. The destroy step matched the key
+  row by subject identity (`subject_key`, `subject_value`,
+  `status = 'active'`) rather than by the validated row's `id`, and
+  discarded `rows_affected`, so a second erasure still running from a stale
+  read of a key the first erasure already destroyed could latch onto a
+  freshly re-provisioned key (docs/architecture.md §107: data written after
+  an erasure gets a new key) and crypto-shred it, making all post-erasure
+  data written under it permanently unreadable while returning `Ok` with a
+  payload describing the stale key it never destroyed. The destroy is now
+  scoped to `WHERE id = $n AND status = 'active'` via the new
+  `destroy_encryption_key_by_id`, the resolver reads with
+  `get_active_encryption_key_with_id`, and a zero-row destroy returns
+  `encryption_key_not_active` instead of silent success. The mutation
+  payload is built from the row actually destroyed (`RETURNING`).
+
 - An in-flight (`approving`) command proposal's blob pin was dropped by
   `collect_blobs` as soon as the proposal was claimed, because the pin-deletion
   condition checked `status = 'pending'` only. If the approval outlasted one
@@ -671,6 +687,17 @@ README.md, "Status and stability").
   locks the bounded context's table before `roles`, in the order the
   deletion takes them, and the command reads as having an unknown command
   type, as it does after the deletion (docs/architecture.md §251).
+- An approval policy `deadline_seconds` too large to add to `now` without
+  overflowing `jiff::Timestamp` is now refused with `invalid_approval_policy`
+  at registration (and by the doctor's startup check), the same as a
+  non-positive one, instead of being stored and later panicking every
+  proposal write. `write_proposal`'s `expires_at` arithmetic now uses checked
+  addition and surfaces an overflow as `invalid_approval_policy` rather than
+  panicking, so a value that bypassed the gate (a pre-existing row or a
+  direct DB write) no longer drops the connection on submissions or aborts
+  the whole deadline batch on each tick. The `command_approval_policies`
+  CHECK mirrors the bound for new tables; existing tables keep the older
+  `> 0` CHECK until rebuilt, with the Rust gate as primary.
 
 - `skilj::dev::seed_admin` no longer grants Admin access onto an archived
   bounded context. After a developer archived a context via the admin

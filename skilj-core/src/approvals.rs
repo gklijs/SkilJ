@@ -18,6 +18,22 @@
 use crate::access_control::{AccessLevel, RoleAccessMapping, RoleStatus};
 use crate::shared::Metadata;
 
+/// The most seconds an approval deadline may be. jiff 0.2's
+/// `Timestamp + SignedDuration` panics on overflow, and a proposal's
+/// `expires_at` is stamped as `now + deadline_seconds` in
+/// `write_proposal`, so an unbounded positive
+/// `BIGINT` stored here panics every later proposal write. jiff's latest
+/// representable instant is at unix second 253,402,207,200, so a deadline
+/// near that overflows when added to any recent `now`; this cap sits well
+/// below it (thousands of years of headroom) while still admitting every
+/// realistic approval window and rejecting the `i64::MAX` a compiled-in
+/// `CommandType::approval_deadline_seconds()` impl or an unenforced
+/// GraphQL `Int` argument can deliver. Every gate that stores or stamps a
+/// deadline - [`set_command_approval_policy`](crate::db::set_command_approval_policy),
+/// the doctor's startup check, the `command_approval_policies` CHECK, and
+/// the checked arithmetic in `write_proposal` itself - bounds it with this.
+pub const MAX_APPROVAL_DEADLINE_SECONDS: i64 = 100_000_000_000;
+
 /// See `CommandType::requires_approval()`'s own doc comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandApprovalPolicy {
@@ -27,7 +43,9 @@ pub struct CommandApprovalPolicy {
     pub approver_role: Option<String>,
     /// How long a proposal stays approvable, in seconds. `None` means no
     /// deadline. The value is copied onto each proposal's own `expires_at`
-    /// when it is created.
+    /// when it is created, and must be at most
+    /// [`MAX_APPROVAL_DEADLINE_SECONDS`] so that stamping it never
+    /// overflows `jiff::Timestamp` (which panics in jiff 0.2).
     pub deadline_seconds: Option<i64>,
     /// Whether the account that proposed a command may also approve it.
     /// `false` by default: the point of an approval is a second pair of
@@ -54,6 +72,18 @@ impl CommandApprovalPolicy {
     pub fn allowing_self_approval(mut self, allow: bool) -> Self {
         self.allow_self_approval = allow;
         self
+    }
+
+    /// Whether `deadline_seconds` is in the range every gate enforces:
+    /// `None` (no deadline), or a positive value at or below
+    /// [`MAX_APPROVAL_DEADLINE_SECONDS`]. The lower bound keeps a proposal
+    /// approvable; the upper bound keeps `now + deadline` from overflowing
+    /// `jiff::Timestamp`, which panics in jiff 0.2. Shared by
+    /// [`set_command_approval_policy`](crate::db::set_command_approval_policy)
+    /// and the doctor's startup check, so the two never drift apart.
+    pub fn deadline_in_range(deadline_seconds: Option<i64>) -> bool {
+        deadline_seconds
+            .is_none_or(|seconds| seconds > 0 && seconds <= MAX_APPROVAL_DEADLINE_SECONDS)
     }
 }
 
@@ -266,8 +296,11 @@ pub enum Error {
         required: String,
     },
 
-    /// An approval deadline of zero or fewer seconds.
-    #[error("an approval policy's deadline must be a positive number of seconds")]
+    /// An approval deadline outside the valid range: non-positive, or large
+    /// enough that stamping `now + deadline` onto a proposal would overflow
+    /// `jiff::Timestamp` (which panics in jiff 0.2). See
+    /// [`MAX_APPROVAL_DEADLINE_SECONDS`].
+    #[error("an approval policy's deadline must be a positive, in-range number of seconds")]
     InvalidApprovalPolicy,
 
     /// The proposer tried to approve their own command.

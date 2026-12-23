@@ -834,19 +834,21 @@ impl SkiljBuilder {
 }
 
 /// What startup refuses about `registered`'s approval policy, as it stores
-/// it: a deadline that isn't in the future.
+/// it: a deadline outside the valid range - non-positive, or large enough
+/// that stamping `now + deadline` would overflow `jiff::Timestamp` (which
+/// panics in jiff 0.2). Mirrors `set_command_approval_policy`'s own check.
 fn approval_problem(registered: &RegisteredCommandType, bc: &str, name: &str) -> Option<Finding> {
     let policy = registered.approval_policy.as_ref()?;
-    policy
-        .deadline_seconds
-        .is_some_and(|seconds| seconds <= 0)
-        .then(|| {
-            Finding::of(
-                Severity::Error,
-                &skilj_core::approvals::Error::InvalidApprovalPolicy.into(),
-            )
-            .at(bc, "command_type", name)
-        })
+    if skilj_core::approvals::CommandApprovalPolicy::deadline_in_range(policy.deadline_seconds) {
+        return None;
+    }
+    Some(
+        Finding::of(
+            Severity::Error,
+            &skilj_core::approvals::Error::InvalidApprovalPolicy.into(),
+        )
+        .at(bc, "command_type", name),
+    )
 }
 
 /// A configuration refusal as a finding.
