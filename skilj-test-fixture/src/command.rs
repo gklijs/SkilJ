@@ -13,7 +13,7 @@ use crate::pretty;
 /// `matching_events` - one call to `.event()`/`.events()` per event the
 /// test wants `decide()` to see, in the order given (the same order a
 /// real `matching_events` arrives in: ascending `Event.sequence`, per
-/// `consistency_boundary_and_matching_events`). Nothing here filters or
+/// `consistency_boundary`). Nothing here filters or
 /// derives tags - the events given *are* the matching events, by
 /// construction; see the crate root doc comment for why that's the right
 /// scope for a plugin author's own decide() test.

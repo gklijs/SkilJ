@@ -117,7 +117,7 @@ entry = [
 ]
 file = [
   { path = "skilj/src/lib.rs", lines = 4160 },
-  { path = "skilj-core/src/event_store/mod.rs", lines = 3309 },
+  { path = "skilj-core/src/event_store/mod.rs", lines = 3302 },
   { path = "skilj-core/src/db/schema.rs", lines = 2008 },
 ]
 # Module names used in more than one place. `facet`: one idea seen from

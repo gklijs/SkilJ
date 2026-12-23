@@ -20,6 +20,7 @@ use crate::access_control::{
 use crate::blind::BlindIndex;
 use crate::encryption::DataKey;
 use crate::error::SkiljRejection;
+use crate::payload_json::json_scalar_to_string;
 pub use crate::registration_checks::{
     command_type_declaration_problems, event_type_declaration_problems, schema_incompatibilities,
     schema_is_backwards_compatible, DeclarationProblem, SchemaIncompatibility,
@@ -251,7 +252,7 @@ pub struct EventType {
     /// How far this type's schedule has been accounted for: every
     /// occurrence at or before this instant has either produced an event
     /// or been deliberately passed over, and none of them is considered
-    /// again. An instant, not an occurrence index - see `create_system_event`'s
+    /// again. An instant, not an occurrence index - see `try_create_system_event`'s
     /// own doc comment for why that's what lets a later schedule-string
     /// change not reopen anything. `None` exactly when
     /// `missed_occurrence_policy` is `None`.
@@ -259,7 +260,7 @@ pub struct EventType {
     /// The occurrence instant of the most recent occurrence of this
     /// type's schedule that actually produced an event - not the wall
     /// clock of the write, which is already on that event's own
-    /// `Metadata.created_at` (see `create_system_event`'s own doc
+    /// `Metadata.created_at` (see `try_create_system_event`'s own doc
     /// comment). `None` until the first one fires; never reset by
     /// switching scheduling off.
     pub last_fired_at: Option<jiff::Timestamp>,
@@ -400,7 +401,7 @@ pub struct Command {
     /// `consistency_tags`-matching events returns `None` - which covers
     /// both "this command type declares no `tag_mappings`, so DCB is not
     /// in play" and "it does, but no event has matched any of these tags
-    /// yet" alike. See `consistency_boundary_and_matching_events`'s doc
+    /// yet" alike. See `consistency_boundary`'s doc
     /// comment for why those two cases don't need to be told apart.
     pub consistency_boundary: Option<i64>,
 }
@@ -410,7 +411,7 @@ pub struct Command {
 /// so this placeholder is already its final shape (see
 /// `SystemTriggeredClientIdIsSystem` for the `metadata.client_id`
 /// constraint that comes with it - enforced, not just declared:
-/// `create_system_event` stamps `client_id: "system"` unconditionally on
+/// `try_create_system_event` stamps `client_id: "system"` unconditionally on
 /// every occurrence it raises). `CommandTriggered`
 /// boxes its `Command` - `Command` is by far this enum's largest variant
 /// payload (it embeds a whole `CommandType`), and every `Event` carries
@@ -1359,35 +1360,6 @@ pub fn payload_field_value_mut<'a>(
     match field.split_once('.') {
         None => payload.get_mut(field),
         Some((outer, inner)) => payload.get_mut(outer)?.get_mut(inner),
-    }
-}
-
-/// A payload field's own JSON value, as the plain string
-/// `EncryptionKey.subject_value`/`protect_sensitive_fields`'s own
-/// plaintext-to-encrypt both need, and a tag's value - a bare JSON string is
-/// used as-is, a boolean is `true` or `false`, a number is
-/// [`json_number_to_string`]. `None` for anything structured
-/// (object/array/null), which has no sound single-string reading.
-pub(crate) fn json_scalar_to_string(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        serde_json::Value::Number(n) => Some(json_number_to_string(n)),
-        _ => None,
-    }
-}
-
-/// A JSON number as tag text, by the derive_tags number rule in
-/// specs/skilj.allium, which every implementation sharing a database
-/// follows: an integer within the 64-bit range is its digits; anything else
-/// is a double, written with the fewest digits that read back as it (`1e2`
-/// is `100.0`, `2e23` is `2e+23`). Formatted with zmij directly rather than
-/// through `Number`'s `Display`, so the application's serde_json version
-/// doesn't decide it.
-pub(crate) fn json_number_to_string(n: &serde_json::Number) -> String {
-    match n.as_f64() {
-        Some(f) if n.is_f64() => zmij::Buffer::new().format_finite(f).to_owned(),
-        _ => n.to_string(),
     }
 }
 
@@ -3404,7 +3376,7 @@ pub const DEFAULT_MAX_EVENTS_PER_READ: usize = 1000;
 
 /// See `rule QueryEvents`. `bounded_context_events` is every `Event`
 /// matching what this call needs, the same full-snapshot shape
-/// `consistency_boundary_and_matching_events` takes `Event`s in - real
+/// `consistency_boundary` takes `Event`s in - real
 /// callers source it via `db::list_events_for_bounded_context_cached`
 /// (`crate::event_cache`'s own module doc comment has the full design),
 /// not an unconditional Postgres load. An empty `event_types`/`tags` means
@@ -4749,14 +4721,14 @@ pub fn create_direct_event(
 }
 
 /// `next_occurrence_after(schedule, instant)` - the single cron primitive
-/// `create_system_event`'s own guards need: the first occurrence of
+/// `try_create_system_event`'s own guards need: the first occurrence of
 /// `schedule` strictly after `instant`. Unlike `scheduled_payload`, a real
 /// black box (implemented here, not caller-supplied) in the same register
 /// as `derive_tags`/`schema_is_backwards_compatible` - the expression
 /// grammar is mechanism, the guard built on top of it is behaviour - and
 /// deterministic in the ordinary way: the same schedule and instant always
 /// resolve to the same occurrence, which is exactly why two instances
-/// evaluating `create_system_event`'s guards independently reach the same
+/// evaluating `try_create_system_event`'s guards independently reach the same
 /// verdict.
 ///
 /// `schedule` is a 7-field Quartz-style cron expression (`sec min hour
@@ -4767,7 +4739,7 @@ pub fn create_direct_event(
 /// `valid_schedule` black box the way it did for filters), so a
 /// malformed expression here just means this function returns `None`
 /// forever for it, the same as a schedule with no occurrence left at all
-/// - `create_system_event` never gets to reach a due occurrence, and the
+/// - `try_create_system_event` never gets to reach a due occurrence, and the
 ///   type is never raised.
 pub fn next_occurrence_after(schedule: &str, instant: jiff::Timestamp) -> Option<jiff::Timestamp> {
     use std::str::FromStr;
@@ -4815,42 +4787,16 @@ pub fn latest_occurrence_at_or_before(
 /// `None` when this occurrence must not produce an event - already
 /// accounted for, a policy still waiting on a later occurrence, or the
 /// type/context isn't eligible at all. Unlike `create_external_event`/
-/// `create_direct_event`, this never returns `Err`: nothing external ever
-/// calls `CreateSystemEvent` (see the note above the rule - the scheduler
-/// presents no credential and faces no actor), so there is no caller for a
-/// typed rejection to reach. `Some((event, occurrence_at))` pairs the
-/// built event with the instant both `EventType.schedule_position` and
-/// `EventType.last_fired_at` advance to - the caller's own job to persist,
-/// atomically with the event itself (see `db::fire_system_event`).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "a rule function: each input it decides on is its own argument"
-)]
+/// `create_direct_event`, the rule itself has no typed rejection: nothing
+/// external ever calls `CreateSystemEvent` (see the note above the rule -
+/// the scheduler presents no credential and faces no actor), so there is
+/// no caller for a typed rejection to reach. `Some((event, occurrence_at))`
+/// pairs the built event with the instant both `EventType.schedule_position`
+/// and `EventType.last_fired_at` advance to - the caller's own job to
+/// persist, atomically with the event itself (see `db::fire_system_event`).
 ///
-/// # Panics
-/// Panics if secure randomness is unavailable. Use [`try_create_system_event`]
-/// to return the failure instead.
-pub fn create_system_event(
-    event_type: &EventType,
-    occurrence_at: jiff::Timestamp,
-    now: jiff::Timestamp,
-    next_sequence: i64,
-    resolve_payload: impl FnOnce() -> String,
-    resolve_key: impl Fn(&str, &str) -> (EncryptionKey, DataKey),
-) -> Option<(Event, jiff::Timestamp)> {
-    try_create_system_event(
-        event_type,
-        occurrence_at,
-        now,
-        next_sequence,
-        resolve_payload,
-        resolve_key,
-    )
-    .expect("secure randomness is unavailable")
-}
-
-/// Like [`create_system_event`], propagating encryption and randomness
-/// failures so the scheduler can retry without advancing its position.
+/// Propagates encryption and randomness failures so the scheduler can
+/// retry without advancing its position.
 #[allow(
     clippy::too_many_arguments,
     reason = "a rule function: each input it decides on is its own argument"
@@ -4939,7 +4885,7 @@ pub fn try_create_system_event(
 /// (the position is already at or past `now`) - see that rule's own note
 /// on why this makes a second instance resuming alongside the first
 /// harmless: a live cluster's position is already at or past its last
-/// occurrence, so nothing here moves it further. Like `create_system_event`,
+/// occurrence, so nothing here moves it further. Like `try_create_system_event`,
 /// no typed rejection - `SystemScheduleResumed` reaches no surface either.
 pub fn skip_missed_occurrences(
     event_type: &EventType,
@@ -5145,58 +5091,11 @@ pub fn authorise_command_dry_run(
     authorise_command_submission(access_mapping, command_type, payload, None, None)
 }
 
-/// See the `boundary`/`matching_events` `let`s above rule `ProcessCommand`.
-/// Reuses `highest_sequence` unmodified - the spec calls it with
-/// different arguments here (`command_type.bounded_context,
-/// consistency_tags`, rather than a `Vec<Event>`) but it's "a black box in
-/// the same trivial register" either way, and once reduced to "the
-/// highest sequence among this bounded context's events matching any of
-/// these tags", it's the identical computation, so no second black box is
-/// declared for it. The spec's own `matching_events` binding adds a
-/// `sequence <= boundary` filter on top - definitionally satisfied by
-/// every member of the tag-matching set computed here, since `boundary`
-/// *is* that set's own maximum - so it drops out entirely in a
-/// single-snapshot pure function. It only bites under concurrent appends
-/// between reading and committing, which is `next_sequence`'s caller's
-/// own re-check to make under its Postgres lock (see the @guidance note
-/// above `ProcessCommand`), not this function's.
-///
-/// The `None` case - no matching event found, so no boundary - covers
-/// "this command type declares no `tag_mappings`" and "it does, but
-/// nothing has matched any of them yet" alike; `Command.consistency_boundary`
-/// (`Option<i64>`) carries that same `None` through unchanged. The spec's
-/// own doc for that field reads "null when the command does not use a
-/// consistency boundary", which literally describes only the first case,
-/// but `highest_sequence`'s contract ("the greatest sequence... or null
-/// when empty") doesn't distinguish an empty-because-no-tags-were-given
-/// set from an empty-because-nothing-matched-yet one - and
-/// `DynamicConsistencyBoundaryHonoured` doesn't need to either: a `null`
-/// boundary makes its `e.sequence > c.consistency_boundary` comparison
-/// vacuous either way, and a command whose tags have zero prior matches
-/// has nothing a concurrent writer could have raced it on regardless.
-pub fn consistency_boundary_and_matching_events(
-    bounded_context_events: &[Event],
-    consistency_tags: &[Tag],
-) -> (Option<i64>, Vec<Event>) {
-    let matching: Vec<Event> = bounded_context_events
-        .iter()
-        .filter(|e| {
-            consistency_tags
-                .iter()
-                .any(|t| t.value.is_some() && e.tags.contains(t))
-        })
-        .cloned()
-        .collect();
-    let boundary = highest_sequence(&matching);
-    (boundary, matching)
-}
-
-/// The boundary half of [`consistency_boundary_and_matching_events`]
-/// alone: the highest sequence among the events matching
-/// `consistency_tags`, without copying them. Every accepted command needs
-/// it, under the bounded context's lock, and copying a hot key's whole
-/// history just to take a maximum cost a deep copy per command there
-/// (docs/architecture.md §196).
+/// The consistency boundary: the highest sequence among the events
+/// matching `consistency_tags`, without copying them. Every accepted
+/// command needs it, under the bounded context's lock, and copying a hot
+/// key's whole history just to take a maximum cost a deep copy per command
+/// there (docs/architecture.md §196).
 pub fn consistency_boundary(
     bounded_context_events: &[Event],
     consistency_tags: &[Tag],
@@ -5907,47 +5806,5 @@ mod panic_recovery_tests {
         .unwrap_err();
         assert_eq!(crate::payload_json::derive_query_parse_count(), 1);
         assert_eq!(err.code(), "blind_tag_not_declared");
-    }
-}
-
-#[cfg(test)]
-mod number_text_tests {
-    use super::*;
-
-    /// The derive_tags number rule (specs/skilj.allium), pinned to its text
-    /// rather than to whatever a JSON library writes: every implementation
-    /// sharing a database derives these, and a dependency update that changed
-    /// one would split consistency boundaries.
-    #[test]
-    fn numbers_become_the_specified_tag_text() {
-        for (literal, text) in [
-            ("0", "0"),
-            ("-0", "-0.0"),
-            ("42", "42"),
-            ("-9223372036854775808", "-9223372036854775808"),
-            ("18446744073709551615", "18446744073709551615"),
-            ("18446744073709551616", "1.8446744073709552e+19"),
-            ("1e2", "100.0"),
-            ("1e15", "1000000000000000.0"),
-            ("1e16", "1e+16"),
-            ("1.5", "1.5"),
-            ("0.0001", "0.0001"),
-            ("0.00001", "0.00001"),
-            ("1.5e-7", "1.5e-7"),
-            ("5e-324", "5e-324"),
-            // Exact parsing (float_roundtrip): without it this reads as ...69.
-            ("123456789012345.67", "123456789012345.67"),
-            // The fewest digits, where ryu - and PostgreSQL's float output -
-            // give a longer form.
-            ("2e23", "2e+23"),
-            ("1e23", "1e+23"),
-            ("2879208991438367700", "2879208991438367700"),
-            ("2.8792089914383677e18", "2.879208991438368e+18"),
-            // A power of two, whose shortest form lies in the wider gap above.
-            ("7.1202363472230444e-307", "7.120236347223045e-307"),
-        ] {
-            let value: serde_json::Value = serde_json::from_str(literal).unwrap();
-            assert_eq!(json_scalar_to_string(&value).as_deref(), Some(text), "{literal}");
-        }
     }
 }

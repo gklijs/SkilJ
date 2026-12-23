@@ -7,7 +7,7 @@
     "package": "skilj-core",
     "patch_sha256": "a2a9a69a0a0866757f9ced557e1219c508eedf8e4087a10ef5755fc7acd34645",
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
-    "lock_sha256": "41a8488280b979acdd59fcac8db70d93bc8063f375555abd99b037cdd0c20c61"
+    "lock_sha256": "24876dca98ff6eb71f8830f3f5051ccf7d07f40c9b035255ef322c4108d2bb73"
   },
   "analysis_gaps": {
     "generic-impl: bytes::buf::buf_mut::BufMut::advance_mut": 4,
@@ -331,6 +331,12 @@
       "file": "<registry>/tracing-core-0.1.37/src/callsite.rs",
       "message": "call to method `tracing::callsite::DefaultCallsite::register` which can panic",
       "source": "_ => self.register(),",
+      "count": 1
+    },
+    {
+      "file": "<registry>/zmij-1.0.23/src/lib.rs",
+      "message": "call to function `zmij::write` which can panic",
+      "source": "unsafe { crate::write(self, buffer) }",
       "count": 1
     },
     {
@@ -25692,7 +25698,7 @@
     {
       "file": "skilj-core/src/db/routes.rs",
       "message": "call to drop of `std::string::String` which can panic",
-      "source": "serde_json::Value::Number(n) => n.to_string() == value,",
+      "source": "serde_json::Value::Number(n) => crate::payload_json::json_number_to_string(n) == value,",
       "count": 1
     },
     {
@@ -33671,12 +33677,6 @@
     },
     {
       "file": "skilj-core/src/payload_json.rs",
-      "message": "call to function `event_store::json_scalar_to_string` which can panic",
-      "source": "if let Some(scalar) = json_scalar_to_string(element) {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/payload_json.rs",
       "message": "call to function `payload_json::derive_mapped_tags_from_value` which can panic",
       "source": "derive_mapped_tags_from_value( tag_mappings.iter().filter(|m| !m.blind), parsed, &BlindIndex::default(), \"\", )",
       "count": 1
@@ -33715,6 +33715,12 @@
       "file": "skilj-core/src/payload_json.rs",
       "message": "call to function `payload_json::derive_query_from_value` which can panic",
       "source": "return derive_query_from_value(mappings, &Value::Null, blind, bounded_context);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/payload_json.rs",
+      "message": "call to function `payload_json::json_scalar_to_string` which can panic",
+      "source": "if let Some(scalar) = json_scalar_to_string(element) {",
       "count": 1
     },
     {
