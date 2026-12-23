@@ -7,8 +7,8 @@
 use crate::blind::BlindIndex;
 use crate::encryption::DataKey;
 use crate::event_store::{
-    compiled_schema, payload_field_value, payload_field_value_mut, require_owner_scope,
-    EncryptionKey, Error, ProtectedPayload,
+    compiled_schema, payload_field_value, payload_field_value_mut, payload_outer_is_non_object,
+    require_owner_scope, EncryptionKey, Error, ProtectedPayload,
 };
 use crate::shared::{QueryItem, QueryItemMapping, SensitiveField, Tag, TagMapping};
 use serde_json::Value;
@@ -232,6 +232,14 @@ pub(crate) fn derive_query(
 /// Encrypts declared sensitive leaves from an already-parsed JSON value.
 /// When `sensitive_fields` is empty, `original_raw` (when supplied) is
 /// preserved verbatim without re-serialising.
+///
+/// A non-object payload with declared sensitive fields is refused
+/// (`Error::SensitiveFieldUnresolvable`): the declared leaf cannot resolve,
+/// so the sensitive data might be the whole payload in a different shape,
+/// and storing it would leave it in plaintext (SEC-04). A declared nested
+/// path whose outer segment exists but is not an object is refused for the
+/// same reason. A field that is simply absent from an object payload is
+/// skipped, the same as before - there is no value to encrypt.
 pub(crate) fn try_protect_sensitive_fields_from_value(
     sensitive_fields: &[SensitiveField],
     parsed: &Value,
@@ -248,6 +256,10 @@ pub(crate) fn try_protect_sensitive_fields_from_value(
         });
     }
 
+    if !parsed.is_object() {
+        return Err(Error::SensitiveFieldUnresolvable.into());
+    }
+
     let mut parsed = parsed.clone();
     let mut used_keys: Vec<EncryptionKey> = Vec::new();
 
@@ -259,6 +271,9 @@ pub(crate) fn try_protect_sensitive_fields_from_value(
                 .map(str::to_string)
                 .unwrap_or_else(|| v.to_string())
         }) else {
+            if payload_outer_is_non_object(&parsed, &sf.field) {
+                return Err(Error::SensitiveFieldUnresolvable.into());
+            }
             continue;
         };
         let Some(subject_value) = subject_value else {

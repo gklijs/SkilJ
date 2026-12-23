@@ -376,6 +376,128 @@ fn create_external_event_rejects_an_event_whose_owner_does_not_match_the_tokens_
     assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
 }
 
+/// SEC-04 fail-closed: a permissive schema (no top-level `"type": "object"`)
+/// admits a bare JSON string payload, but a declared sensitive field cannot
+/// resolve on a non-object payload - so the write is refused rather than
+/// storing the sensitive value in plaintext.
+#[test]
+fn create_external_event_refuses_a_non_object_payload_with_declared_sensitive_fields() {
+    use skilj_core::shared::SensitiveField;
+    let et = EventType {
+        schema: r#"{"properties":{"email":{"type":"string"},"user_id":{"type":"string"}},"required":["email"]}"#.into(),
+        sensitive_fields: vec![SensitiveField {
+            field: "email".into(),
+            subject_key: "user".into(),
+            subject_field: "user_id".into(),
+        }],
+        ..event_type(true, false)
+    };
+    let adapter = external_token(TokenStatus::Active, et);
+    for payload in [r#""a@x.com""#, "42", "true", r#"["a@x.com"]"#] {
+        let err = event_store::create_external_event(
+            &adapter,
+            payload.into(),
+            "raw".into(),
+            None,
+            None,
+            None,
+            0,
+            timestamp(0),
+            |_, _| unreachable!("resolve_key must never be called for a non-object payload"),
+            &skilj_core::blind::BlindIndex::default(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.code(),
+            event_store::Error::SensitiveFieldUnresolvable.code(),
+            "payload {payload} should be refused"
+        );
+    }
+}
+
+/// SEC-04 fail-closed: a well-formed object payload still encrypts the
+/// sensitive field normally (no regression).
+#[test]
+fn create_external_event_encrypts_sensitive_field_on_a_well_formed_object_payload() {
+    use skilj_core::shared::SensitiveField;
+    let et = EventType {
+        schema: r#"{"type":"object","properties":{"email":{"type":"string"},"user_id":{"type":"string"}},"required":["email"]}"#.into(),
+        sensitive_fields: vec![SensitiveField {
+            field: "email".into(),
+            subject_key: "user".into(),
+            subject_field: "user_id".into(),
+        }],
+        ..event_type(true, false)
+    };
+    let adapter = external_token(TokenStatus::Active, et.clone());
+    let key = event_store::EncryptionKey {
+        bounded_context: et.bounded_context.clone(),
+        subject_key: "user".into(),
+        subject_value: "42".into(),
+        status: event_store::EncryptionKeyStatus::Active,
+        created_at: timestamp(0),
+        destroyed_at: None,
+    };
+    let master = skilj_core::encryption::EncryptionMasterKey::from_bytes([7; 32]);
+    let (data_key, _, _) = skilj_core::encryption::generate_and_wrap_data_key(&master);
+    let event = event_store::create_external_event(
+        &adapter,
+        r#"{"email":"a@x.com","user_id":"42"}"#.into(),
+        "raw".into(),
+        None,
+        None,
+        None,
+        0,
+        timestamp(0),
+        |_, _| (key.clone(), data_key.clone()),
+        &skilj_core::blind::BlindIndex::default(),
+    )
+    .unwrap();
+    assert!(
+        !event.payload.contains("a@x.com"),
+        "plaintext leaked: {}",
+        event.payload
+    );
+    assert_eq!(event.encryption_keys.len(), 1);
+}
+
+/// SEC-04 fail-closed (nested variant): a declared `address.street`
+/// sensitive field where `address` is a string (not an object) is refused.
+#[test]
+fn create_external_event_refuses_a_nested_path_whose_outer_is_not_an_object() {
+    use skilj_core::shared::SensitiveField;
+    let et = EventType {
+        schema: r#"{"properties":{"address":{"type":"string"},"user_id":{"type":"string"}}}"#
+            .into(),
+        sensitive_fields: vec![SensitiveField {
+            field: "address.street".into(),
+            subject_key: "user".into(),
+            subject_field: "user_id".into(),
+        }],
+        ..event_type(true, false)
+    };
+    let adapter = external_token(TokenStatus::Active, et);
+    let err = event_store::create_external_event(
+        &adapter,
+        r#"{"address":"Main 1","user_id":"u1"}"#.into(),
+        "raw".into(),
+        None,
+        None,
+        None,
+        0,
+        timestamp(0),
+        |_, _| {
+            unreachable!("resolve_key must never be called when the nested outer is not an object")
+        },
+        &skilj_core::blind::BlindIndex::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.code(),
+        event_store::Error::SensitiveFieldUnresolvable.code()
+    );
+}
+
 /// The success half of the same obligation - a matching owner still
 /// creates the event normally.
 #[test]

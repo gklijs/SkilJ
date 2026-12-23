@@ -860,6 +860,23 @@ pub enum Error {
     )]
     SensitiveFieldWithoutSubject,
 
+    /// A declared sensitive field cannot be located because the payload is
+    /// not a JSON object, or a declared nested path's outer segment is not
+    /// an object. A permissive schema (one without a top-level
+    /// `"type": "object"`) admits such payloads - a bare JSON string, or an
+    /// object whose `address` is a string instead of an object with
+    /// `street` - and the sensitive data might be present in that
+    /// non-object value in a different shape than the declared path
+    /// expects. Storing it would leave the value in plaintext, so the write
+    /// is refused instead - the same fail-closed treatment
+    /// `render_parked_delivery` applies (SEC-04,
+    /// docs/architecture.md §273).
+    #[error(
+        "a declared sensitive field cannot be located on a payload that isn't a JSON object, \
+         or whose nested path's outer segment isn't an object"
+    )]
+    SensitiveFieldUnresolvable,
+
     /// Not spec-modeled: a security-review finding on `CrossContextRoute`
     /// ([docs/architecture.md §36](../../../docs/architecture.md#cross-context-route)) - the `idempotency_keys` table's own
     /// primary key is `(command_type_name, idempotency_key)` with no
@@ -1053,6 +1070,7 @@ impl SkiljRejection for Error {
             Error::RestTriggerNotAllowed => "rest_trigger_not_allowed",
             Error::PayloadDoesNotMatchSchema => "payload_does_not_match_schema",
             Error::SensitiveFieldWithoutSubject => "sensitive_field_without_subject",
+            Error::SensitiveFieldUnresolvable => "sensitive_field_unresolvable",
             Error::ReservedIdempotencyKeyPrefix => "reserved_idempotency_key_prefix",
             Error::IdempotencyKeyTooLong => "idempotency_key_too_long",
             Error::DedupeAndIdempotencyKey => "dedupe_and_idempotency_key",
@@ -1361,6 +1379,25 @@ pub fn payload_field_value_mut<'a>(
         None => payload.get_mut(field),
         Some((outer, inner)) => payload.get_mut(outer)?.get_mut(inner),
     }
+}
+
+/// Whether `field` is a nested path `outer.inner` whose `outer` segment
+/// exists in `payload` but is neither an object nor null - a structural
+/// mismatch where the declared leaf cannot resolve even though `outer`
+/// holds a value. This is the shape a permissive schema (one without a
+/// top-level `"type": "object"`) admits: a declared `address.street`
+/// sensitive field against a payload `{"address": "Main 1"}` where
+/// `address` is a string, not an object. Redaction and encryption both
+/// fail closed on this rather than echoing the value (SEC-04) - the
+/// sensitive data might be present in `outer` in a different shape than
+/// the declared path expects. A bare field name (no dot) never matches:
+/// on an object payload an absent bare field is simply absent, with no
+/// value that could be the sensitive data in a different shape.
+pub fn payload_outer_is_non_object(payload: &serde_json::Value, field: &str) -> bool {
+    let Some((outer, _)) = field.split_once('.') else {
+        return false;
+    };
+    matches!(payload.get(outer), Some(v) if !v.is_object() && !v.is_null())
 }
 
 /// Black box (see the note above rule `RegisterEventType`): a registered
@@ -2321,6 +2358,11 @@ pub fn try_protect_sensitive_fields(
 /// [`try_protect_sensitive_fields`] refuses a payload: every declared
 /// sensitive leaf is set to null, so no value is left readable. A malformed
 /// payload is replaced with JSON null because its leaves cannot be located.
+/// A payload that parses as JSON but is not an object is also replaced with
+/// JSON null - a declared sensitive leaf cannot resolve on a non-object
+/// payload, so its value might be the whole payload in a different shape
+/// (SEC-04, docs/architecture.md §273). The same nulling applies when a
+/// declared nested path's outer segment exists but is not an object.
 fn redact_every_sensitive_field(
     sensitive_fields: &[SensitiveField],
     payload: &str,
@@ -2333,9 +2375,20 @@ fn redact_every_sensitive_field(
     }
     let mut parsed: serde_json::Value =
         serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
+    if !parsed.is_object() {
+        return ProtectedPayload {
+            payload: serde_json::Value::Null.to_string(),
+            encryption_keys: Vec::new(),
+        };
+    }
     for sf in sensitive_fields {
         if let Some(slot) = payload_field_value_mut(&mut parsed, &sf.field) {
             *slot = serde_json::Value::Null;
+        } else if payload_outer_is_non_object(&parsed, &sf.field) {
+            return ProtectedPayload {
+                payload: serde_json::Value::Null.to_string(),
+                encryption_keys: Vec::new(),
+            };
         }
     }
     ProtectedPayload {
