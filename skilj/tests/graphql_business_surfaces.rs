@@ -1926,6 +1926,123 @@ fn command_approval_rejects_an_expired_proposal() {
     });
 }
 
+/// An approval deadline above [`MAX_APPROVAL_DEADLINE_SECONDS`] is refused at
+/// the policy gate with `invalid_approval_policy`, the upper-bound mirror of
+/// the existing `<= 0` refusal. The boundary itself is accepted: the cap is
+/// the largest value `now + deadline` can never overflow `jiff::Timestamp`
+/// for, which is what `write_proposal` stamps onto `expires_at`.
+#[test]
+fn set_command_approval_policy_rejects_an_unbounded_deadline() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (_skilj, pool, bc_name, _jwt, _role) = setup().await;
+        use skilj_core::approvals::{
+            CommandApprovalPolicy, Error as ApprovalError, MAX_APPROVAL_DEADLINE_SECONDS,
+        };
+        use skilj_core::error::SkiljRejection;
+        let cap = MAX_APPROVAL_DEADLINE_SECONDS;
+
+        // i64::MAX: the value a compiled-in `approval_deadline_seconds()` impl
+        // or an unenforced GraphQL `Int` argument can deliver. Previously
+        // stored, later panicking every proposal write.
+        let huge = CommandApprovalPolicy::new(None, Some(i64::MAX));
+        let err = db::set_command_approval_policy(&pool, &bc_name, "TransferMoney", Some(&huge))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                skilj_core::Error::Approvals(ApprovalError::InvalidApprovalPolicy)
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.code(), "invalid_approval_policy");
+
+        // One second over the cap: refused.
+        let over = CommandApprovalPolicy::new(None, Some(cap + 1));
+        let err = db::set_command_approval_policy(&pool, &bc_name, "TransferMoney", Some(&over))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_approval_policy");
+
+        // Exactly the cap: accepted, and the lower bound still holds (zero is
+        // refused). `None` (no deadline) is accepted too.
+        let at_cap = CommandApprovalPolicy::new(None, Some(cap)).allowing_self_approval(true);
+        db::set_command_approval_policy(&pool, &bc_name, "TransferMoney", Some(&at_cap))
+            .await
+            .unwrap();
+        let zero = CommandApprovalPolicy::new(None, Some(0));
+        assert_eq!(
+            db::set_command_approval_policy(&pool, &bc_name, "TransferMoney", Some(&zero))
+                .await
+                .unwrap_err()
+                .code(),
+            "invalid_approval_policy"
+        );
+        db::set_command_approval_policy(&pool, &bc_name, "TransferMoney", None)
+            .await
+            .unwrap();
+    });
+}
+
+/// A stored deadline that overflows `now + deadline` no longer panics
+/// `write_proposal`: the checked arithmetic surfaces `invalid_approval_policy`
+/// instead. This is the defense-in-depth for a value that bypassed the
+/// registration gate (an existing row from before the bound, or a direct DB
+/// write past the CHECK). `propose_command` carries the policy directly, so a
+/// huge deadline reaches `write_proposal` without ever touching the table.
+#[test]
+fn write_proposal_does_not_panic_on_an_overflowing_deadline() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (_skilj, pool, bc_name, _jwt, role) = setup().await;
+        use skilj_core::approvals::{CommandApprovalPolicy, Error as ApprovalError};
+        let command_type = db::get_command_type(&pool, &bc_name, "TransferMoney")
+            .await
+            .unwrap()
+            .unwrap();
+        let authorised = skilj_core::event_store::CommandAuthorised {
+            command_type: command_type.clone(),
+            payload: r#"{"amount":1}"#.to_string(),
+            client_id: role.id.clone(),
+            correlation_id: None,
+            causation_id: None,
+        };
+        // A deadline of `i64::MAX` seconds: `now + SignedDuration::from_secs`
+        // overflows `jiff::Timestamp`, which jiff 0.2's panicking `+` would
+        // turn into a panic that drops the connection on every submission.
+        let huge = CommandApprovalPolicy::new(None, Some(i64::MAX)).allowing_self_approval(true);
+        let result = db::propose_command(
+            &pool,
+            &command_type,
+            &authorised,
+            &huge,
+            Some("overflowing-deadline"),
+            None,
+            skilj_core::payload_limits::PayloadLimits::default(),
+            jiff::Timestamp::now(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(skilj_core::Error::Approvals(ApprovalError::InvalidApprovalPolicy))),
+            "an overflowing deadline must surface as invalid_approval_policy, not panic; got {result:?}"
+        );
+        // No proposal was written, so the bounded context's queue is clean.
+        let now = jiff::Timestamp::now();
+        let proposals = db::list_command_proposals(&pool, &bc_name, None, None, None, now)
+            .await
+            .unwrap();
+        assert!(
+            proposals.iter().all(|p| p.idempotency_key.as_deref() != Some("overflowing-deadline")),
+            "no proposal should have been written for the overflowing deadline: {proposals:?}"
+        );
+    });
+}
+
 const SUBMIT_COMMAND_MUTATION_WITH_PROPOSAL: &str = "\
     mutation($bc: String!, $name: String!, $payload: String!, $key: String) { \
         submitCommand(boundedContext: $bc, commandTypeName: $name, payload: $payload, idempotencyKey: $key) { \

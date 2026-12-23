@@ -668,6 +668,48 @@ command_type!(Unapproved, "Unapproved", Item, {
     }
 });
 
+// A deadline so large that `now + deadline` overflows `jiff::Timestamp`
+// (which panics in jiff 0.2). The same `invalid_approval_policy` code as a
+// non-positive deadline, but for the upper half of the domain the original
+// positivity-only validation missed.
+command_type!(UnapprovedHuge, "UnapprovedHuge", Item, {
+    fn tag_mappings() -> Vec<TagMapping> {
+        tags(&[("item", "id")])
+    }
+    fn requires_approval() -> bool {
+        true
+    }
+    fn approval_deadline_seconds() -> Option<i64> {
+        Some(i64::MAX)
+    }
+});
+
+// A deadline at exactly the cap: accepted, not refused.
+command_type!(UnapprovedAtCap, "UnapprovedAtCap", Item, {
+    fn tag_mappings() -> Vec<TagMapping> {
+        tags(&[("item", "id")])
+    }
+    fn requires_approval() -> bool {
+        true
+    }
+    fn approval_deadline_seconds() -> Option<i64> {
+        Some(skilj_core::approvals::MAX_APPROVAL_DEADLINE_SECONDS)
+    }
+});
+
+// One second past the cap: refused, the upper-bound mirror of `Unapproved`.
+command_type!(UnapprovedOverCap, "UnapprovedOverCap", Item, {
+    fn tag_mappings() -> Vec<TagMapping> {
+        tags(&[("item", "id")])
+    }
+    fn requires_approval() -> bool {
+        true
+    }
+    fn approval_deadline_seconds() -> Option<i64> {
+        Some(skilj_core::approvals::MAX_APPROVAL_DEADLINE_SECONDS + 1)
+    }
+});
+
 projection!(BadState, "BadState", BrokenState, {
     fn consumed_event_types() -> Vec<&'static str> {
         vec!["Created"]
@@ -1081,6 +1123,16 @@ fn static_breakages() -> Vec<(&'static str, &'static str, Make)> {
         ("approval deadline 0", "invalid_approval_policy", |b| {
             b.command_type::<Unapproved>()
         }),
+        (
+            "approval deadline too large",
+            "invalid_approval_policy",
+            |b| b.command_type::<UnapprovedHuge>(),
+        ),
+        (
+            "approval deadline over the cap",
+            "invalid_approval_policy",
+            |b| b.command_type::<UnapprovedOverCap>(),
+        ),
         ("projection: invalid schema", "invalid_schema", |b| {
             b.event_type::<Created>().projection::<BadState>()
         }),
@@ -1123,6 +1175,27 @@ fn every_breakage_build_refuses_doctor_reports_with_its_code() {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    });
+}
+
+/// A deadline at exactly [`MAX_APPROVAL_DEADLINE_SECONDS`] is the boundary:
+/// accepted (no `invalid_approval_policy` finding), where one second over is
+/// refused. The original positivity-only validation had no upper bound, so an
+/// `i64::MAX` deadline passed every gate and later panicked `write_proposal`.
+#[test]
+fn approval_deadline_upper_bound_is_enforced_at_the_cap() {
+    runtime().block_on(async {
+        let bc = context();
+        let at_cap = offline(base("", &bc).command_type::<UnapprovedAtCap>()).await;
+        assert_no_errors(&at_cap);
+        assert!(
+            !has(&at_cap, Severity::Error, "invalid_approval_policy"),
+            "a deadline at the cap should be accepted:\n{at_cap}"
+        );
+        let over_cap = offline(base("", &bc).command_type::<UnapprovedOverCap>()).await;
+        assert_has(&over_cap, Severity::Error, "invalid_approval_policy");
+        let huge = offline(base("", &bc).command_type::<UnapprovedHuge>()).await;
+        assert_has(&huge, Severity::Error, "invalid_approval_policy");
     });
 }
 

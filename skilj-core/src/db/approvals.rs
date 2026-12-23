@@ -47,7 +47,8 @@ pub async fn set_command_approval_policy(
     let schema = schema_ident(bounded_context);
     match policy {
         Some(policy) => {
-            if policy.deadline_seconds.is_some_and(|seconds| seconds <= 0) {
+            if !crate::approvals::CommandApprovalPolicy::deadline_in_range(policy.deadline_seconds)
+            {
                 return Err(crate::approvals::Error::InvalidApprovalPolicy.into());
             }
             if crate::db::get_command_type(pool, bounded_context, command_type_name)
@@ -520,7 +521,16 @@ async fn write_proposal(
     };
 
     let id = crate::shared::try_generate_token_id()?;
-    let expires_at = deadline_seconds.map(|seconds| now + jiff::SignedDuration::from_secs(seconds));
+    // Checked arithmetic, not jiff's panicking `+`: a deadline stored before
+    // this bound was enforced (or by direct DB writes past the CHECK) would
+    // otherwise panic here on every proposal write, dropping the connection
+    // on submissions and aborting the whole deadline batch on each tick.
+    // An overflow is surfaced as `InvalidApprovalPolicy`, the same error the
+    // registration gate returns, rather than a panic.
+    let expires_at = deadline_seconds
+        .map(|seconds| now.checked_add(jiff::SignedDuration::from_secs(seconds)))
+        .transpose()
+        .map_err(|_| crate::approvals::Error::InvalidApprovalPolicy)?;
     let inserted: Option<ProposalRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO {schema}.command_proposals \
          (id, command_type_name, payload, metadata_version, metadata_client_id, \
