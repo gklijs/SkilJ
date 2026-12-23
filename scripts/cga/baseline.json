@@ -277,7 +277,7 @@
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 161
+      "count": 163
     },
     {
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
@@ -12745,7 +12745,7 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
@@ -12792,7 +12792,19 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `db::encryption_keys::EncryptionKeyRow` which can panic",
+      "source": ".map(|row| (row.to_domain(bc), row.id)),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to drop of `db::encryption_keys::EncryptionKeyRow` which can panic",
       "source": ".map(|row| row.to_domain(bc)),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to drop of `db::encryption_keys::EncryptionKeyRow` which can panic",
+      "source": "row.map(|r| r.to_domain(bc))",
       "count": 1
     },
     {
@@ -12912,6 +12924,12 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, db::encryption_keys::EncryptionKeyRow, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(destroyed_at.to_sqlx())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, db::encryption_keys::EncryptionKeyRow, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(version_column(wrapped.version)?)",
       "count": 1
     },
@@ -13015,7 +13033,7 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
-      "count": 7
+      "count": 9
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
@@ -13073,6 +13091,12 @@
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::encryption_keys::EncryptionKeyRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, bool, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
       "count": 1
@@ -13110,6 +13134,12 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let row: Option<EncryptionKeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE id = $2 AND status = 'active' \\ RETURNING {ENCRYPTION_KEY_COLUMNS}\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let rows: Vec<EncryptionKeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ENCRYPTION_KEY_COLUMNS} FROM {schema}.encryption_keys \\ WHERE subject_value = $1 AND status = 'active' AND subject_key <> $2\" )))",
       "count": 1
     },
@@ -13134,7 +13164,7 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE subject_key = $2 AND subject_value = $3 AND status = 'active'\" )))",
+      "source": "let result = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE subject_key = $2 AND subject_value = $3 AND status = 'active'\" )))",
       "count": 1
     },
     {
@@ -13218,6 +13248,12 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `db::encryption_keys::EncryptionKeyRow::to_domain` which can panic",
+      "source": ".map(|row| (row.to_domain(bc), row.id)),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `db::encryption_keys::EncryptionKeyRow::to_domain` which can panic",
       "source": ".map(|row| row.to_domain(bc)),",
       "count": 1
     },
@@ -13231,6 +13267,12 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `db::encryption_keys::EncryptionKeyRow::to_domain` which can panic",
       "source": "return Ok((row.to_domain(bc), row.id, data_key));",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `db::encryption_keys::EncryptionKeyRow::to_domain` which can panic",
+      "source": "row.map(|r| r.to_domain(bc))",
       "count": 1
     },
     {
@@ -13260,19 +13302,19 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE subject_key = $2 AND subject_value = $3 AND status = 'active'\" ))) .bind(destroyed_at.to_sqlx())",
+      "source": "let result = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE subject_key = $2 AND subject_value = $3 AND status = 'active'\" ))) .bind(destroyed_at.to_sqlx())",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE subject_key = $2 AND subject_value = $3 AND status = 'active'\" ))) .bind(destroyed_at.to_sqlx()) .bind(subject_key)",
+      "source": "let result = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE subject_key = $2 AND subject_value = $3 AND status = 'active'\" ))) .bind(destroyed_at.to_sqlx()) .bind(subject_key)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE subject_key = $2 AND subject_value = $3 AND status = 'active'\" ))) .bind(destroyed_at.to_sqlx()) .bind(subject_key) .bind(subject_value)",
+      "source": "let result = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE subject_key = $2 AND subject_value = $3 AND status = 'active'\" ))) .bind(destroyed_at.to_sqlx()) .bind(subject_key) .bind(subject_value)",
       "count": 1
     },
     {
@@ -13333,6 +13375,18 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let row: Option<EncryptionKeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ENCRYPTION_KEY_COLUMNS} FROM {schema}.encryption_keys \\ WHERE subject_key = $1 AND subject_value = $2 AND status = 'active'\" ))) .bind(subject_key) .bind(subject_value)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let row: Option<EncryptionKeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE id = $2 AND status = 'active' \\ RETURNING {ENCRYPTION_KEY_COLUMNS}\" ))) .bind(destroyed_at.to_sqlx())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let row: Option<EncryptionKeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.encryption_keys SET status = 'destroyed', destroyed_at = $1, \\ wrapped_key = NULL, wrap_nonce = NULL \\ WHERE id = $2 AND status = 'active' \\ RETURNING {ENCRYPTION_KEY_COLUMNS}\" ))) .bind(destroyed_at.to_sqlx()) .bind(key_id)",
       "count": 1
     },
     {
@@ -13422,7 +13476,19 @@
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to method `std::option::Option::<T>::map` which can panic",
+      "source": "get_active_encryption_key_row(pool, bounded_context, subject_key, subject_value) .await? .map(|row| (row.to_domain(bc), row.id)),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `std::option::Option::<T>::map` which can panic",
       "source": "get_active_encryption_key_row(pool, bounded_context, subject_key, subject_value) .await? .map(|row| row.to_domain(bc)),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to method `std::option::Option::<T>::map` which can panic",
+      "source": "row.map(|r| r.to_domain(bc))",
       "count": 1
     },
     {
