@@ -195,6 +195,7 @@ fn status_for(err: &CoreError) -> StatusCode {
             // whole match already follows.
             EventStoreError::MissingScheduleOrPolicy => StatusCode::BAD_REQUEST,
             EventStoreError::SensitiveFieldTagOverlap => StatusCode::BAD_REQUEST,
+            EventStoreError::SensitiveFieldSubjectAlias => StatusCode::BAD_REQUEST,
             EventStoreError::SchemaIncompatible => StatusCode::CONFLICT,
             EventStoreError::TagMappingKeyDropped => StatusCode::CONFLICT,
             EventStoreError::InvalidBlindTagMapping => StatusCode::BAD_REQUEST,
@@ -501,6 +502,29 @@ mod tests {
         assert!(
             body.get("hint").is_none() && body.get("guide").is_none(),
             "{body}"
+        );
+    }
+
+    /// `SensitiveFieldSubjectAlias` maps to 400 BAD_REQUEST (not the
+    /// default 500), so a client gets a proper error response instead
+    /// of a connection reset. RegisterEventType is GraphQL-only today,
+    /// but the variant is mapped explicitly, the same register every
+    /// other EventStore error is.
+    #[tokio::test]
+    async fn a_sensitive_field_subject_alias_maps_to_bad_request() {
+        let error =
+            skilj_core::Error::from(skilj_core::event_store::Error::SensitiveFieldSubjectAlias);
+        let response = RestError::Core(error).into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], "sensitive_field_subject_alias");
+        assert!(body["hint"].is_string(), "{body}");
+        assert_eq!(
+            body["guide"],
+            "skilj#if-a-registration-or-a-submission-gets-rejected"
         );
     }
 

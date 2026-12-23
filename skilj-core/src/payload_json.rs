@@ -251,9 +251,19 @@ pub(crate) fn try_protect_sensitive_fields_from_value(
     let mut parsed = parsed.clone();
     let mut used_keys: Vec<EncryptionKey> = Vec::new();
 
-    for sf in sensitive_fields {
-        let subject_value =
-            payload_field_value(&parsed, &sf.subject_field).and_then(json_scalar_to_string);
+    // Snapshot subject_field values from the pre-mutation tree so the
+    // in-place encryption loop reads the original plaintext subjects
+    // regardless of declaration order - restoring the invariant the
+    // pre-resolution pass was written against. The registration guard
+    // (`SensitiveFieldSubjectAlias`) already rejects aliased declarations;
+    // this is defense-in-depth so a pre-existing aliased type in the
+    // database cannot panic the write path.
+    let subject_values: Vec<Option<String>> = sensitive_fields
+        .iter()
+        .map(|sf| payload_field_value(&parsed, &sf.subject_field).and_then(json_scalar_to_string))
+        .collect();
+
+    for (sf, subject_value) in sensitive_fields.iter().zip(subject_values) {
         let Some(plaintext) = payload_field_value(&parsed, &sf.field).map(|v| {
             v.as_str()
                 .map(str::to_string)
