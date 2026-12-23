@@ -5603,7 +5603,7 @@ const MAX_OCCURRENCES_PER_TICK: usize = 1000;
 ///
 ///   - under `skip`, first checks whether a *second* occurrence is also
 ///     already due (`nothing_later_is_due` - the identical computation
-///     `event_store::create_system_event`'s own eligibility gate makes
+///     `event_store::try_create_system_event`'s own eligibility gate makes
 ///     internally) - a real backlog, which `skip` can only ever resolve
 ///     by jumping straight to `now` (`db::skip_missed_occurrences_for_event_type`),
 ///     never by raising occurrence by occurrence (every one but the
@@ -5728,7 +5728,7 @@ async fn scheduler_tick_for_bounded_context(
         // position, as below, never arrived once the backlog was longer
         // than one tick's walk: every tick restarted from the same place
         // (docs/architecture.md §150). It's raised directly instead; the
-        // occurrences before it are the ones `create_system_event` would
+        // occurrences before it are the ones `try_create_system_event` would
         // have rejected anyway.
         if policy == skilj_core::event_store::MissedOccurrencePolicy::FireOnce {
             let Some(last_due) =

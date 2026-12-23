@@ -258,11 +258,15 @@ async fn submit(
     )
     .await
     .unwrap();
-    let (_boundary, matching_events) =
-        skilj_core::event_store::consistency_boundary_and_matching_events(
-            &bounded_context_events,
-            &consistency_tags,
-        );
+    let matching_events: Vec<_> = bounded_context_events
+        .iter()
+        .filter(|e| {
+            consistency_tags
+                .iter()
+                .any(|t| t.value.is_some() && e.tags.contains(t))
+        })
+        .cloned()
+        .collect();
     let decision = dispatcher
         .dispatch(
             &command_type.bounded_context.name,

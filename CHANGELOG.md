@@ -12,6 +12,12 @@ README.md, "Status and stability").
 
 ### Upgrading from 0.4
 
+- Each bounded context's `projection_partition_progress` and
+  `snapshot_partition_progress` tables get a nullable `partition_count`
+  column, added by an idempotent startup patch (part of the unreleased
+  schema level 2, no new global migration). Existing rows get `NULL`, read
+  as "count unknown, trust it", so a deploy onto a context whose
+  `PARTITION_COUNT` didn't change is a no-op.
 - Remaining audit `54e1cf9` security & performance fixes (docs/architecture.md
   §275):
   - **GraphQL `ExpensiveFieldBudget` & `_entities` bounds:** `ExpensiveFieldBudget`
@@ -648,6 +654,17 @@ README.md, "Status and stability").
   deletion takes them, and the command reads as having an unknown command
   type, as it does after the deletion (docs/architecture.md §251).
 
+- `skilj::dev::seed_admin` no longer grants Admin access onto an archived
+  bounded context. After a developer archived a context via the admin
+  console, the next server start silently re-granted onto it, and
+  `SkiljBuilder::build()` failed with `bounded_context_archived` with no
+  in-product recovery. `seed_admin` now skips a non-`Active` context (logging
+  a warning), so `build()` reports its types as `skipped_no_access` and
+  succeeds — matching the designed behavior for a context the reconciliation
+  role has no grant on, and the rule
+  `access_control::grant_role_access_mapping` already enforced
+  (docs/architecture.md §220).
+
 ### Documentation
 
 - `specs/skilj.allium` is now the specification of both implementations,
@@ -694,6 +711,23 @@ README.md, "Status and stability").
   docs/architecture.md §214 and the rustdoc of
   `CommandType::approval_allows_self_approval` and `CommandApprovalPolicy`
   say so now.
+
+### Security
+
+- Federation SDL poisoning via unvalidated projection enum values: enum
+  value names from a stored projection's JSON Schema are now validated
+  with `is_valid_graphql_name` before being registered into the GraphQL
+  schema, and `type_block` now parses the SDL before extracting a type
+  block. An unscoped Admin of a published bounded context could
+  previously register a projection with an enum value containing newlines
+  (e.g. `A\ntype Subscription {\n\tb: Int\n}\nB`); async-graphql writes
+  enum value names unquoted into the exported SDL, so the injected text
+  appeared at column 0 and, with a naming prefix, `type_block`'s
+  first-match raw-text search copied the attacker's fake `Subscription`
+  block into the published federation SDL served via `_service { sdl }`.
+  Invalid enum values are now skipped (the field falls back to opaque
+  JSON if all values are invalid), and a corrupted SDL fails to parse
+  so no block is extracted.
 
 ## [0.4.0] - 2026-11-13
 

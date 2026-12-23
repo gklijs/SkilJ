@@ -1275,7 +1275,7 @@ pub fn resolve_role_by_external_subject<'a>(
 /// is real, in `crate::shared`, a plain UUIDv4). `existing_roles` is
 /// every `Role` this engine currently knows of, for the
 /// `UniqueActiveExternalSubject` check - a full-snapshot parameter, the
-/// same shape `consistency_boundary_and_matching_events` takes `Event`s
+/// same shape `consistency_boundary` takes `Event`s
 /// in, since there's no single key to look this existential check up by.
 #[allow(
     clippy::too_many_arguments,
