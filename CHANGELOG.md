@@ -686,6 +686,23 @@ README.md, "Status and stability").
   `CommandType::approval_allows_self_approval` and `CommandApprovalPolicy`
   say so now.
 
+### Security
+
+- Federation SDL poisoning via unvalidated projection enum values: enum
+  value names from a stored projection's JSON Schema are now validated
+  with `is_valid_graphql_name` before being registered into the GraphQL
+  schema, and `type_block` now parses the SDL before extracting a type
+  block. An unscoped Admin of a published bounded context could
+  previously register a projection with an enum value containing newlines
+  (e.g. `A\ntype Subscription {\n\tb: Int\n}\nB`); async-graphql writes
+  enum value names unquoted into the exported SDL, so the injected text
+  appeared at column 0 and, with a naming prefix, `type_block`'s
+  first-match raw-text search copied the attacker's fake `Subscription`
+  block into the published federation SDL served via `_service { sdl }`.
+  Invalid enum values are now skipped (the field falls back to opaque
+  JSON if all values are invalid), and a corrupted SDL fails to parse
+  so no block is extracted.
+
 ## [0.4.0] - 2026-11-13
 
 ### Upgrading from 0.3
