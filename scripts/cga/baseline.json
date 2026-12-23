@@ -610,6 +610,12 @@
       "count": 1
     },
     {
+      "file": "<rust>/library/core/src/iter/adapters/zip.rs",
+      "message": "call to method `<std::iter::Zip<A, B> as std::iter::adapters::zip::ZipImpl<A, B>>::next` which can panic",
+      "source": "ZipImpl::next(self)",
+      "count": 1
+    },
+    {
       "file": "<rust>/library/core/src/iter/traits/double_ended.rs",
       "message": "call to method `std::iter::DoubleEndedIterator::try_rfold` which can panic",
       "source": "self.try_rfold((), check(predicate)).break_value()",
@@ -7283,20 +7289,20 @@
     },
     {
       "file": "skilj-core/src/db/commands.rs",
-      "message": "call to function `event_store::push_sensitive_field_subjects` which can panic",
-      "source": "crate::event_store::push_sensitive_field_subjects( &command_type.sensitive_fields, parsed, &mut subjects, );",
+      "message": "call to function `payload_json::push_sensitive_field_subjects` which can panic",
+      "source": "crate::payload_json::push_sensitive_field_subjects( &command_type.sensitive_fields, parsed, &mut subjects, );",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
-      "message": "call to function `event_store::push_sensitive_field_subjects` which can panic",
-      "source": "crate::event_store::push_sensitive_field_subjects( &event_type.sensitive_fields, &spec.payload, &mut needed_subjects, );",
+      "message": "call to function `payload_json::push_sensitive_field_subjects` which can panic",
+      "source": "crate::payload_json::push_sensitive_field_subjects( &event_type.sensitive_fields, &spec.payload, &mut needed_subjects, );",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/commands.rs",
-      "message": "call to function `event_store::push_sensitive_field_subjects` which can panic",
-      "source": "crate::event_store::push_sensitive_field_subjects( &event_type.sensitive_fields, &spec.payload, &mut subjects, );",
+      "message": "call to function `payload_json::push_sensitive_field_subjects` which can panic",
+      "source": "crate::payload_json::push_sensitive_field_subjects( &event_type.sensitive_fields, &spec.payload, &mut subjects, );",
       "count": 1
     },
     {
@@ -13115,8 +13121,8 @@
     },
     {
       "file": "skilj-core/src/db/encryption_keys.rs",
-      "message": "call to function `event_store::push_sensitive_field_subjects` which can panic",
-      "source": "crate::event_store::push_sensitive_field_subjects(sensitive_fields, payload, &mut subjects);",
+      "message": "call to function `payload_json::push_sensitive_field_subjects` which can panic",
+      "source": "crate::payload_json::push_sensitive_field_subjects(sensitive_fields, payload, &mut subjects);",
       "count": 2
     },
     {
@@ -33409,7 +33415,7 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 8
+      "count": 7
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
@@ -33515,12 +33521,6 @@
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
-      "message": "call to function `event_store::push_sensitive_field_subjects` which can panic",
-      "source": "push_sensitive_field_subjects(sensitive_fields, &parsed, &mut subjects);",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to function `event_store::redact_unentitled_private_fields` which can panic",
       "source": "redact_unentitled_private_fields(command, &decrypted, access_mapping, grants, |g| { g.bounded_context.same_as(&command.bounded_context) && g.command_id.as_deref() == Some(command.id.as_str()) })",
       "count": 1
@@ -33553,6 +33553,12 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to function `payload_json::derive_mapped_tags` which can panic",
       "source": "crate::payload_json::derive_mapped_tags(tag_mappings, payload, blind, bounded_context)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/event_store/mod.rs",
+      "message": "call to function `payload_json::push_sensitive_field_subjects` which can panic",
+      "source": "crate::payload_json::push_sensitive_field_subjects(sensitive_fields, &parsed, &mut subjects);",
       "count": 1
     },
     {
@@ -33857,6 +33863,12 @@
     },
     {
       "file": "skilj-core/src/payload_json.rs",
+      "message": "call to drop of `std::iter::Zip<std::slice::Iter<'_, shared::SensitiveField>, std::vec::IntoIter<std::option::Option<std::string::String>>>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/payload_json.rs",
       "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
       "source": "}",
       "count": 1
@@ -33865,7 +33877,7 @@
       "file": "skilj-core/src/payload_json.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 2
+      "count": 3
     },
     {
       "file": "skilj-core/src/payload_json.rs",
