@@ -154,12 +154,6 @@
       "count": 1
     },
     {
-      "file": "<registry>/jiff-0.2.46/src/timestamp.rs",
-      "message": "call to method `jiff::Timestamp::checked_add_duration` which can panic",
-      "source": "self.checked_add_duration(rhs)",
-      "count": 1
-    },
-    {
       "file": "<registry>/jiff-cron-0.3.0/src/parsing.rs",
       "message": "call to associated function `jiff_cron::parsing::<impl std::convert::TryFrom<std::borrow::Cow<'_, str>> for jiff_cron::Schedule>::try_from` which can panic",
       "source": "Self::try_from(Cow::Borrowed(expression))",
@@ -3407,6 +3401,12 @@
     },
     {
       "file": "skilj-core/src/db/approvals.rs",
+      "message": "call to drop of `jiff::Error` which can panic",
+      "source": ".map_err(|_| crate::approvals::Error::InvalidApprovalPolicy)?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/approvals.rs",
       "message": "call to drop of `serde_json::Error` which can panic",
       "source": "},",
       "count": 1
@@ -4506,7 +4506,7 @@
     {
       "file": "skilj-core/src/db/approvals.rs",
       "message": "call to method `std::option::Option::<T>::map` which can panic",
-      "source": "let expires_at = deadline_seconds.map(|seconds| now + jiff::SignedDuration::from_secs(seconds));",
+      "source": "let expires_at = deadline_seconds .map(|seconds| now.checked_add(jiff::SignedDuration::from_secs(seconds)))",
       "count": 1
     },
     {

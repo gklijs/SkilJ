@@ -900,6 +900,63 @@ fn register_projection_rejects_a_repeated_consumed_event_type() {
     });
 }
 
+/// `registerCommandType`'s `approvalDeadlineSeconds` is declared GraphQL
+/// `Int` (i32), but async-graphql 7.2 does not enforce that declared range
+/// on argument values: a variable carrying a value far past `i32::MAX`
+/// reaches the resolver's raw `v.i64()` read unclamped. Before the fix that
+/// value was stored and later panicked `write_proposal`; now the registration
+/// gate rejects it with `invalid_approval_policy` - the same code a non-positive
+/// deadline gets - before anything is stored.
+#[test]
+fn register_command_type_rejects_an_unbounded_approval_deadline() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, _pool, bc_name, jwt) = setup().await;
+        let router = skilj.graphql_router().await.unwrap();
+        let mutation = "\
+            mutation($bc: String!, $name: String!, $deadline: Int) { \
+                registerCommandType(boundedContext: $bc, name: $name, schema: \"{}\", \
+                    tagMappings: [], sensitiveFields: [], privateFields: [], \
+                    restTriggerAllowed: true, requiresApproval: true, \
+                    approvalDeadlineSeconds: $deadline) { name } \
+            }";
+        // 300 billion seconds: above the cap, below jiff's overflow point, and
+        // far past `i32::MAX` - the value the bug report reproduced the panic
+        // with. Delivered as a variable so it bypasses any inline-literal
+        // coercion.
+        let response = graphql_request(
+            &router,
+            Some(&jwt),
+            mutation,
+            json!({ "bc": bc_name, "name": "HugeDeadline", "deadline": 300_000_000_000_i64 }),
+        )
+        .await;
+        assert!(
+            response["data"]["registerCommandType"].is_null(),
+            "the registration should not succeed: {response}"
+        );
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "invalid_approval_policy",
+            "{response}"
+        );
+        // And `i64::MAX`, the extreme a compiled-in impl or a variable can
+        // deliver - the value that panicked every proposal write before.
+        let response = graphql_request(
+            &router,
+            Some(&jwt),
+            mutation,
+            json!({ "bc": bc_name, "name": "MaxDeadline", "deadline": i64::MAX }),
+        )
+        .await;
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "invalid_approval_policy",
+            "{response}"
+        );
+    });
+}
+
 /// issue #6's "5a" - the self-describing GraphQL surface a real
 /// command/event type picker needs, closing the gap `scheduledEventTypes`
 /// alone left (only the scheduled subset was ever listable). `eventTypes`/
