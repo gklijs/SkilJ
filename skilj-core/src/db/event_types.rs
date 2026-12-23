@@ -473,7 +473,7 @@ pub async fn fire_system_event(
         .await;
     }
 
-    // Allocated inside `tx`, after the lock above - if `create_system_event`
+    // Allocated inside `tx`, after the lock above - if `try_create_system_event`
     // below rejects the occurrence, `tx` is dropped without committing
     // (the early `return Ok(None)`), rolling this allocation back too, so
     // no sequence number is ever burned on an occurrence that didn't
