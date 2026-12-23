@@ -75,6 +75,8 @@ pub const EXPENSIVE_FIELDS: &[&str] = &[
     "projection",
     "parkedDeliveries",
     "commandProposals",
+    "dryRunCommand",     // uncapped tag-scoped matching-history read per call
+    "capabilityHistory", // uncapped per-grant trail read per call
     "_entities",
 ];
 
@@ -371,6 +373,62 @@ mod tests {
             4
         );
         assert_eq!(worst("{ ... on Query { projection } }"), 1);
+    }
+
+    #[test]
+    fn dry_run_command_and_capability_history_count_as_expensive() {
+        // Each history-scaling root field counts once, whether alone or
+        // aliased - so aliasing it many times in one operation can no
+        // longer bypass `max_expensive_fields`.
+        assert_eq!(
+            worst("{ dryRunCommand(b: \"bc\", c: \"T\", p: \"{}\") }"),
+            1
+        );
+        assert_eq!(
+            worst("{ capabilityHistory(roleId: \"1\", boundedContext: \"bc\") }"),
+            1
+        );
+        assert_eq!(
+            worst(
+                "{ a: dryRunCommand(b: \"bc\", c: \"T\", p: \"{}\") \
+                 b: dryRunCommand(b: \"bc\", c: \"T\", p: \"{}\") }"
+            ),
+            2
+        );
+        assert_eq!(
+            worst(
+                "{ a: capabilityHistory(roleId: \"1\", boundedContext: \"bc\") \
+                 b: capabilityHistory(roleId: \"2\", boundedContext: \"bc\") }"
+            ),
+            2
+        );
+        // Mixed with a budgeted field, all selections add up.
+        assert_eq!(
+            worst(
+                "{ a: dryRunCommand(b: \"bc\", c: \"T\", p: \"{}\") \
+                 b: capabilityHistory(roleId: \"1\", boundedContext: \"bc\") \
+                 c: countEvents }"
+            ),
+            3
+        );
+        // Prefixing follows `Naming::root`, like every other entry.
+        let prefixed = crate::naming::Naming::new("ledger").unwrap();
+        assert_eq!(
+            worst_with(
+                &prefixed,
+                "{ a: ledgerDryRunCommand(b: \"bc\", c: \"T\", p: \"{}\") \
+                 b: ledgerCapabilityHistory(roleId: \"1\", boundedContext: \"bc\") }"
+            ),
+            2
+        );
+        // Unprefixed names don't count when a prefix is active.
+        assert_eq!(
+            worst_with(
+                &prefixed,
+                "{ dryRunCommand(b: \"bc\", c: \"T\", p: \"{}\") }"
+            ),
+            0
+        );
     }
 
     #[test]

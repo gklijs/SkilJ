@@ -3069,6 +3069,30 @@ fn graphql_requests_are_bounded_in_size_depth_and_expensive_fields() {
             "{response:?}"
         );
 
+        // `dryRunCommand` reads stored history per call, so aliasing it past
+        // the budget must be refused the same way `countEvents` is - the
+        // budget check runs before validation, so the arguments need only
+        // parse, not resolve.
+        let dry_aliases: String = (0..20)
+            .map(|i| {
+                format!(
+                    "d{i}: dryRunCommand(boundedContext: $bc, commandTypeName: $name, \
+                     payload: $payload) {{ accepted }} "
+                )
+            })
+            .collect();
+        let response = graphql_request(
+            &router,
+            Some(&jwt),
+            &format!("query($bc: String!, $name: String!, $payload: String!) {{ {dry_aliases} }}"),
+            json!({ "bc": bc_name, "name": "CreditLedger", "payload": "{}" }),
+        )
+        .await;
+        assert_eq!(
+            response["errors"][0]["extensions"]["code"], "query_too_expensive",
+            "{response:?}"
+        );
+
         let deep = format!(
             "{{ __schema {{ types {{ fields {{ type {}name{} }} }} }} }}",
             "{ ofType ".repeat(30),

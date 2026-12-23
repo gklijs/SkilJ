@@ -662,6 +662,14 @@ README.md, "Status and stability").
   locks the bounded context's table before `roles`, in the order the
   deletion takes them, and the command reads as having an unknown command
   type, as it does after the deletion (docs/architecture.md §251).
+- `dryRunCommand` and `capabilityHistory` are now counted by the GraphQL
+  `ExpensiveFieldBudget` (docs/architecture.md §72). Both read stored
+  history per call, but were missing from `EXPENSIVE_FIELDS`, so a single
+  authenticated request could alias either field many times - each alias
+  performing an uncapped history-scaling read - while counting zero against
+  `max_expensive_fields`. They now count like `countEvents`, `queryEvents`
+  and the other history-scaling root fields, so aliasing past the budget is
+  refused with `query_too_expensive`.
 
 - `skilj::dev::seed_admin` no longer grants Admin access onto an archived
   bounded context. After a developer archived a context via the admin
