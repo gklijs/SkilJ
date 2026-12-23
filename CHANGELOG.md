@@ -720,6 +720,16 @@ README.md, "Status and stability").
   docs/architecture.md §214 and the rustdoc of
   `CommandType::approval_allows_self_approval` and `CommandApprovalPolicy`
   say so now.
+- skilj-demo's banking `DepositMoney` now rejects a deposit whose amount
+  would overflow the account's balance past `i64::MAX`, instead of
+  accepting it and letting the balance fold wrap (release) or panic in the
+  sync projection's transaction (debug). `DepositMoney` reads the account's
+  history to check this, so it no longer declares `reads_nothing`; its
+  `amount > 0` rule is unchanged, and the balance fold
+  (`apply_money_event`, `AccountBalance::project`,
+  `AccountBalanceSnapshot::fold`) uses `checked_add`/`checked_sub` as
+  defense in depth. A withdrawal that frees headroom allows a subsequent
+  deposit that would otherwise have overflowed.
 
 ### Security
 

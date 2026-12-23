@@ -30,11 +30,12 @@ rest_trigger_allowed = true
 # An AI agent may call it as the tool banking-DepositMoney
 # (docs/architecture.md §263, docs/ai-agents.md).
 agent_callable = true
-description = "Deposits an amount into an account. The amount must be positive."
+description = "Deposits an amount into an account. The amount must be positive and must not overflow the account's balance."
 rejection_kinds = ["invalid_amount"]
-# decide_deposit_money checks only the amount: it reads no history, and
-# nothing conflicts with it (docs/architecture.md §201).
-reads_nothing = true
+# decide_deposit_money folds the account's balance from its own history
+# to reject a deposit whose amount would overflow i64::MAX, so it reads
+# the account's events (no reads_nothing) and conflicts with the other
+# balance-changing commands on the same account.
 fields = [
     { name = "account_id", type = "string" },
     { name = "amount", type = "i64" },
