@@ -1373,11 +1373,11 @@ fn write_command_batch_as_set_fallback_reuses_intact_batch_inputs() {
             item
         };
         let mut batch = vec![
-            make("o1", "alice", "s1", Some("k1"), false),
+            make("o1", "alice", "secret-note-1", Some("k1"), false),
             make("o2", "bob", "boom", None, false),
-            make("o3", "carol", "s3", None, true),
-            make("o1", "alice", "s1", Some("k1"), false), // intra-batch dedup
-            make("o1", "alice", "s1", None, false),       // redispatched conflict
+            make("o3", "carol", "secret-note-3", None, true),
+            make("o1", "alice", "secret-note-1", Some("k1"), false), // intra-batch dedup
+            make("o1", "alice", "secret-note-1", None, false),       // redispatched conflict
         ];
         for item in &mut batch {
             let (ets, res, gen) = warm_up_event_types_and_encryption_keys(
@@ -1430,7 +1430,7 @@ fn write_command_batch_as_set_fallback_reuses_intact_batch_inputs() {
         ));
         let stored = list_events_for_bounded_context(&pool, &bc.name).await.unwrap();
         assert_eq!(stored.len(), 1);
-        assert!(!stored[0].payload.contains("s1"));
+        assert!(!stored[0].payload.contains("secret-note-1"));
         pool.close().await;
     });
 }
