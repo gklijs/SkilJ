@@ -502,6 +502,52 @@ fn declaration_problems(
     problems
 }
 
+/// Black box (see the note above rule `RegisterEventType`) - cross-tenant
+/// read fix (docs/architecture.md's own write-up of these passes):
+/// `owner_tag_key` is `null` (no owner dimension declared - every type
+/// registered before this field existed), or names a key present in
+/// `tag_mappings`. Unlike `valid_tag_mappings`'/`valid_sensitive_fields`'
+/// additive-only re-registration treatment (`RegisterEventType`'s own
+/// `existing.tag_mappings.all(...)` check), `owner_tag_key` is re-validated
+/// fresh on every registration rather than accumulated: it is a pointer
+/// *into* `tag_mappings`, not itself additive state, so a later
+/// registration is free to change or clear it as long as it still points
+/// at a real key (or is null).
+pub fn valid_owner_tag_key(tag_mappings: &[TagMapping], owner_tag_key: Option<&str>) -> bool {
+    match owner_tag_key {
+        None => true,
+        Some(key) => tag_mappings.iter().any(|m| m.key == key),
+    }
+}
+
+/// docs/architecture.md §205: a blind mapping is never the
+/// `owner_tag_key` - a grant's scope is a plain value, compared against a
+/// plain tag - and never on a scheduled event type, whose payload is the
+/// same fixed value every occurrence. Every mapping of one key is blind
+/// or none is: one key is one constraint.
+pub fn valid_blind_tag_mappings(
+    tag_mappings: &[TagMapping],
+    owner_tag_key: Option<&str>,
+    system_triggered: bool,
+) -> bool {
+    tag_mappings.iter().filter(|m| m.blind).all(|m| {
+        !system_triggered
+            && owner_tag_key != Some(m.key.as_str())
+            && tag_mappings.iter().all(|n| n.key != m.key || n.blind)
+    })
+}
+
+/// Whether every key `existing` maps keeps its blindness in `new` - a
+/// re-registration can't make a hashed key plain, or a plain one hashed
+/// (docs/architecture.md §205).
+pub fn blind_unchanged(existing: &[TagMapping], new: &[TagMapping]) -> bool {
+    existing.iter().all(|m| {
+        new.iter()
+            .filter(|n| n.key == m.key)
+            .all(|n| n.blind == m.blind)
+    })
+}
+
 /// Cross-entry check `valid_sensitive_fields` can't catch on its own
 /// (it runs per-entry via `std::slice::from_ref`): a sensitive field
 /// whose `subject_field` names the same payload path as any sensitive
