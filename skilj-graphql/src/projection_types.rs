@@ -627,15 +627,36 @@ fn build_field(
                     // different Rust enum types with the same name)
                     // colliding on one shared GraphQL type name.
                     let enum_type_name = nested_type_name;
-                    if !extra_enums.iter().any(|e| e.type_name() == enum_type_name) {
-                        let mut enum_type = Enum::new(enum_type_name.clone());
-                        for value in &values {
-                            enum_type = enum_type.item(value.clone());
+                    // Only well-formed GraphQL names reach the schema:
+                    // async-graphql writes enum value names unquoted into
+                    // the exported SDL, so a value containing a newline (or
+                    // any non-name character) would inject arbitrary text
+                    // at column 0 - and with a naming prefix, that text can
+                    // appear before the real `type Subscription { ... }`
+                    // block and win `type_block`'s first-match raw-text
+                    // search, poisoning the federation SDL served via
+                    // `_service { sdl }`. Values that fail the check are
+                    // skipped; if none pass, the field falls through to the
+                    // opaque-JSON fallback rather than registering an empty
+                    // enum or raw attacker-chosen strings.
+                    let valid_values: Vec<String> = values
+                        .iter()
+                        .filter(|v| is_valid_graphql_name(v))
+                        .cloned()
+                        .collect();
+                    if !valid_values.is_empty() {
+                        if !extra_enums.iter().any(|e| e.type_name() == enum_type_name) {
+                            let mut enum_type = Enum::new(enum_type_name.clone());
+                            for value in &valid_values {
+                                enum_type = enum_type.item(value.clone());
+                            }
+                            extra_enums.push(enum_type);
                         }
-                        extra_enums.push(enum_type);
+                        let ty = wrap(nullable, enum_type_name, false);
+                        return dynamic_field(gql_name, ty, json_key, FieldKind::Enum, depth == 0);
                     }
-                    let ty = wrap(nullable, enum_type_name, false);
-                    return dynamic_field(gql_name, ty, json_key, FieldKind::Enum, depth == 0);
+                    // Every value was an invalid GraphQL name - fall through
+                    // to the opaque-JSON fallback below.
                 }
             }
         }
@@ -1134,5 +1155,241 @@ mod tests {
         assert_eq!(sdl.matches("totalAmount").count(), 1, "{sdl}");
         assert!(!sdl.contains("net"), "{sdl}");
         assert!(sdl.contains("status: String"), "{sdl}");
+    }
+
+    /// Builds a one-field `Query` schema around a single generated
+    /// projection object with an enum whose values include a poisoned
+    /// entry, so the SDL the fix exports can be inspected for injection.
+    fn build_schema_with_enum(type_name: &str, enum_values: &[&str]) -> String {
+        let enum_arr: Vec<serde_json::Value> =
+            enum_values.iter().map(|v| serde_json::json!(v)).collect();
+        let schema = serde_json::json!({
+            "type": "object",
+            "required": ["status"],
+            "properties": {
+                "status": { "$ref": "#/$defs/Status" }
+            },
+            "$defs": {
+                "Status": {
+                    "type": "string",
+                    "enum": enum_arr
+                }
+            }
+        });
+        let root = schema.clone();
+        let mut extra = Vec::new();
+        let mut extra_enums = Vec::new();
+        let object =
+            object_from_schema_value(type_name, &root, &root, 0, &mut extra, &mut extra_enums)
+                .expect("schema has usable top-level properties");
+        let mut builder = Schema::build("Query", None, None)
+            .register(Object::new("Query").field(Field::new(
+                "value",
+                TypeRef::named_nn(type_name),
+                |_| FieldFuture::new(async { Ok(None::<FieldValue>) }),
+            )))
+            .register(object);
+        for enum_type in extra_enums {
+            builder = builder.register(enum_type);
+        }
+        builder.finish().expect("schema is well-formed").sdl()
+    }
+
+    #[test]
+    fn an_enum_value_with_a_newline_is_not_registered_into_the_sdl() {
+        // Reproduces the federation SDL poisoning exploit: an enum value
+        // containing newlines would be written unquoted into the exported
+        // SDL by async-graphql, injecting `type Subscription { ... }` at
+        // column 0. With a naming prefix the injected block sorts before
+        // the real one and `type_block` copies it into the published SDL.
+        let sdl = build_schema_with_enum(
+            "Ledgerpoisonctx_state",
+            &["ACTIVE", "A\ntype Subscription {\n\tb: Int\n}\nB"],
+        );
+        assert!(
+            sdl.contains("ACTIVE"),
+            "valid enum value must still be registered: {sdl}"
+        );
+        assert!(
+            !sdl.contains("type Subscription"),
+            "poisoned enum value leaked into SDL as a type definition: {sdl}"
+        );
+        assert!(
+            !sdl.contains("A\ntype Subscription"),
+            "poisoned enum value leaked into SDL: {sdl}"
+        );
+    }
+
+    #[test]
+    fn a_mix_of_valid_and_invalid_enum_values_registers_only_the_valid_ones() {
+        let sdl = build_schema_with_enum(
+            "Mixed_status",
+            &["PENDING", "1invalid", "SHIPPED", "a\nb", "DELIVERED"],
+        );
+        for valid in ["PENDING", "SHIPPED", "DELIVERED"] {
+            assert!(
+                sdl.contains(valid),
+                "valid value {valid} missing from SDL: {sdl}"
+            );
+        }
+        assert!(!sdl.contains("1invalid"), "invalid value leaked: {sdl}");
+        assert!(!sdl.contains("a\nb"), "invalid value leaked: {sdl}");
+    }
+
+    #[test]
+    fn an_enum_where_every_value_is_invalid_falls_back_to_opaque_json() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "required": ["status"],
+            "properties": {
+                "status": { "$ref": "#/$defs/Status" }
+            },
+            "$defs": {
+                "Status": {
+                    "type": "string",
+                    "enum": ["A\ntype Subscription {\n\tb: Int\n}\nB", "1invalid", "a b"]
+                }
+            }
+        });
+        let root = schema.clone();
+        let mut extra = Vec::new();
+        let mut extra_enums = Vec::new();
+        let object = object_from_schema_value(
+            "Allpoison_state",
+            &root,
+            &root,
+            0,
+            &mut extra,
+            &mut extra_enums,
+        )
+        .expect("schema has usable top-level properties");
+        assert!(
+            extra_enums.is_empty(),
+            "no enum should be registered when all values are invalid: {extra_enums:?}"
+        );
+        let mut builder = Schema::build("Query", None, None)
+            .register(Object::new("Query").field(Field::new(
+                "value",
+                TypeRef::named_nn("Allpoison_state"),
+                |_| FieldFuture::new(async { Ok(None::<FieldValue>) }),
+            )))
+            .register(object);
+        for obj in extra {
+            builder = builder.register(obj);
+        }
+        let sdl = builder.finish().expect("schema is well-formed").sdl();
+        assert!(
+            sdl.contains("status: String"),
+            "field should fall back to opaque JSON String: {sdl}"
+        );
+        assert!(
+            !sdl.contains("type Subscription"),
+            "injected text must not appear: {sdl}"
+        );
+    }
+
+    #[test]
+    fn a_valid_enum_is_unaffected_by_the_validation_fix() {
+        let sdl = build_schema_with_enum("Valid_state", &["PENDING", "SHIPPED", "DELIVERED"]);
+        for value in ["PENDING", "SHIPPED", "DELIVERED"] {
+            assert!(
+                sdl.contains(value),
+                "valid enum value {value} missing: {sdl}"
+            );
+        }
+        assert!(
+            sdl.contains("enum Valid_state_status"),
+            "enum type should be registered: {sdl}"
+        );
+    }
+
+    /// End-to-end reproduction of the federation SDL poisoning exploit:
+    /// builds a schema from a poisoned projection schema (with a naming
+    /// prefix, as the federated configuration uses), exports both the
+    /// plain and published federation SDL, and verifies the poisoned enum
+    /// value did not inject a fake `type Subscription { ... }` block.
+    #[test]
+    fn e2e_poisoned_enum_does_not_inject_subscription_block_into_published_sdl() {
+        use crate::federation::published_sdl;
+        use async_graphql::dynamic::{Subscription, SubscriptionField, SubscriptionFieldFuture};
+
+        let poisoned_schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "status": { "$ref": "#/$defs/Status" }
+            },
+            "$defs": {
+                "Status": {
+                    "type": "string",
+                    "enum": ["ACTIVE", "A\ntype Subscription {\n\tb: Int\n}\nB"]
+                }
+            }
+        });
+        let root = poisoned_schema.clone();
+        let mut extra = Vec::new();
+        let mut extra_enums = Vec::new();
+        let object = object_from_schema_value(
+            "Ledgerpoisonctx_state",
+            &root,
+            &root,
+            0,
+            &mut extra,
+            &mut extra_enums,
+        )
+        .expect("schema has usable top-level properties");
+
+        let subscription = Subscription::new("Subscription").field(SubscriptionField::new(
+            "allEvents",
+            TypeRef::named_nn(TypeRef::INT),
+            |_| {
+                SubscriptionFieldFuture::new(async {
+                    Ok(async_graphql::futures_util::stream::empty::<
+                        async_graphql::Result<FieldValue<'static>>,
+                    >())
+                })
+            },
+        ));
+        let query = Object::new("Query").field(Field::new(
+            "value",
+            TypeRef::named_nn("Ledgerpoisonctx_state"),
+            |_| FieldFuture::new(async { Ok(None::<FieldValue>) }),
+        ));
+
+        let mut builder = Schema::build("Query", None, Some("Subscription"))
+            .register(query)
+            .register(object)
+            .register(subscription);
+        for enum_type in extra_enums {
+            builder = builder.register(enum_type);
+        }
+        for obj in extra {
+            builder = builder.register(obj);
+        }
+        let schema = builder.finish().expect("schema should be well-formed");
+
+        let sdl = schema.sdl();
+        assert!(
+            !sdl.contains("type Subscription {\n\tb: Int\n}"),
+            "poisoned enum value leaked into SDL as a fake Subscription type:\n{sdl}"
+        );
+        assert!(
+            sdl.contains("type Subscription {"),
+            "real Subscription type missing from SDL:\n{sdl}"
+        );
+
+        let published = published_sdl(&schema);
+        let count = published.matches("type Subscription {").count();
+        assert_eq!(
+            count, 1,
+            "published SDL should have exactly one Subscription type, got {count}:\n{published}"
+        );
+        assert!(
+            published.contains("allEvents"),
+            "published SDL should contain the real allEvents field:\n{published}"
+        );
+        assert!(
+            !published.contains("type Subscription {\n\tb: Int\n}"),
+            "published SDL contains the fake Subscription block:\n{published}"
+        );
     }
 }
