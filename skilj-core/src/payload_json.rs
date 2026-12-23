@@ -399,6 +399,27 @@ pub(crate) fn redact_every_sensitive_field(
     }
 }
 
+/// Adds to `subjects` each `(subject_key, subject_value)` pair the already
+/// parsed `payload` names through `sensitive_fields` that it doesn't hold
+/// yet - [`try_sensitive_field_subjects`](crate::event_store::try_sensitive_field_subjects) for a caller that has the
+/// [`serde_json::Value`], so it isn't serialized and parsed again.
+pub(crate) fn push_sensitive_field_subjects(
+    sensitive_fields: &[SensitiveField],
+    payload: &serde_json::Value,
+    subjects: &mut Vec<(String, String)>,
+) {
+    for sf in sensitive_fields {
+        if let Some(subject_value) =
+            payload_field_value(payload, &sf.subject_field).and_then(json_scalar_to_string)
+        {
+            let pair = (sf.subject_key.clone(), subject_value);
+            if !subjects.contains(&pair) {
+                subjects.push(pair);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod number_text_tests {
     use super::json_scalar_to_string;

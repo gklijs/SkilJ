@@ -1554,32 +1554,6 @@ pub fn valid_sensitive_fields(schema: &str, sensitive_fields: &[SensitiveField])
     })
 }
 
-/// Cross-entry check `valid_sensitive_fields` can't catch on its own
-/// (it runs per-entry via `std::slice::from_ref`): a sensitive field
-/// whose `subject_field` names the same payload path as any sensitive
-/// field's `field` (an alias), or a duplicate `field` entry. Both
-/// break the in-place encryption/decryption loop that reads each
-/// `subject_field` from the same parsed payload it mutates - an alias
-/// reads ciphertext instead of plaintext, panicking the pre-resolved
-/// key lookup; a duplicate double-encrypts, and the read path can't
-/// undo that. Used by `register_event_type`/`register_command_type`
-/// and `declaration_problems` alike.
-pub(crate) fn sensitive_sensitive_field_conflict(sensitive_fields: &[SensitiveField]) -> bool {
-    sensitive_fields.iter().any(|s| {
-        // Alias: subject_field points at any sensitive field's field
-        // (including its own - self-aliasing breaks the read path).
-        sensitive_fields
-            .iter()
-            .any(|other| other.field == s.subject_field)
-            // Duplicate: another entry shares this field.
-            || sensitive_fields
-                .iter()
-                .filter(|other| other.field == s.field)
-                .count()
-                > 1
-    })
-}
-
 /// Black box (see the note above rule `RegisterEventType`) - the
 /// private-field mechanism's own registration-time check, in the same
 /// register as `valid_tag_mappings`/`valid_sensitive_fields`: `field` (and,
@@ -2457,29 +2431,8 @@ pub fn try_sensitive_field_subjects(
         .map_err(|error: serde_json::Error| Error::PayloadDecodeFailed(error.to_string()))?;
 
     let mut subjects = Vec::new();
-    push_sensitive_field_subjects(sensitive_fields, &parsed, &mut subjects);
+    crate::payload_json::push_sensitive_field_subjects(sensitive_fields, &parsed, &mut subjects);
     Ok(subjects)
-}
-
-/// Adds to `subjects` each `(subject_key, subject_value)` pair the already
-/// parsed `payload` names through `sensitive_fields` that it doesn't hold
-/// yet - [`try_sensitive_field_subjects`] for a caller that has the
-/// [`serde_json::Value`], so it isn't serialized and parsed again.
-pub(crate) fn push_sensitive_field_subjects(
-    sensitive_fields: &[SensitiveField],
-    payload: &serde_json::Value,
-    subjects: &mut Vec<(String, String)>,
-) {
-    for sf in sensitive_fields {
-        if let Some(subject_value) =
-            payload_field_value(payload, &sf.subject_field).and_then(json_scalar_to_string)
-        {
-            let pair = (sf.subject_key.clone(), subject_value);
-            if !subjects.contains(&pair) {
-                subjects.push(pair);
-            }
-        }
-    }
 }
 
 /// The subject value `payload` names in `subject_field`, as
@@ -3122,7 +3075,7 @@ pub fn register_event_type(
     // would be read from ciphertext instead of the plaintext the
     // pre-resolution pass saw, panicking the key lookup; a duplicate
     // double-encrypts and the read path cannot undo that.
-    if sensitive_sensitive_field_conflict(&sensitive_fields) {
+    if crate::registration_checks::sensitive_sensitive_field_conflict(&sensitive_fields) {
         return Err(Error::SensitiveFieldSubjectAlias.into());
     }
     // Scheduling is opted into whole - a type saying it fires on a
@@ -3320,7 +3273,7 @@ pub fn register_command_type(
         return Err(Error::PrivateFieldOverlap.into());
     }
     // See the identical check in `register_event_type` - same reasoning.
-    if sensitive_sensitive_field_conflict(&sensitive_fields) {
+    if crate::registration_checks::sensitive_sensitive_field_conflict(&sensitive_fields) {
         return Err(Error::SensitiveFieldSubjectAlias.into());
     }
     if !valid_blind_tag_mappings(&tag_mappings, owner_tag_key.as_deref(), false) {
