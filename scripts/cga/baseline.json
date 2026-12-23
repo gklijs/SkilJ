@@ -30481,7 +30481,7 @@
       "file": "skilj-core/src/db/secret_records.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "lock_expected_generation(&mut tx, bounded_context, &generation).await?;",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/secret_records.rs",
