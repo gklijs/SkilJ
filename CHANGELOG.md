@@ -10,6 +10,15 @@ README.md, "Status and stability").
 
 ## [Unreleased]
 
+- **Snapshot owner fails closed after retraction refold:** when a retraction
+  triggers a snapshot row's reset + refold and the surviving history proves no
+  owner (the retracted event was the only carrier of the owner tag), the row's
+  `owner` is now written as `NULL` instead of the stale pre-retraction value
+  being resurrected by the catch-up upsert's same-version `COALESCE`. A
+  scope-restricted admin could otherwise keep `inspectSnapshot` access to a
+  snapshot row after the event granting that ownership was retracted
+  (docs/architecture.md §27, §235, §276).
+
 ### Upgrading from 0.4
 
 - Remaining audit `54e1cf9` security & performance fixes (docs/architecture.md
