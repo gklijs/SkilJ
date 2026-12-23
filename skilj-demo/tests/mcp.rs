@@ -217,8 +217,10 @@ fn the_in_process_server_reads_replays_and_previews_without_writing() {
         assert_eq!(recent["count"], 2);
         assert_eq!(recent["events"][0]["payload"]["amount"], 40);
 
-        // command_history: WithdrawMoney's default query, and DepositMoney's
-        // registered query, which reads nothing.
+        // command_history: both WithdrawMoney and DepositMoney use the
+        // default query - DepositMoney now folds the account's balance
+        // from history to guard against overflow, so it reads the
+        // account's own events rather than reading nothing.
         let (history, is_error) = client.call(
             "command_history",
             json!({"bounded_context": BOUNDED_CONTEXT, "command_type": "WithdrawMoney",
@@ -232,17 +234,22 @@ fn the_in_process_server_reads_replays_and_previews_without_writing() {
             .starts_with("default"));
         assert_eq!(history["count"], 2);
         assert_eq!(sequences(&history["events"]), sequences(&recent["events"]));
-        let (reads_nothing, is_error) = client.call(
+        let (deposit_history, is_error) = client.call(
             "command_history",
             json!({"bounded_context": BOUNDED_CONTEXT, "command_type": "DepositMoney",
                    "payload": {"account_id": account, "amount": 10}}),
         );
-        assert!(!is_error, "{reads_nothing}");
+        assert!(!is_error, "{deposit_history}");
+        assert_eq!(deposit_history["exact"], true);
+        assert!(deposit_history["query_source"]
+            .as_str()
+            .unwrap()
+            .starts_with("default"));
+        assert_eq!(deposit_history["count"], 2);
         assert_eq!(
-            reads_nothing["query_source"],
-            "registered consistency_query()"
+            sequences(&deposit_history["events"]),
+            sequences(&recent["events"])
         );
-        assert_eq!(reads_nothing["count"], 0);
 
         // replay_command: accepted with what it would append, rejected with
         // its reason and kind.
