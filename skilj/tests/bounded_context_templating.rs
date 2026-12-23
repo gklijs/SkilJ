@@ -303,6 +303,35 @@ const ARCHIVE_MUTATION: &str = "\
 const DELETE_MUTATION: &str = "\
     mutation($name: String!) { deleteBoundedContext(name: $name) { name } }";
 
+const REGISTER_COMMAND_TYPE_WITH_APPROVAL_MUTATION: &str = "\
+    mutation($bc: String!, $name: String!, $schema: String!, $role: String, $deadline: Int) { \
+        registerCommandType(boundedContext: $bc, name: $name, schema: $schema, \
+            tagMappings: [], sensitiveFields: [], privateFields: [], blobFields: [], \
+            restTriggerAllowed: false, \
+            requiresApproval: true, approvalRole: $role, approvalDeadlineSeconds: $deadline, \
+            approvalAllowsSelfApproval: true) { name } \
+    }";
+
+const REGISTER_COMMAND_TYPE_WITHOUT_APPROVAL_MUTATION: &str = "\
+    mutation($bc: String!, $name: String!, $schema: String!) { \
+        registerCommandType(boundedContext: $bc, name: $name, schema: $schema, \
+            tagMappings: [], sensitiveFields: [], privateFields: [], blobFields: [], \
+            restTriggerAllowed: false) { name } \
+    }";
+
+const COMMAND_TYPES_WITH_APPROVAL_QUERY: &str = "\
+    query($bc: String!) { commandTypes(boundedContext: $bc) { \
+        name requiresApproval \
+        approvalPolicy { approverRole deadlineSeconds allowsSelfApproval } \
+    } }";
+
+const SUBMIT_COMMAND_WITH_APPROVAL_MUTATION: &str = "\
+    mutation($bc: String!, $type: String!, $payload: String!) { \
+        submitCommand(boundedContext: $bc, commandTypeName: $type, payload: $payload) { \
+            accepted pendingApproval proposalId \
+        } \
+    }";
+
 // --- fixtures for the dispatch test - see this file's own doc comment
 // for why these need a compile-time-fixed BOUNDED_CONTEXT ---
 
@@ -392,6 +421,53 @@ impl CommandType for DeletionTemplateFixtureCommand {
     type Payload = FixturePayload;
     type Event = DeletionTemplateFixtureBoundedContextEvent;
     const NAME: &'static str = "DeletionTemplatingFixtureCommand";
+    fn decide(_payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Accepted { events: vec![] }
+    }
+}
+
+// --- a third, independent fixture set for the end-to-end approval
+// submission test below - it needs a real compiled-in decider so
+// `submitCommand` reaches the approval gate rather than failing with
+// `NoDeciderRegistered`, so it can't reuse the fresh-template harness
+// the policy-copying tests use ---
+
+const APPROVAL_TEMPLATE_BOUNDED_CONTEXT: &str = "skilj_templating_test_apptpl";
+
+struct ApprovalFixtureEvent;
+
+#[auto_register(APPROVAL_TEMPLATE_BOUNDED_CONTEXT)]
+impl EventType for ApprovalFixtureEvent {
+    type Payload = FixturePayload;
+    const NAME: &'static str = "ApprovalFixtureEvent";
+    fn direct_creation_allowed() -> bool {
+        true
+    }
+}
+
+enum ApprovalFixtureBoundedContextEvent {
+    Fixture(FixturePayload),
+}
+
+impl BoundedContextEvent for ApprovalFixtureBoundedContextEvent {
+    fn try_from_event(event: &Event) -> Option<Result<Self, serde_json::Error>> {
+        match event.event_type.name.as_str() {
+            "ApprovalFixtureEvent" => Some(
+                serde_json::from_str(&event.payload)
+                    .map(ApprovalFixtureBoundedContextEvent::Fixture),
+            ),
+            _ => None,
+        }
+    }
+}
+
+struct ApprovalFixtureCommand;
+
+#[auto_register(APPROVAL_TEMPLATE_BOUNDED_CONTEXT)]
+impl CommandType for ApprovalFixtureCommand {
+    type Payload = FixturePayload;
+    type Event = ApprovalFixtureBoundedContextEvent;
+    const NAME: &'static str = "ApprovalFixtureCommand";
     fn decide(_payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
         CommandDecision::Accepted { events: vec![] }
     }
@@ -1028,6 +1104,529 @@ fn a_templates_blob_fields_are_copied_to_its_tenants() {
         assert_eq!(
             copied.blob_fields,
             vec![skilj_core::blob::BlobField::with_subject("doc", "customer", "id")]
+        );
+    });
+}
+
+/// issue #98 + templating: a command type that requires approval in the
+/// template must require it in a tenant stamped from that template. Without
+/// the fix in `apply_template_registrations`, the `command_types` row is
+/// copied but the `command_approval_policies` row is not, so the tenant's
+/// `requiresApproval` reads `false` and submissions commit directly with no
+/// proposal.
+#[test]
+fn a_templates_approval_policies_are_copied_to_its_tenants() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+        let jwks_url = serve_jwks().await;
+
+        let template_name = unique_name("atpl");
+        let template_bc = insert_bounded_context(&pool, &template_name).await;
+        let (admin_role, admin_jwt) = insert_role(&pool, false, "Template Admin").await;
+        grant(&pool, &admin_role, &template_bc, AccessLevel::Admin).await;
+        let (_superadmin, superadmin_jwt) = insert_role(&pool, true, "Superadmin").await;
+        let (tenant_role, tenant_jwt) = insert_role(&pool, false, "Tenant Operator").await;
+
+        let (skilj, _report) = Skilj::builder(database_url)
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+
+        // Register a command type with approval required on the template.
+        let response = graphql_request(
+            &router,
+            &admin_jwt,
+            REGISTER_COMMAND_TYPE_WITH_APPROVAL_MUTATION,
+            json!({
+                "bc": template_name,
+                "name": "GatedCommand",
+                "schema": r#"{"type":"object"}"#,
+                "role": "Approver",
+                "deadline": 3600,
+            }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+
+        // Control: the template's policy is present.
+        let template_policy =
+            skilj_core::db::get_command_approval_policy(&pool, &template_name, "GatedCommand")
+                .await
+                .unwrap();
+        assert!(
+            template_policy.is_some(),
+            "the template should have an approval policy"
+        );
+        let template_policy = template_policy.unwrap();
+        assert_eq!(template_policy.approver_role.as_deref(), Some("Approver"));
+        assert_eq!(template_policy.deadline_seconds, Some(3600));
+        assert!(template_policy.allow_self_approval);
+
+        // Stamp the tenant out of the template.
+        let tenant_name = unique_name("atnt");
+        let response = graphql_request(
+            &router,
+            &superadmin_jwt,
+            CREATE_FROM_TEMPLATE_MUTATION,
+            json!({
+                "template": template_name,
+                "name": tenant_name,
+                "roleId": tenant_role.id,
+                "level": "ADMIN",
+            }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+
+        // The tenant's policy is copied.
+        let tenant_policy =
+            skilj_core::db::get_command_approval_policy(&pool, &tenant_name, "GatedCommand")
+                .await
+                .unwrap();
+        assert!(
+            tenant_policy.is_some(),
+            "the tenant should have the template's approval policy"
+        );
+        assert_eq!(tenant_policy.unwrap(), template_policy);
+
+        // GraphQL introspection agrees: `requiresApproval` is resolved live
+        // from the tenant's own `command_approval_policies` table, so a copied
+        // row reads `true` here.
+        let response = graphql_request(
+            &router,
+            &tenant_jwt,
+            COMMAND_TYPES_WITH_APPROVAL_QUERY,
+            json!({ "bc": tenant_name }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        let ct = &response["data"]["commandTypes"];
+        assert_eq!(ct[0]["name"], "GatedCommand");
+        assert_eq!(ct[0]["requiresApproval"], true);
+        assert_eq!(ct[0]["approvalPolicy"]["approverRole"], "Approver");
+        assert_eq!(ct[0]["approvalPolicy"]["deadlineSeconds"], 3600);
+        assert_eq!(ct[0]["approvalPolicy"]["allowsSelfApproval"], true);
+    });
+}
+
+/// The negative case: a command type with no approval policy in the template
+/// stays approval-free in the tenant. The fix backfills only when the
+/// template has a policy, so a template without one adds nothing.
+#[test]
+fn a_templates_command_type_without_an_approval_policy_stays_approval_free_in_its_tenant() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+        let jwks_url = serve_jwks().await;
+
+        let template_name = unique_name("ntpl");
+        let template_bc = insert_bounded_context(&pool, &template_name).await;
+        let (admin_role, admin_jwt) = insert_role(&pool, false, "Template Admin").await;
+        grant(&pool, &admin_role, &template_bc, AccessLevel::Admin).await;
+        let (_superadmin, superadmin_jwt) = insert_role(&pool, true, "Superadmin").await;
+        let (tenant_role, tenant_jwt) = insert_role(&pool, false, "Tenant Operator").await;
+
+        let (skilj, _report) = Skilj::builder(database_url)
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+
+        // Register a command type with no approval policy on the template.
+        let response = graphql_request(
+            &router,
+            &admin_jwt,
+            REGISTER_COMMAND_TYPE_WITHOUT_APPROVAL_MUTATION,
+            json!({
+                "bc": template_name,
+                "name": "FreeCommand",
+                "schema": r#"{"type":"object"}"#,
+            }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+
+        // Control: the template has no policy.
+        assert!(
+            skilj_core::db::get_command_approval_policy(&pool, &template_name, "FreeCommand")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Stamp the tenant.
+        let tenant_name = unique_name("ntnt");
+        let response = graphql_request(
+            &router,
+            &superadmin_jwt,
+            CREATE_FROM_TEMPLATE_MUTATION,
+            json!({
+                "template": template_name,
+                "name": tenant_name,
+                "roleId": tenant_role.id,
+                "level": "ADMIN",
+            }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+
+        // The tenant has no policy either.
+        assert!(
+            skilj_core::db::get_command_approval_policy(&pool, &tenant_name, "FreeCommand")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // GraphQL introspection agrees.
+        let response = graphql_request(
+            &router,
+            &tenant_jwt,
+            COMMAND_TYPES_WITH_APPROVAL_QUERY,
+            json!({ "bc": tenant_name }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        let ct = &response["data"]["commandTypes"];
+        assert_eq!(ct[0]["name"], "FreeCommand");
+        assert_eq!(ct[0]["requiresApproval"], false);
+        assert!(ct[0]["approvalPolicy"].is_null());
+    });
+}
+
+/// `resyncBoundedContextFromTemplate`'s approval-policy mirroring must
+/// backfill a missing policy from the template, never clobber a
+/// tenant-modified one, and never remove one the template later dropped -
+/// the same "startup never removes a protection" stance §102 takes for the
+/// resolver's `requiresApproval`-omitted arm.
+#[test]
+fn resync_backfills_and_preserves_tenant_approval_policies() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+        let jwks_url = serve_jwks().await;
+
+        let template_name = unique_name("rtpl");
+        let template_bc = insert_bounded_context(&pool, &template_name).await;
+        let (admin_role, admin_jwt) = insert_role(&pool, false, "Template Admin").await;
+        grant(&pool, &admin_role, &template_bc, AccessLevel::Admin).await;
+        let (_superadmin, superadmin_jwt) = insert_role(&pool, true, "Superadmin").await;
+        let (tenant_role, _) = insert_role(&pool, false, "Tenant Operator").await;
+
+        let (skilj, _report) = Skilj::builder(database_url)
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+
+        // Register a command type with no approval policy on the template.
+        let response = graphql_request(
+            &router,
+            &admin_jwt,
+            REGISTER_COMMAND_TYPE_WITHOUT_APPROVAL_MUTATION,
+            json!({
+                "bc": template_name,
+                "name": "GatedCommand",
+                "schema": r#"{"type":"object"}"#,
+            }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+
+        // Stamp the tenant (no policy yet).
+        let tenant_name = unique_name("rtnt");
+        let response = graphql_request(
+            &router,
+            &superadmin_jwt,
+            CREATE_FROM_TEMPLATE_MUTATION,
+            json!({
+                "template": template_name,
+                "name": tenant_name,
+                "roleId": tenant_role.id,
+                "level": "ADMIN",
+            }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        assert!(
+            skilj_core::db::get_command_approval_policy(&pool, &tenant_name, "GatedCommand")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Phase 1 - backfill: add a policy to the template, resync, the
+        // tenant gets it.
+        let policy = skilj_core::approvals::CommandApprovalPolicy::new(
+            Some("Approver".to_string()),
+            Some(3600),
+        )
+        .allowing_self_approval(true);
+        skilj_core::db::set_command_approval_policy(
+            &pool,
+            &template_name,
+            "GatedCommand",
+            Some(&policy),
+        )
+        .await
+        .unwrap();
+        let response = graphql_request(
+            &router,
+            &superadmin_jwt,
+            RESYNC_MUTATION,
+            json!({ "bc": tenant_name }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        let tenant_policy =
+            skilj_core::db::get_command_approval_policy(&pool, &tenant_name, "GatedCommand")
+                .await
+                .unwrap()
+                .expect("resync should backfill the template's policy");
+        assert_eq!(tenant_policy.deadline_seconds, Some(3600));
+
+        // Phase 2 - don't clobber: modify the tenant's policy, resync, the
+        // tenant's modification is preserved.
+        let modified = skilj_core::approvals::CommandApprovalPolicy::new(
+            Some("Approver".to_string()),
+            Some(7200),
+        )
+        .allowing_self_approval(false);
+        skilj_core::db::set_command_approval_policy(
+            &pool,
+            &tenant_name,
+            "GatedCommand",
+            Some(&modified),
+        )
+        .await
+        .unwrap();
+        let response = graphql_request(
+            &router,
+            &superadmin_jwt,
+            RESYNC_MUTATION,
+            json!({ "bc": tenant_name }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        let tenant_policy =
+            skilj_core::db::get_command_approval_policy(&pool, &tenant_name, "GatedCommand")
+                .await
+                .unwrap()
+                .expect("the tenant's policy should still be present");
+        assert_eq!(tenant_policy.deadline_seconds, Some(7200));
+        assert!(!tenant_policy.allow_self_approval);
+
+        // Phase 3 - don't remove: remove the template's policy, resync, the
+        // tenant's policy is still there.
+        skilj_core::db::set_command_approval_policy(&pool, &template_name, "GatedCommand", None)
+            .await
+            .unwrap();
+        let response = graphql_request(
+            &router,
+            &superadmin_jwt,
+            RESYNC_MUTATION,
+            json!({ "bc": tenant_name }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        let tenant_policy =
+            skilj_core::db::get_command_approval_policy(&pool, &tenant_name, "GatedCommand")
+                .await
+                .unwrap()
+                .expect("the tenant's policy should not be removed by a template-side removal");
+        assert_eq!(tenant_policy.deadline_seconds, Some(7200));
+    });
+}
+
+/// End-to-end: an approval-required command submitted to a tenant created
+/// from a template becomes a proposal (`pendingApproval: true`), not an
+/// immediately-committed command - the human-in-the-loop gate the template
+/// designed in is present in the tenant. Uses a compiled-in fixture so
+/// `submitCommand` reaches the approval gate rather than failing with
+/// `NoDeciderRegistered`.
+#[test]
+fn an_approval_required_command_in_a_tenant_created_from_a_template_becomes_a_proposal() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+        let jwks_url = serve_jwks().await;
+
+        // Idempotent get-or-insert, matching the dispatch test's own
+        // `ensure_bounded_context` - other tests in this same binary run
+        // concurrently and may already have created this fixed-name context.
+        if skilj_core::db::get_bounded_context(&pool, APPROVAL_TEMPLATE_BOUNDED_CONTEXT)
+            .await
+            .unwrap()
+            .is_none()
+        {
+            let _ = insert_bounded_context(&pool, APPROVAL_TEMPLATE_BOUNDED_CONTEXT).await;
+        }
+        let template_bc =
+            skilj_core::db::get_bounded_context(&pool, APPROVAL_TEMPLATE_BOUNDED_CONTEXT)
+                .await
+                .unwrap()
+                .unwrap();
+
+        let (reconciliation_role, _) = insert_role(&pool, false, "Reconciliation").await;
+        grant(
+            &pool,
+            &reconciliation_role,
+            &template_bc,
+            AccessLevel::Admin,
+        )
+        .await;
+        let (_superadmin, superadmin_jwt) = insert_role(&pool, true, "Superadmin").await;
+        let (tenant_role, tenant_jwt) = insert_role(&pool, false, "Tenant Operator").await;
+
+        let (skilj, _report) = Skilj::builder(database_url)
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .auto_register()
+            .reconciliation_role(reconciliation_role.external_subject.clone())
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+
+        // Set an approval policy on the template's compiled-in command
+        // type (auto-registered by `.auto_register()` above).
+        let policy = skilj_core::approvals::CommandApprovalPolicy::new(
+            Some("Approver".to_string()),
+            Some(3600),
+        )
+        .allowing_self_approval(true);
+        skilj_core::db::set_command_approval_policy(
+            &pool,
+            APPROVAL_TEMPLATE_BOUNDED_CONTEXT,
+            "ApprovalFixtureCommand",
+            Some(&policy),
+        )
+        .await
+        .unwrap();
+
+        // Stamp the tenant out of the template.
+        let tenant_name = unique_name("aptnt");
+        let response = graphql_request(
+            &router,
+            &superadmin_jwt,
+            CREATE_FROM_TEMPLATE_MUTATION,
+            json!({
+                "template": APPROVAL_TEMPLATE_BOUNDED_CONTEXT,
+                "name": tenant_name,
+                "roleId": tenant_role.id,
+                "level": "ADMIN",
+            }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+
+        // The tenant's policy is copied.
+        assert!(
+            skilj_core::db::get_command_approval_policy(
+                &pool,
+                &tenant_name,
+                "ApprovalFixtureCommand"
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "the tenant should have the template's approval policy"
+        );
+
+        // The decisive assertion: submitting the approval-gated command to
+        // the tenant creates a proposal, not an immediate commit. Without
+        // the fix, this would be `accepted: true, pendingApproval: false` -
+        // the command would execute with no approver.
+        let response = graphql_request(
+            &router,
+            &tenant_jwt,
+            SUBMIT_COMMAND_WITH_APPROVAL_MUTATION,
+            json!({
+                "bc": tenant_name,
+                "type": "ApprovalFixtureCommand",
+                "payload": "{}",
+            }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        assert_eq!(response["data"]["submitCommand"]["accepted"], false);
+        assert_eq!(response["data"]["submitCommand"]["pendingApproval"], true);
+        assert!(
+            response["data"]["submitCommand"]["proposalId"]
+                .as_str()
+                .is_some(),
+            "a proposal id should be returned: {response:?}"
         );
     });
 }
