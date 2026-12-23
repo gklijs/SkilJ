@@ -482,7 +482,7 @@ pub(super) struct EventRowAnyType {
 
 /// Every `Event` currently stored for a whole bounded context, across
 /// every `EventType`, ordered by `sequence` - the full-snapshot parameter
-/// `consistency_boundary_and_matching_events` (and so
+/// `consistency_boundary` (and so
 /// `event_store::process_command`) expects for `bounded_context_events`,
 /// per §1.7's own persistence note. Unlike `list_events` above, a given
 /// row's `EventType` isn't known ahead of the query, so each distinct
@@ -585,7 +585,7 @@ async fn list_events_for_bounded_context_from_limited_up_to(
 /// Tag-indexed sibling of `list_events_for_bounded_context`/`_from` -
 /// [docs/architecture.md §19](../../../docs/architecture.md#optional-snapshotting-matching-events)'s "Problem 1" fix. Those two always fetch
 /// the *whole* bounded context and leave tag-matching to the caller's
-/// own in-memory filter (`consistency_boundary_and_matching_events`'s
+/// own in-memory filter (`consistency_boundary`'s
 /// own union semantics) - fine while a bounded context is small, but a
 /// full unfiltered scan on every command submission once it isn't. This
 /// pushes the same union-of-tags matching down into the query itself,
@@ -597,7 +597,7 @@ async fn list_events_for_bounded_context_from_limited_up_to(
 /// and newer than X" shape - see that function's own call site).
 ///
 /// An empty `tags` slice returns `Ok(vec![])` without ever touching
-/// Postgres - mirrors `consistency_boundary_and_matching_events`'s own
+/// Postgres - mirrors `consistency_boundary`'s own
 /// "no `tag_mappings` declared" case exactly, so a `CommandType`/
 /// `EventType` with no tags sees no behavioural change at all.
 #[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]

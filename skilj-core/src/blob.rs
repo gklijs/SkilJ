@@ -336,7 +336,7 @@ fn parse_declared_blob_ref(
     let subject = match (&blob_field.subject_key, &blob_field.subject_field) {
         (Some(subject_key), Some(subject_field)) => {
             let value = crate::event_store::payload_field_value(payload, subject_field)
-                .and_then(crate::event_store::json_scalar_to_string);
+                .and_then(crate::payload_json::json_scalar_to_string);
             let Some(value) = value else {
                 return Err(refuse(
                     found.field,
@@ -409,7 +409,7 @@ pub(crate) fn push_blob_field_subjects(
             continue;
         };
         if let Some(subject_value) = crate::event_store::payload_field_value(payload, subject_field)
-            .and_then(crate::event_store::json_scalar_to_string)
+            .and_then(crate::payload_json::json_scalar_to_string)
         {
             let pair = (subject_key.clone(), subject_value);
             if !subjects.contains(&pair) {

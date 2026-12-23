@@ -562,7 +562,7 @@ pub trait EventType {
 
     /// `scheduled_payload(event_type)` - the black box `rule
     /// CreateSystemEvent` names. Called at most once per eligible
-    /// occurrence (see `event_store::create_system_event`'s own doc
+    /// occurrence (see `event_store::try_create_system_event`'s own doc
     /// comment on why it's never called for one that's about to be
     /// rejected), never for a type that isn't `system_triggered_allowed`.
     /// Panics if reached without being overridden - a type opting into
@@ -1705,7 +1705,7 @@ pub struct RecurrenceSpec {
 /// the unit tests below evaluate the identical math. `prev_fire_at` is
 /// the occurrence the chain just fired (or, at schedule time, the initial
 /// `fire_at`); `now` bounds the catch-up, the same register
-/// `event_store::create_system_event`'s own `nothing_later_is_due`
+/// `event_store::try_create_system_event`'s own `nothing_later_is_due`
 /// already is. Returns `None` when the chain ends: the schedule doesn't
 /// parse, no occurrence is left, or the candidate fails the validity
 /// window (`start_at`/`end_at`/`valid_until`, or `now` past
