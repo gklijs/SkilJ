@@ -41,9 +41,6 @@ impl ::skilj::CommandType for DepositMoney {
     fn tag_mappings() -> Vec<::skilj_core::shared::TagMapping> {
         Vec::from([::skilj_core::shared::TagMapping::new("account", "account_id")])
     }
-    fn consistency_query() -> Vec<::skilj_core::shared::QueryItemMapping> {
-        Vec::from([::skilj_core::shared::QueryItemMapping::nothing()])
-    }
     fn rest_trigger_allowed() -> bool {
         true
     }
@@ -51,7 +48,9 @@ impl ::skilj::CommandType for DepositMoney {
         true
     }
     fn description() -> Option<&'static str> {
-        Some("Deposits an amount into an account. The amount must be positive.")
+        Some(
+            "Deposits an amount into an account. The amount must be positive and must not overflow the account's balance.",
+        )
     }
     fn rejection_kinds() -> &'static [&'static str] {
         &["invalid_amount"]

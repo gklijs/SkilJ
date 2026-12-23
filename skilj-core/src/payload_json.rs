@@ -232,6 +232,14 @@ pub(crate) fn derive_query(
 /// Encrypts declared sensitive leaves from an already-parsed JSON value.
 /// When `sensitive_fields` is empty, `original_raw` (when supplied) is
 /// preserved verbatim without re-serialising.
+///
+/// A non-object payload with declared sensitive fields is refused
+/// (`Error::SensitiveFieldUnresolvable`): the declared leaf cannot resolve,
+/// so the sensitive data might be the whole payload in a different shape,
+/// and storing it would leave it in plaintext (SEC-04). A declared nested
+/// path whose outer segment exists but is not an object is refused for the
+/// same reason. A field that is simply absent from an object payload is
+/// skipped, the same as before - there is no value to encrypt.
 pub(crate) fn try_protect_sensitive_fields_from_value(
     sensitive_fields: &[SensitiveField],
     parsed: &Value,
@@ -248,17 +256,34 @@ pub(crate) fn try_protect_sensitive_fields_from_value(
         });
     }
 
+    if !parsed.is_object() {
+        return Err(Error::SensitiveFieldUnresolvable.into());
+    }
+
     let mut parsed = parsed.clone();
     let mut used_keys: Vec<EncryptionKey> = Vec::new();
 
-    for sf in sensitive_fields {
-        let subject_value =
-            payload_field_value(&parsed, &sf.subject_field).and_then(json_scalar_to_string);
+    // Snapshot subject_field values from the pre-mutation tree so the
+    // in-place encryption loop reads the original plaintext subjects
+    // regardless of declaration order - restoring the invariant the
+    // pre-resolution pass was written against. The registration guard
+    // (`SensitiveFieldSubjectAlias`) already rejects aliased declarations;
+    // this is defense-in-depth so a pre-existing aliased type in the
+    // database cannot panic the write path.
+    let subject_values: Vec<Option<String>> = sensitive_fields
+        .iter()
+        .map(|sf| payload_field_value(&parsed, &sf.subject_field).and_then(json_scalar_to_string))
+        .collect();
+
+    for (sf, subject_value) in sensitive_fields.iter().zip(subject_values) {
         let Some(plaintext) = payload_field_value(&parsed, &sf.field).map(|v| {
             v.as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| v.to_string())
         }) else {
+            if payload_outer_is_non_object(&parsed, &sf.field) {
+                return Err(Error::SensitiveFieldUnresolvable.into());
+            }
             continue;
         };
         let Some(subject_value) = subject_value else {
@@ -308,6 +333,90 @@ pub(crate) fn json_number_to_string(n: &serde_json::Number) -> String {
     match n.as_f64() {
         Some(f) if n.is_f64() => zmij::Buffer::new().format_finite(f).to_owned(),
         _ => n.to_string(),
+    }
+}
+
+/// Whether `field` is a nested path `outer.inner` whose `outer` segment
+/// exists in `payload` but is neither an object nor null - a structural
+/// mismatch where the declared leaf cannot resolve even though `outer`
+/// holds a value. This is the shape a permissive schema (one without a
+/// top-level `"type": "object"`) admits: a declared `address.street`
+/// sensitive field against a payload `{"address": "Main 1"}` where
+/// `address` is a string, not an object. Redaction and encryption both
+/// fail closed on this rather than echoing the value (SEC-04) - the
+/// sensitive data might be present in `outer` in a different shape than
+/// the declared path expects. A bare field name (no dot) never matches:
+/// on an object payload an absent bare field is simply absent, with no
+/// value that could be the sensitive data in a different shape.
+pub(crate) fn payload_outer_is_non_object(payload: &serde_json::Value, field: &str) -> bool {
+    let Some((outer, _)) = field.split_once('.') else {
+        return false;
+    };
+    matches!(payload.get(outer), Some(v) if !v.is_object() && !v.is_null())
+}
+
+/// The fail-closed fallback [`protect_sensitive_fields`] returns when
+/// [`try_protect_sensitive_fields`] refuses a payload: every declared
+/// sensitive leaf is set to null, so no value is left readable. A malformed
+/// payload is replaced with JSON null because its leaves cannot be located.
+/// A payload that parses as JSON but is not an object is also replaced with
+/// JSON null - a declared sensitive leaf cannot resolve on a non-object
+/// payload, so its value might be the whole payload in a different shape
+/// (SEC-04, docs/architecture.md §273). The same nulling applies when a
+/// declared nested path's outer segment exists but is not an object.
+pub(crate) fn redact_every_sensitive_field(
+    sensitive_fields: &[SensitiveField],
+    payload: &str,
+) -> ProtectedPayload {
+    if sensitive_fields.is_empty() {
+        return ProtectedPayload {
+            payload: payload.to_string(),
+            encryption_keys: Vec::new(),
+        };
+    }
+    let mut parsed: serde_json::Value =
+        serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
+    if !parsed.is_object() {
+        return ProtectedPayload {
+            payload: serde_json::Value::Null.to_string(),
+            encryption_keys: Vec::new(),
+        };
+    }
+    for sf in sensitive_fields {
+        if let Some(slot) = payload_field_value_mut(&mut parsed, &sf.field) {
+            *slot = serde_json::Value::Null;
+        } else if payload_outer_is_non_object(&parsed, &sf.field) {
+            return ProtectedPayload {
+                payload: serde_json::Value::Null.to_string(),
+                encryption_keys: Vec::new(),
+            };
+        }
+    }
+    ProtectedPayload {
+        payload: serde_json::to_string(&parsed)
+            .expect("re-serialising a parsed JSON Value is infallible"),
+        encryption_keys: Vec::new(),
+    }
+}
+
+/// Adds to `subjects` each `(subject_key, subject_value)` pair the already
+/// parsed `payload` names through `sensitive_fields` that it doesn't hold
+/// yet - [`try_sensitive_field_subjects`](crate::event_store::try_sensitive_field_subjects) for a caller that has the
+/// [`serde_json::Value`], so it isn't serialized and parsed again.
+pub(crate) fn push_sensitive_field_subjects(
+    sensitive_fields: &[SensitiveField],
+    payload: &serde_json::Value,
+    subjects: &mut Vec<(String, String)>,
+) {
+    for sf in sensitive_fields {
+        if let Some(subject_value) =
+            payload_field_value(payload, &sf.subject_field).and_then(json_scalar_to_string)
+        {
+            let pair = (sf.subject_key.clone(), subject_value);
+            if !subjects.contains(&pair) {
+                subjects.push(pair);
+            }
+        }
     }
 }
 

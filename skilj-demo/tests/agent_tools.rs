@@ -208,7 +208,7 @@ fn a_role_lists_the_marked_commands_it_may_submit() {
         assert_eq!(
             tools[0]["description"],
             skilj_core::agent_tools::tool_description(
-                "Deposits an amount into an account. The amount must be positive.",
+                "Deposits an amount into an account. The amount must be positive and must not overflow the account's balance.",
                 &["invalid_amount"]
             )
         );

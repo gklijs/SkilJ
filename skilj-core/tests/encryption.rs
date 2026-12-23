@@ -294,6 +294,74 @@ fn try_protect_sensitive_fields_skips_a_declared_field_that_is_absent() {
     assert!(protected.encryption_keys.is_empty());
 }
 
+#[test]
+fn try_protect_sensitive_fields_refuses_a_non_object_payload() {
+    let sensitive_fields = vec![SensitiveField {
+        field: "email".into(),
+        subject_key: "user".into(),
+        subject_field: "user_id".into(),
+    }];
+    for payload in ["\"a@x.com\"", "42", "true", "[\"a@x.com\"]"] {
+        let err = event_store::try_protect_sensitive_fields(&sensitive_fields, payload, |_, _| {
+            panic!("resolve_key must never be called for a non-object payload")
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.code(),
+            event_store::Error::SensitiveFieldUnresolvable.code()
+        );
+    }
+}
+
+#[test]
+fn try_protect_sensitive_fields_refuses_a_nested_path_whose_outer_is_not_an_object() {
+    let sensitive_fields = vec![SensitiveField {
+        field: "address.street".into(),
+        subject_key: "user".into(),
+        subject_field: "user_id".into(),
+    }];
+    // `address` is a string, not an object with `street`.
+    let payload = r#"{"address":"Main 1","user_id":"u1"}"#;
+    let err = event_store::try_protect_sensitive_fields(&sensitive_fields, payload, |_, _| {
+        panic!("resolve_key must never be called when the nested outer is not an object")
+    })
+    .unwrap_err();
+    assert_eq!(
+        err.code(),
+        event_store::Error::SensitiveFieldUnresolvable.code()
+    );
+}
+
+#[test]
+fn protect_sensitive_fields_fails_closed_for_a_non_object_payload() {
+    let sensitive_fields = vec![SensitiveField {
+        field: "email".into(),
+        subject_key: "user".into(),
+        subject_field: "user_id".into(),
+    }];
+    let protected =
+        event_store::protect_sensitive_fields(&sensitive_fields, "\"a@x.com\"", |_, _| {
+            panic!("resolve_key must never be called for a non-object payload")
+        });
+    assert_eq!(protected.payload, "null");
+    assert!(protected.encryption_keys.is_empty());
+}
+
+#[test]
+fn protect_sensitive_fields_fails_closed_for_a_nested_outer_that_is_not_an_object() {
+    let sensitive_fields = vec![SensitiveField {
+        field: "address.street".into(),
+        subject_key: "user".into(),
+        subject_field: "user_id".into(),
+    }];
+    let payload = r#"{"address":"Main 1","user_id":"u1"}"#;
+    let protected = event_store::protect_sensitive_fields(&sensitive_fields, payload, |_, _| {
+        panic!("resolve_key must never be called when the nested outer is not an object")
+    });
+    assert_eq!(protected.payload, "null");
+    assert!(protected.encryption_keys.is_empty());
+}
+
 // --- render_event/render_command: the previously-panicking branch ---
 
 fn event_type_with_sensitive_field() -> EventType {
@@ -792,4 +860,179 @@ async fn key_resolution_rejects_malformed_json_before_database_or_provider_acces
     .await
     .unwrap_err();
     assert_eq!(error.code(), "payload_decode_failed");
+}
+
+// ---------------------------------------------------------------------
+// Defense-in-depth: the in-place encryption loop snapshots subject
+// values from the pre-mutation tree, so an aliased declaration (which
+// the registration guard now rejects) cannot panic the write path
+// even if a pre-existing type is in the database.
+// ---------------------------------------------------------------------
+
+/// The exact alias shape from the bug report: `note`'s `subject_field`
+/// is `email`, which is also a sensitive `field` that precedes it in
+/// declaration order. Before the fix, the encryption loop read `note`'s
+/// subject from the already-encrypted `email` leaf, getting ciphertext
+/// instead of the original plaintext, and the pre-resolved key lookup
+/// panicked. The snapshot reads subjects from the pre-mutation tree,
+/// so the lookup always hits.
+#[test]
+fn try_protect_sensitive_fields_does_not_panic_on_an_aliased_declaration() {
+    let master = master_key(9);
+    let (data_key, _, _) = encryption::generate_and_wrap_data_key(&master);
+    let key_owner = EncryptionKey {
+        bounded_context: bounded_context(),
+        subject_key: "customer".into(),
+        subject_value: "u1".into(),
+        status: EncryptionKeyStatus::Active,
+        created_at: Timestamp::now(),
+        destroyed_at: None,
+    };
+    let key_email = EncryptionKey {
+        subject_value: "alice@example.com".into(),
+        ..key_owner.clone()
+    };
+
+    let sensitive_fields = vec![
+        SensitiveField {
+            field: "email".into(),
+            subject_key: "customer".into(),
+            subject_field: "owner_id".into(),
+        },
+        SensitiveField {
+            field: "note".into(),
+            subject_key: "customer".into(),
+            subject_field: "email".into(), // aliases sf1.field
+        },
+    ];
+    let payload = r#"{"email":"alice@example.com","note":"secret note","owner_id":"u1"}"#;
+
+    // The pre-resolution pass collects ("customer","u1") for sf1 and
+    // ("customer","alice@example.com") for sf2, both from the raw
+    // pre-encryption payload. The snapshot ensures the encryption loop
+    // asks for the same values, not ciphertext.
+    let protected = event_store::try_protect_sensitive_fields(
+        &sensitive_fields,
+        payload,
+        |subject_key, subject_value| {
+            assert_eq!(subject_key, "customer");
+            match subject_value {
+                "u1" => (key_owner.clone(), data_key.clone()),
+                "alice@example.com" => (key_email.clone(), data_key.clone()),
+                other => panic!("unexpected subject_value: {other}"),
+            }
+        },
+    )
+    .unwrap();
+
+    let parsed: serde_json::Value = serde_json::from_str(&protected.payload).unwrap();
+    // Both sensitive leaves are now ciphertext, not plaintext.
+    assert_ne!(parsed["email"].as_str().unwrap(), "alice@example.com");
+    assert_ne!(parsed["note"].as_str().unwrap(), "secret note");
+    // The non-sensitive subject field is untouched.
+    assert_eq!(parsed["owner_id"], "u1");
+}
+
+/// The reversed alias order (`note` first, then `email`) used to write
+/// without panicking but couldn't be read back. The snapshot fix keeps
+/// the write path correct regardless of declaration order.
+#[test]
+fn try_protect_sensitive_fields_handles_aliased_declaration_in_reverse_order() {
+    let master = master_key(10);
+    let (data_key, _, _) = encryption::generate_and_wrap_data_key(&master);
+    let key_owner = EncryptionKey {
+        bounded_context: bounded_context(),
+        subject_key: "customer".into(),
+        subject_value: "u1".into(),
+        status: EncryptionKeyStatus::Active,
+        created_at: Timestamp::now(),
+        destroyed_at: None,
+    };
+    let key_email = EncryptionKey {
+        subject_value: "alice@example.com".into(),
+        ..key_owner.clone()
+    };
+
+    let sensitive_fields = vec![
+        SensitiveField {
+            field: "note".into(),
+            subject_key: "customer".into(),
+            subject_field: "email".into(), // aliases sf2.field
+        },
+        SensitiveField {
+            field: "email".into(),
+            subject_key: "customer".into(),
+            subject_field: "owner_id".into(),
+        },
+    ];
+    let payload = r#"{"email":"alice@example.com","note":"secret note","owner_id":"u1"}"#;
+
+    let protected = event_store::try_protect_sensitive_fields(
+        &sensitive_fields,
+        payload,
+        |subject_key, subject_value| {
+            assert_eq!(subject_key, "customer");
+            match subject_value {
+                "u1" => (key_owner.clone(), data_key.clone()),
+                "alice@example.com" => (key_email.clone(), data_key.clone()),
+                other => panic!("unexpected subject_value: {other}"),
+            }
+        },
+    )
+    .unwrap();
+
+    let parsed: serde_json::Value = serde_json::from_str(&protected.payload).unwrap();
+    assert_ne!(parsed["email"].as_str().unwrap(), "alice@example.com");
+    assert_ne!(parsed["note"].as_str().unwrap(), "secret note");
+    assert_eq!(parsed["owner_id"], "u1");
+}
+
+/// A valid multi-field declaration (no alias, no duplicate) still
+/// encrypts correctly with the snapshot approach - no regression.
+#[test]
+fn try_protect_sensitive_fields_with_snapshot_encrypts_a_valid_multi_field_declaration() {
+    let master = master_key(11);
+    let (data_key, _, _) = encryption::generate_and_wrap_data_key(&master);
+    let key = EncryptionKey {
+        bounded_context: bounded_context(),
+        subject_key: "user".into(),
+        subject_value: "42".into(),
+        status: EncryptionKeyStatus::Active,
+        created_at: Timestamp::now(),
+        destroyed_at: None,
+    };
+
+    let sensitive_fields = vec![
+        SensitiveField {
+            field: "email".into(),
+            subject_key: "user".into(),
+            subject_field: "user_id".into(),
+        },
+        SensitiveField {
+            field: "ssn".into(),
+            subject_key: "user".into(),
+            subject_field: "user_id".into(),
+        },
+    ];
+    let payload = r#"{"email":"a@b.com","ssn":"123-45-6789","user_id":"42"}"#;
+
+    let protected = event_store::protect_sensitive_fields(&sensitive_fields, payload, |sk, sv| {
+        assert_eq!(sk, "user");
+        assert_eq!(sv, "42");
+        (key.clone(), data_key.clone())
+    });
+
+    assert_eq!(protected.encryption_keys, vec![key]);
+    let parsed: serde_json::Value = serde_json::from_str(&protected.payload).unwrap();
+    assert_eq!(parsed["user_id"], "42");
+    assert_ne!(parsed["email"].as_str().unwrap(), "a@b.com");
+    assert_ne!(parsed["ssn"].as_str().unwrap(), "123-45-6789");
+    assert_eq!(
+        encryption::decrypt_leaf(&data_key, parsed["email"].as_str().unwrap()).unwrap(),
+        "a@b.com"
+    );
+    assert_eq!(
+        encryption::decrypt_leaf(&data_key, parsed["ssn"].as_str().unwrap()).unwrap(),
+        "123-45-6789"
+    );
 }

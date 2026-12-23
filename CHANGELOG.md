@@ -19,6 +19,23 @@ README.md, "Status and stability").
   snapshot row after the event granting that ownership was retracted
   (docs/architecture.md §27, §235, §276).
 
+### Fixed
+
+- **Sensitive/private field redaction and encryption now fail closed for
+  non-object JSON payloads and unresolvable nested paths** (SEC-04): a
+  payload that parses as valid JSON but is not an object (a bare string,
+  number, boolean, or array), or an object whose declared nested path's
+  outer segment is not an object, was previously echoed verbatim by
+  `redact_payload` (MCP read path) and stored in plaintext by
+  `try_protect_sensitive_fields_from_value` (write path), because the
+  declared sensitive/private field could not be located and the code
+  returned the payload unchanged. Both paths now fail closed — the write
+  is refused with `sensitive_field_unresolvable`, and MCP tools show a
+  redaction marker — matching the `render_parked_delivery` SEC-04
+  precedent. A permissive schema (one without a top-level
+  `"type": "object"`) admits such payloads, since JSON Schema
+  `properties`/`required` are no-ops on non-object instances.
+
 ### Upgrading from 0.4
 
 - Each bounded context's `projection_partition_progress` and
@@ -511,6 +528,61 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- `forgetSubject` no longer crypto-shreds a re-provisioned encryption key
+  under a concurrent overlapping erasure. The destroy step matched the key
+  row by subject identity (`subject_key`, `subject_value`,
+  `status = 'active'`) rather than by the validated row's `id`, and
+  discarded `rows_affected`, so a second erasure still running from a stale
+  read of a key the first erasure already destroyed could latch onto a
+  freshly re-provisioned key (docs/architecture.md §107: data written after
+  an erasure gets a new key) and crypto-shred it, making all post-erasure
+  data written under it permanently unreadable while returning `Ok` with a
+  payload describing the stale key it never destroyed. The destroy is now
+  scoped to `WHERE id = $n AND status = 'active'` via the new
+  `destroy_encryption_key_by_id`, the resolver reads with
+  `get_active_encryption_key_with_id`, and a zero-row destroy returns
+  `encryption_key_not_active` instead of silent success. The mutation
+  payload is built from the row actually destroyed (`RETURNING`).
+
+- An in-flight (`approving`) command proposal's blob pin was dropped by
+  `collect_blobs` as soon as the proposal was claimed, because the pin-deletion
+  condition checked `status = 'pending'` only. If the approval outlasted one
+  `blob_orphan_grace`, the blob was orphan-collected and the approval failed
+  permanently with "the blob was deleted". The condition now keeps the pin
+  while the proposal is `pending` or `approving`, matching the spec's
+  `ReleaseBlobPin` rule (a holder is released only when "found gone") and the
+  invariant that a proposal that exists can always be approved as far as its
+  blobs go (docs/architecture.md §239).
+
+- A sensitive field whose `subject_field` names the same payload path as
+  another sensitive field's `field` (an alias), or a duplicate `field`
+  entry, is now rejected at registration with `sensitive_field_subject_alias`
+  (`400` over REST/GraphQL, with hint and guide). The in-place encryption
+  loop mutates the parsed payload while reading each `subject_field` from
+  it; an alias would read an earlier field's ciphertext instead of the
+  plaintext subject the pre-resolution pass collected, panicking the key
+  lookup deterministically on every write. The write path also now
+  snapshots subject values from the pre-mutation tree, so a pre-existing
+  aliased type in the database cannot panic. Both event types and command
+  types are covered, and `declaration_problems` reports it for `doctor`.
+
+- A race between `rebuildProjection` and `discardProjectionRebuild` could
+  resurrect a discarded rebuild and auto-promote it. Both mutations were
+  unlocked read-then-act over separate pool connections:
+  `transition_projection_rebuild_to_building` deleted the pending row
+  without checking the row count and inserted a `building` row without
+  locking or re-checking, so a concurrent discard could be silently undone
+  and the background catch-up worker would fold and promote the resurrected
+  (possibly schema-incompatible) rebuild, overwriting the live projection
+  registration — unrecoverably on an archived bounded context.
+  `discardProjectionRebuild` likewise reported success even when a
+  concurrent transition had already moved the pending row, deleting 0 rows.
+  Both writers now lock the parent `projections` row `FOR NO KEY UPDATE`
+  and re-check the pending row under the lock (the same treatment
+  `upsert_projection_rebuild` and `promote_projection_rebuild` already
+  applied); the transition refuses with `no_projection_rebuild_staged`
+  when the pending row is gone, and the discard refuses with the same error
+  when it deletes 0 rows.
 - A fractional number in a tagged field no longer gets a tag that depends on
   dependency versions (the derive_tags number rule in specs/skilj.allium):
   - The tag text is written with zmij, named directly, instead of through
@@ -662,14 +734,17 @@ README.md, "Status and stability").
   locks the bounded context's table before `roles`, in the order the
   deletion takes them, and the command reads as having an unknown command
   type, as it does after the deletion (docs/architecture.md §251).
-- `dryRunCommand` and `capabilityHistory` are now counted by the GraphQL
-  `ExpensiveFieldBudget` (docs/architecture.md §72). Both read stored
-  history per call, but were missing from `EXPENSIVE_FIELDS`, so a single
-  authenticated request could alias either field many times - each alias
-  performing an uncapped history-scaling read - while counting zero against
-  `max_expensive_fields`. They now count like `countEvents`, `queryEvents`
-  and the other history-scaling root fields, so aliasing past the budget is
-  refused with `query_too_expensive`.
+- An approval policy `deadline_seconds` too large to add to `now` without
+  overflowing `jiff::Timestamp` is now refused with `invalid_approval_policy`
+  at registration (and by the doctor's startup check), the same as a
+  non-positive one, instead of being stored and later panicking every
+  proposal write. `write_proposal`'s `expires_at` arithmetic now uses checked
+  addition and surfaces an overflow as `invalid_approval_policy` rather than
+  panicking, so a value that bypassed the gate (a pre-existing row or a
+  direct DB write) no longer drops the connection on submissions or aborts
+  the whole deadline batch on each tick. The `command_approval_policies`
+  CHECK mirrors the bound for new tables; existing tables keep the older
+  `> 0` CHECK until rebuilt, with the Rust gate as primary.
 
 - `skilj::dev::seed_admin` no longer grants Admin access onto an archived
   bounded context. After a developer archived a context via the admin
@@ -681,6 +756,15 @@ README.md, "Status and stability").
   role has no grant on, and the rule
   `access_control::grant_role_access_mapping` already enforced
   (docs/architecture.md §220).
+
+- `dryRunCommand` and `capabilityHistory` are now counted by the GraphQL
+  `ExpensiveFieldBudget` (docs/architecture.md §72). Both read stored
+  history per call, but were missing from `EXPENSIVE_FIELDS`, so a single
+  authenticated request could alias either field many times - each alias
+  performing an uncapped history-scaling read - while counting zero against
+  `max_expensive_fields`. They now count like `countEvents`, `queryEvents`
+  and the other history-scaling root fields, so aliasing past the budget is
+  refused with `query_too_expensive`.
 
 ### Documentation
 
@@ -728,6 +812,16 @@ README.md, "Status and stability").
   docs/architecture.md §214 and the rustdoc of
   `CommandType::approval_allows_self_approval` and `CommandApprovalPolicy`
   say so now.
+- skilj-demo's banking `DepositMoney` now rejects a deposit whose amount
+  would overflow the account's balance past `i64::MAX`, instead of
+  accepting it and letting the balance fold wrap (release) or panic in the
+  sync projection's transaction (debug). `DepositMoney` reads the account's
+  history to check this, so it no longer declares `reads_nothing`; its
+  `amount > 0` rule is unchanged, and the balance fold
+  (`apply_money_event`, `AccountBalance::project`,
+  `AccountBalanceSnapshot::fold`) uses `checked_add`/`checked_sub` as
+  defense in depth. A withdrawal that frees headroom allows a subsequent
+  deposit that would otherwise have overflowed.
 
 ### Security
 
@@ -745,6 +839,15 @@ README.md, "Status and stability").
   Invalid enum values are now skipped (the field falls back to opaque
   JSON if all values are invalid), and a corrupted SDL fails to parse
   so no block is extracted.
+
+- `createBoundedContextFromTemplate`/`resyncBoundedContextFromTemplate`
+  now mirror the template's command approval policies onto the tenant.
+  Previously the command-type rows were copied but the approval-policy
+  rows were not, so a command type that required human approval in the
+  template required none in the tenant - submissions committed directly
+  with no proposal. Resync backfills missing policies without clobbering
+  ones a tenant admin set, and never removes a tenant policy the
+  template later dropped.
 
 ## [0.4.0] - 2026-11-13
 

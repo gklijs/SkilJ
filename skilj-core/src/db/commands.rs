@@ -1328,7 +1328,7 @@ pub(super) fn missing_encryption_subjects(
     let mut needed_subjects = match parsed_payload {
         Some(parsed) => {
             let mut subjects = Vec::new();
-            crate::event_store::push_sensitive_field_subjects(
+            crate::payload_json::push_sensitive_field_subjects(
                 &command_type.sensitive_fields,
                 parsed,
                 &mut subjects,
@@ -1342,7 +1342,7 @@ pub(super) fn missing_encryption_subjects(
     };
     for spec in event_specs {
         if let Some(event_type) = event_types_by_name.get(&spec.event_type) {
-            crate::event_store::push_sensitive_field_subjects(
+            crate::payload_json::push_sensitive_field_subjects(
                 &event_type.sensitive_fields,
                 &spec.payload,
                 &mut needed_subjects,
@@ -2316,7 +2316,7 @@ pub async fn dry_run_command(
                 let event_type = event_types[&spec.event_type].clone();
                 if !event_type.sensitive_fields.is_empty() {
                     let mut subjects = Vec::new();
-                    crate::event_store::push_sensitive_field_subjects(
+                    crate::payload_json::push_sensitive_field_subjects(
                         &event_type.sensitive_fields,
                         &spec.payload,
                         &mut subjects,

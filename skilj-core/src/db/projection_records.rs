@@ -1475,6 +1475,22 @@ pub async fn upsert_projection_rebuild(
 /// replaying re-stages the build under the freshly toggled row rather
 /// than erroring - still at most one building row afterward, satisfying
 /// `UniqueRebuildPerProjectionAndStatus` either way.
+///
+/// The caller's own `staged` snapshot is only a pre-check, not a lock -
+/// the same lesson `promote_projection_rebuild` already recorded (drift
+/// audit finding #6) and `upsert_projection_rebuild` already applies. A
+/// concurrent `discardProjectionRebuild` can delete the pending row in
+/// the gap between that read and this call, so this function locks the
+/// parent `{schema}.projections` row with `FOR NO KEY UPDATE` (the same
+/// lock `upsert_projection_rebuild` takes, serializing the two mutations
+/// against each other) and re-checks that the pending row still exists
+/// under it before deleting/inserting. If a concurrent discard already
+/// removed it, this returns `NoProjectionRebuildStaged` instead of
+/// resurrecting a building row from a stale read - without this, the
+/// background catch-up worker would fold and promote the resurrected
+/// rebuild, violating `DiscardProjectionRebuild`'s `ensures: not exists
+/// staged` (the discarded, possibly schema-incompatible definition
+/// becomes live, unrecoverably on an archived bounded context).
 #[tracing::instrument(skip_all)]
 pub async fn transition_projection_rebuild_to_building(
     pool: &Pool,
@@ -1489,6 +1505,33 @@ pub async fn transition_projection_rebuild_to_building(
     let mut tx = pool.begin().await?;
     let schema = schema_ident(&rebuild.projection.bounded_context.name);
     let pending = projection_rebuild_status_to_str(ProjectionRebuildStatus::Pending);
+
+    // Lock the parent projection row so a concurrent `discardProjectionRebuild`
+    // (which takes the same lock in `delete_projection_rebuild`) can't
+    // interleave its DELETE with this transition - the same treatment
+    // `upsert_projection_rebuild` already gives a restage.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE"
+    )))
+    .bind(&rebuild.projection.name)
+    .execute(&mut *tx)
+    .await?;
+
+    // Re-check that the pending row the caller's snapshot saw still exists
+    // under the lock. A concurrent discard that committed first will have
+    // deleted it; resurrecting a building row from the stale read would let
+    // the background worker fold and promote a definition an admin discarded.
+    let staged: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT projection_name FROM {schema}.projection_rebuilds \
+         WHERE projection_name = $1 AND status = $2"
+    )))
+    .bind(&rebuild.projection.name)
+    .bind(pending)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if staged.is_none() {
+        return Err(crate::projections::Error::NoProjectionRebuildStaged.into());
+    }
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM {schema}.projection_rebuild_consumed_event_types \
@@ -1623,6 +1666,18 @@ pub async fn get_projection_rebuild(
 /// real parameter rather than hardcoded, matching `get_projection_rebuild`'s
 /// own shape, since the caller (not this function) is what already knows
 /// which row `discard_projection_rebuild`'s own `staged` argument was.
+///
+/// The caller's own `staged` snapshot is only a pre-check, not a lock -
+/// a concurrent `rebuildProjection` can transition the pending row to
+/// building in the gap between that read and this call. This function
+/// locks the parent `{schema}.projections` row with `FOR NO KEY UPDATE`
+/// (the same lock `upsert_projection_rebuild` and
+/// `transition_projection_rebuild_to_building` take, serializing the two
+/// mutations against each other) and checks the `projection_rebuilds`
+/// DELETE's row count: 0 rows means a concurrent transition already moved
+/// the pending row to building, so this returns
+/// `NoProjectionRebuildStaged` instead of reporting a silent no-op as
+/// success - the mirror image of the transition's own re-check.
 #[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
 pub async fn delete_projection_rebuild(
     pool: &Pool,
@@ -1632,21 +1687,45 @@ pub async fn delete_projection_rebuild(
 ) -> crate::error::Result<()> {
     let schema = schema_ident(bounded_context);
     let status = projection_rebuild_status_to_str(status);
+    let mut tx = pool.begin().await?;
+
+    // Lock the parent projection row so a concurrent
+    // `transition_projection_rebuild_to_building` (which takes the same
+    // lock) can't interleave its pending→building transition with this
+    // discard - the same treatment `upsert_projection_rebuild` gives a
+    // restage.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM {schema}.projections WHERE name = $1 FOR NO KEY UPDATE"
+    )))
+    .bind(projection_name)
+    .execute(&mut *tx)
+    .await?;
+
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM {schema}.projection_rebuild_consumed_event_types \
          WHERE projection_name = $1 AND status = $2"
     )))
     .bind(projection_name)
     .bind(status)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let deleted = sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM {schema}.projection_rebuilds WHERE projection_name = $1 AND status = $2"
     )))
     .bind(projection_name)
     .bind(status)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    // 0 rows means a concurrent `transition_projection_rebuild_to_building`
+    // already moved this pending row to building - report the same
+    // `NoProjectionRebuildStaged` the pure function's own `staged = None`
+    // check gives, rather than a silent success that leaves the building
+    // row the admin intended to discard in place.
+    if deleted.rows_affected() == 0 {
+        return Err(crate::projections::Error::NoProjectionRebuildStaged.into());
+    }
+
+    crate::db::commit(tx).await?;
     Ok(())
 }
 

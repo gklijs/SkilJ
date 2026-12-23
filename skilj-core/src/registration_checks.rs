@@ -239,6 +239,32 @@ pub fn command_type_declaration_problems(
     )
 }
 
+/// Cross-entry check `valid_sensitive_fields` can't catch on its own
+/// (it runs per-entry via `std::slice::from_ref`): a sensitive field
+/// whose `subject_field` names the same payload path as any sensitive
+/// field's `field` (an alias), or a duplicate `field` entry. Both
+/// break the in-place encryption/decryption loop that reads each
+/// `subject_field` from the same parsed payload it mutates - an alias
+/// reads ciphertext instead of plaintext, panicking the pre-resolved
+/// key lookup; a duplicate double-encrypts, and the read path can't
+/// undo that. Used by `register_event_type`/`register_command_type`
+/// and `declaration_problems` alike.
+pub(crate) fn sensitive_sensitive_field_conflict(sensitive_fields: &[SensitiveField]) -> bool {
+    sensitive_fields.iter().any(|s| {
+        // Alias: subject_field points at any sensitive field's field
+        // (including its own - self-aliasing breaks the read path).
+        sensitive_fields
+            .iter()
+            .any(|other| other.field == s.subject_field)
+            // Duplicate: another entry shares this field.
+            || sensitive_fields
+                .iter()
+                .filter(|other| other.field == s.field)
+                .count()
+                > 1
+    })
+}
+
 /// The schema problems of a type re-registered over `stored`: one
 /// `schema_incompatible` per incompatibility, then the dropped tag keys,
 /// then the keys whose blindness changed.
@@ -331,6 +357,34 @@ fn declaration_problems(
         if !bad.is_empty() {
             problems.push(DeclarationProblem::new(Error::InvalidSensitiveField, bad));
         }
+    }
+    // Cross-entry check `valid_sensitive_fields` can't catch per-entry:
+    // a sensitive field whose `subject_field` aliases any sensitive
+    // field's `field`, or a duplicate `field` entry. Both break the
+    // in-place encryption/decryption loop (see
+    // `sensitive_sensitive_field_conflict`'s doc comment).
+    let conflicting: Vec<String> = declared
+        .sensitive_fields
+        .iter()
+        .filter(|s| {
+            declared
+                .sensitive_fields
+                .iter()
+                .any(|other| other.field == s.subject_field)
+                || declared
+                    .sensitive_fields
+                    .iter()
+                    .filter(|other| other.field == s.field)
+                    .count()
+                    > 1
+        })
+        .map(|s| s.field.clone())
+        .collect();
+    if !conflicting.is_empty() {
+        problems.push(DeclarationProblem::new(
+            Error::SensitiveFieldSubjectAlias,
+            conflicting,
+        ));
     }
     let reserved: Vec<String> = declared
         .sensitive_fields

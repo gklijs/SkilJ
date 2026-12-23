@@ -2430,6 +2430,280 @@ fn delete_projection_rebuild_removes_it() {
     });
 }
 
+/// Interleaving A of the rebuild/discard race: `rebuildProjection` reads
+/// the pending row → `discardProjectionRebuild` deletes it →
+/// `transition_projection_rebuild_to_building` runs with the stale read.
+/// Before the fix the transition's 0-row DELETE was ignored and a building
+/// row was resurrected from the stale snapshot; after the fix the
+/// transition locks the parent projection row, re-checks the pending row
+/// under the lock, and refuses with `NoProjectionRebuildStaged`.
+#[test]
+fn transition_projection_rebuild_to_building_refuses_when_the_pending_row_was_already_discarded() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let projection = Projection {
+            bounded_context: bc.clone(),
+            name: unique_name("projection"),
+            schema: r#"{"properties":{}}"#.to_string(),
+            schema_version: 1,
+            consumed_event_types: Vec::new(),
+            sync: false,
+            caught_up_to: None,
+            owner_tag_key: None,
+            requires_capability: None,
+        };
+        db::upsert_projection(&pool, &projection).await.unwrap();
+        let pending = ProjectionRebuild {
+            projection: projection.clone(),
+            schema: "{}".to_string(),
+            schema_version: 2,
+            consumed_event_types: vec![et],
+            sync: false,
+            caught_up_to: None,
+            status: ProjectionRebuildStatus::Pending,
+        };
+        db::upsert_projection_rebuild(&pool, &pending)
+            .await
+            .unwrap();
+
+        // Simulate the concurrent discard that deleted the pending row
+        // before the transition ran - the exact window
+        // `rebuildProjection`'s unlocked read-then-act leaves open.
+        db::delete_projection_rebuild(
+            &pool,
+            &bc.name,
+            &projection.name,
+            ProjectionRebuildStatus::Pending,
+        )
+        .await
+        .unwrap();
+
+        let building = ProjectionRebuild {
+            status: ProjectionRebuildStatus::Building,
+            ..pending
+        };
+        match db::transition_projection_rebuild_to_building(&pool, &building).await {
+            Err(err) => assert_eq!(
+                err.code(),
+                skilj_core::projections::Error::NoProjectionRebuildStaged.code()
+            ),
+            Ok(_) => panic!("expected NoProjectionRebuildStaged, not a resurrected building row"),
+        }
+
+        // No building row was resurrected - the discard's outcome stands.
+        assert_eq!(
+            db::get_projection_rebuild(
+                &pool,
+                &bc.name,
+                &projection.name,
+                ProjectionRebuildStatus::Building
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            db::get_projection_rebuild(
+                &pool,
+                &bc.name,
+                &projection.name,
+                ProjectionRebuildStatus::Pending
+            )
+            .await
+            .unwrap(),
+            None
+        );
+    });
+}
+
+/// Interleaving B of the rebuild/discard race: `discardProjectionRebuild`
+/// reads the pending row → `transition_projection_rebuild_to_building`
+/// commits first (pending→building) → `delete_projection_rebuild` runs
+/// against the now-empty pending row. Before the fix the delete returned
+/// `Ok(())` having deleted 0 rows; after the fix it checks the row count
+/// and refuses with `NoProjectionRebuildStaged`.
+#[test]
+fn delete_projection_rebuild_refuses_when_the_pending_row_was_already_transitioned() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let projection = Projection {
+            bounded_context: bc.clone(),
+            name: unique_name("projection"),
+            schema: r#"{"properties":{}}"#.to_string(),
+            schema_version: 1,
+            consumed_event_types: Vec::new(),
+            sync: false,
+            caught_up_to: None,
+            owner_tag_key: None,
+            requires_capability: None,
+        };
+        db::upsert_projection(&pool, &projection).await.unwrap();
+        let pending = ProjectionRebuild {
+            projection: projection.clone(),
+            schema: "{}".to_string(),
+            schema_version: 2,
+            consumed_event_types: vec![et],
+            sync: false,
+            caught_up_to: None,
+            status: ProjectionRebuildStatus::Pending,
+        };
+        db::upsert_projection_rebuild(&pool, &pending)
+            .await
+            .unwrap();
+
+        // Simulate the concurrent transition that moved the pending row
+        // to building before the discard ran - the exact window
+        // `discardProjectionRebuild`'s unlocked read-then-act leaves open.
+        let building = ProjectionRebuild {
+            status: ProjectionRebuildStatus::Building,
+            ..pending.clone()
+        };
+        db::transition_projection_rebuild_to_building(&pool, &building)
+            .await
+            .unwrap();
+
+        match db::delete_projection_rebuild(
+            &pool,
+            &bc.name,
+            &projection.name,
+            ProjectionRebuildStatus::Pending,
+        )
+        .await
+        {
+            Err(err) => assert_eq!(
+                err.code(),
+                skilj_core::projections::Error::NoProjectionRebuildStaged.code()
+            ),
+            Ok(_) => panic!("expected NoProjectionRebuildStaged, not a silent no-op discard"),
+        }
+
+        // The building row the transition created is still there - the
+        // discard was refused, not silently no-oped.
+        assert_eq!(
+            db::get_projection_rebuild(
+                &pool,
+                &bc.name,
+                &projection.name,
+                ProjectionRebuildStatus::Building
+            )
+            .await
+            .unwrap(),
+            Some(building)
+        );
+        assert_eq!(
+            db::get_projection_rebuild(
+                &pool,
+                &bc.name,
+                &projection.name,
+                ProjectionRebuildStatus::Pending
+            )
+            .await
+            .unwrap(),
+            None
+        );
+    });
+}
+
+/// T18: on an archived bounded context, a discarded rebuild must not be
+/// resurrected by a concurrent transition. Before the fix, the
+/// transition's 0-row DELETE was ignored and a building row was
+/// inserted; the background catch-up worker would then fold and promote
+/// it, permanently overwriting the live projection registration on an
+/// archived context where `register_projection` refuses to correct it.
+/// After the fix, the transition refuses with `NoProjectionRebuildStaged`
+/// and the live registration is unchanged.
+#[test]
+fn transition_refuses_to_resurrect_a_discarded_rebuild_on_an_archived_bounded_context() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let projection = Projection {
+            bounded_context: bc.clone(),
+            name: unique_name("projection"),
+            schema: r#"{"properties":{}}"#.to_string(),
+            schema_version: 1,
+            consumed_event_types: Vec::new(),
+            sync: false,
+            caught_up_to: None,
+            owner_tag_key: None,
+            requires_capability: None,
+        };
+        db::upsert_projection(&pool, &projection).await.unwrap();
+        let pending = ProjectionRebuild {
+            projection: projection.clone(),
+            schema: r#"{"properties":{"v2":{"type":"number"}}}"#.to_string(),
+            schema_version: 2,
+            consumed_event_types: vec![et],
+            sync: false,
+            caught_up_to: None,
+            status: ProjectionRebuildStatus::Pending,
+        };
+        db::upsert_projection_rebuild(&pool, &pending)
+            .await
+            .unwrap();
+
+        // Archive the context - the impact scenario from the bug report.
+        db::update_bounded_context_status(&pool, &bc.name, BoundedContextStatus::Archived)
+            .await
+            .unwrap();
+
+        // Discard the pending rebuild.
+        db::delete_projection_rebuild(
+            &pool,
+            &bc.name,
+            &projection.name,
+            ProjectionRebuildStatus::Pending,
+        )
+        .await
+        .unwrap();
+
+        // A concurrent transition with a stale read must refuse, not
+        // resurrect a building row.
+        let building = ProjectionRebuild {
+            status: ProjectionRebuildStatus::Building,
+            ..pending
+        };
+        match db::transition_projection_rebuild_to_building(&pool, &building).await {
+            Err(err) => assert_eq!(
+                err.code(),
+                skilj_core::projections::Error::NoProjectionRebuildStaged.code()
+            ),
+            Ok(_) => panic!("expected NoProjectionRebuildStaged, not a resurrected building row"),
+        }
+
+        // No building row was resurrected, and the live projection
+        // registration is unchanged.
+        assert_eq!(
+            db::get_projection_rebuild(
+                &pool,
+                &bc.name,
+                &projection.name,
+                ProjectionRebuildStatus::Building
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        let live = db::get_projection(&pool, &bc.name, &projection.name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(live.schema_version, 1);
+        assert_eq!(live.schema, projection.schema);
+    });
+}
+
 // ---------------------------------------------------------------------
 // Schema-per-bounded-context provisioning / hard deletion
 // (docs/architecture.md §2.2.2, `DeleteBoundedContext` in
@@ -2667,6 +2941,100 @@ fn destroy_encryption_key_is_irreversible_and_a_later_provision_is_a_new_key() {
                 .unwrap();
         assert_eq!(revived.status, EncryptionKeyStatus::Active);
         assert_ne!(revived_id, original_id);
+    });
+}
+
+/// `destroy_encryption_key_by_id` scopes the destroy to the exact row that
+/// was validated, not to "whatever active key exists for this subject at
+/// destroy time". After a key is destroyed and a fresh one re-provisioned
+/// (docs/architecture.md §107), destroying by the *old* key's id affects
+/// zero rows and returns `encryption_key_not_active` instead of
+/// crypto-shredding the re-provisioned key - the race the resolver's
+/// read-validate-destroy window used to lose silently. The returned
+/// `EncryptionKey` is built from the row actually destroyed (`RETURNING`),
+/// not from the stale pre-sweep pure-rule clone.
+#[test]
+fn destroy_encryption_key_by_id_targets_the_validated_row_and_refuses_a_stale_one() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let master = KeyService::new(InMemoryKeyProvider::from_bytes([2u8; 32]));
+
+        let (_k1, k1_id, _) =
+            db::get_or_create_encryption_key(&pool, &bc.name, "user", "race", &master)
+                .await
+                .unwrap();
+        let now = test_now();
+        let destroyed = db::destroy_encryption_key_by_id(&pool, &bc.name, k1_id, now)
+            .await
+            .unwrap();
+        assert_eq!(destroyed.status, EncryptionKeyStatus::Destroyed);
+        assert_eq!(destroyed.subject_key, "user");
+        assert_eq!(destroyed.subject_value, "race");
+        assert_eq!(destroyed.destroyed_at, Some(now));
+
+        // Re-provision a fresh key for the same subject (§107): a genuinely
+        // different row, not the destroyed one revived.
+        let (k2, k2_id, _) =
+            db::get_or_create_encryption_key(&pool, &bc.name, "user", "race", &master)
+                .await
+                .unwrap();
+        assert_eq!(k2.status, EncryptionKeyStatus::Active);
+        assert_ne!(k2_id, k1_id);
+
+        // Destroying by the *old* (already-destroyed) key's id must affect
+        // zero rows and error, NOT shred the re-provisioned k2.
+        let err = db::destroy_encryption_key_by_id(&pool, &bc.name, k1_id, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "encryption_key_not_active");
+
+        // The re-provisioned key survived.
+        let active = db::get_active_encryption_key(&pool, &bc.name, "user", "race")
+            .await
+            .unwrap()
+            .expect("the re-provisioned key must survive a stale destroy");
+        assert_eq!(active.status, EncryptionKeyStatus::Active);
+
+        // Destroying by k2's id does shred it, and returns k2 (not k1).
+        let destroyed_k2 = db::destroy_encryption_key_by_id(&pool, &bc.name, k2_id, now)
+            .await
+            .unwrap();
+        assert_eq!(destroyed_k2.status, EncryptionKeyStatus::Destroyed);
+        assert_eq!(
+            db::get_active_encryption_key(&pool, &bc.name, "user", "race")
+                .await
+                .unwrap(),
+            None
+        );
+
+        // A non-existent key id is also `encryption_key_not_active`, not
+        // a silent Ok.
+        let err = db::destroy_encryption_key_by_id(&pool, &bc.name, 999_999, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "encryption_key_not_active");
+    });
+}
+
+/// `destroy_encryption_key_on` (the by-identity variant used by the secrets
+/// path and by tests that call `destroy_encryption_key` directly) now
+/// checks `rows_affected`: a destroy that matches zero rows is an error,
+/// not a silent `Ok(())`.
+#[test]
+fn destroy_encryption_key_on_a_subject_with_no_active_key_errors_not_succeeds() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let err =
+            db::destroy_encryption_key(&pool, &bc.name, "user", "never_provisioned", test_now())
+                .await
+                .unwrap_err();
+        assert_eq!(err.code(), "encryption_key_not_active");
     });
 }
 

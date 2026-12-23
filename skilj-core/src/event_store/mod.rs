@@ -704,6 +704,22 @@ pub enum Error {
     #[error("this sensitive field names a field the schema doesn't declare")]
     InvalidSensitiveField,
 
+    /// A sensitive field's `subject_field` may not name the same payload
+    /// path as any sensitive field's `field`, and `field` entries must be
+    /// distinct. The encryption/decryption pass mutates the parsed payload
+    /// in place while reading each `subject_field` from it; an alias would
+    /// read an earlier field's ciphertext instead of the plaintext subject
+    /// the pre-resolution pass saw, so the key lookup misses and panics.
+    /// A duplicate `field` double-encrypts (encrypting the first pass's
+    /// ciphertext), and the read path cannot undo that. Both shapes are
+    /// rejected at registration instead - mirroring
+    /// `SensitiveFieldTagOverlap`'s cross-entry rule.
+    #[error(
+        "a sensitive field's subject_field may not alias another sensitive field's field, \
+         and sensitive field entries must have distinct fields"
+    )]
+    SensitiveFieldSubjectAlias,
+
     /// `valid_private_fields`'s own rejection - either `field`/
     /// `addressee_field` names something the schema doesn't declare, or
     /// the `capability`/`addressee_field` presence doesn't match `kind` (see
@@ -859,6 +875,23 @@ pub enum Error {
          needs a subject to be encrypted under"
     )]
     SensitiveFieldWithoutSubject,
+
+    /// A declared sensitive field cannot be located because the payload is
+    /// not a JSON object, or a declared nested path's outer segment is not
+    /// an object. A permissive schema (one without a top-level
+    /// `"type": "object"`) admits such payloads - a bare JSON string, or an
+    /// object whose `address` is a string instead of an object with
+    /// `street` - and the sensitive data might be present in that
+    /// non-object value in a different shape than the declared path
+    /// expects. Storing it would leave the value in plaintext, so the write
+    /// is refused instead - the same fail-closed treatment
+    /// `render_parked_delivery` applies (SEC-04,
+    /// docs/architecture.md §273).
+    #[error(
+        "a declared sensitive field cannot be located on a payload that isn't a JSON object, \
+         or whose nested path's outer segment isn't an object"
+    )]
+    SensitiveFieldUnresolvable,
 
     /// Not spec-modeled: a security-review finding on `CrossContextRoute`
     /// ([docs/architecture.md §36](../../../docs/architecture.md#cross-context-route)) - the `idempotency_keys` table's own
@@ -1029,6 +1062,7 @@ impl SkiljRejection for Error {
             Error::SnapshotRetractedMeanwhile { .. } => "snapshot_retracted_meanwhile",
             Error::SensitiveFieldTagOverlap => "sensitive_field_tag_overlap",
             Error::InvalidSensitiveField => "invalid_sensitive_field",
+            Error::SensitiveFieldSubjectAlias => "sensitive_field_subject_alias",
             Error::InvalidPrivateField => "invalid_private_field",
             Error::PrivateFieldOverlap => "private_field_overlap",
             Error::TagMappingKeyDropped => "tag_mapping_key_dropped",
@@ -1053,6 +1087,7 @@ impl SkiljRejection for Error {
             Error::RestTriggerNotAllowed => "rest_trigger_not_allowed",
             Error::PayloadDoesNotMatchSchema => "payload_does_not_match_schema",
             Error::SensitiveFieldWithoutSubject => "sensitive_field_without_subject",
+            Error::SensitiveFieldUnresolvable => "sensitive_field_unresolvable",
             Error::ReservedIdempotencyKeyPrefix => "reserved_idempotency_key_prefix",
             Error::IdempotencyKeyTooLong => "idempotency_key_too_long",
             Error::DedupeAndIdempotencyKey => "dedupe_and_idempotency_key",
@@ -2286,7 +2321,7 @@ pub fn protect_sensitive_fields(
 ) -> ProtectedPayload {
     match try_protect_sensitive_fields(sensitive_fields, payload, resolve_key) {
         Ok(protected) => protected,
-        Err(_) => redact_every_sensitive_field(sensitive_fields, payload),
+        Err(_) => crate::payload_json::redact_every_sensitive_field(sensitive_fields, payload),
     }
 }
 
@@ -2315,34 +2350,6 @@ pub fn try_protect_sensitive_fields(
         Some(payload),
         resolve_key,
     )
-}
-
-/// The fail-closed fallback [`protect_sensitive_fields`] returns when
-/// [`try_protect_sensitive_fields`] refuses a payload: every declared
-/// sensitive leaf is set to null, so no value is left readable. A malformed
-/// payload is replaced with JSON null because its leaves cannot be located.
-fn redact_every_sensitive_field(
-    sensitive_fields: &[SensitiveField],
-    payload: &str,
-) -> ProtectedPayload {
-    if sensitive_fields.is_empty() {
-        return ProtectedPayload {
-            payload: payload.to_string(),
-            encryption_keys: Vec::new(),
-        };
-    }
-    let mut parsed: serde_json::Value =
-        serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
-    for sf in sensitive_fields {
-        if let Some(slot) = payload_field_value_mut(&mut parsed, &sf.field) {
-            *slot = serde_json::Value::Null;
-        }
-    }
-    ProtectedPayload {
-        payload: serde_json::to_string(&parsed)
-            .expect("re-serialising a parsed JSON Value is infallible"),
-        encryption_keys: Vec::new(),
-    }
 }
 
 /// `protect_sensitive_fields`' inverse, for the one internal caller that
@@ -2424,29 +2431,8 @@ pub fn try_sensitive_field_subjects(
         .map_err(|error: serde_json::Error| Error::PayloadDecodeFailed(error.to_string()))?;
 
     let mut subjects = Vec::new();
-    push_sensitive_field_subjects(sensitive_fields, &parsed, &mut subjects);
+    crate::payload_json::push_sensitive_field_subjects(sensitive_fields, &parsed, &mut subjects);
     Ok(subjects)
-}
-
-/// Adds to `subjects` each `(subject_key, subject_value)` pair the already
-/// parsed `payload` names through `sensitive_fields` that it doesn't hold
-/// yet - [`try_sensitive_field_subjects`] for a caller that has the
-/// [`serde_json::Value`], so it isn't serialized and parsed again.
-pub(crate) fn push_sensitive_field_subjects(
-    sensitive_fields: &[SensitiveField],
-    payload: &serde_json::Value,
-    subjects: &mut Vec<(String, String)>,
-) {
-    for sf in sensitive_fields {
-        if let Some(subject_value) =
-            payload_field_value(payload, &sf.subject_field).and_then(json_scalar_to_string)
-        {
-            let pair = (sf.subject_key.clone(), subject_value);
-            if !subjects.contains(&pair) {
-                subjects.push(pair);
-            }
-        }
-    }
 }
 
 /// The subject value `payload` names in `subject_field`, as
@@ -3083,6 +3069,15 @@ pub fn register_event_type(
     {
         return Err(Error::PrivateFieldOverlap.into());
     }
+    // A sensitive field whose `subject_field` names the same payload path
+    // as any sensitive field's `field` (an alias), or a duplicate `field`
+    // entry, breaks the in-place encryption/decryption loop: the subject
+    // would be read from ciphertext instead of the plaintext the
+    // pre-resolution pass saw, panicking the key lookup; a duplicate
+    // double-encrypts and the read path cannot undo that.
+    if crate::registration_checks::sensitive_sensitive_field_conflict(&sensitive_fields) {
+        return Err(Error::SensitiveFieldSubjectAlias.into());
+    }
     // Scheduling is opted into whole - a type saying it fires on a
     // schedule has to say when *and* what a missed occurrence means, no
     // default for either. A real new rejection: `system_triggered_allowed
@@ -3276,6 +3271,10 @@ pub fn register_command_type(
             .any(|s| private_fields.iter().any(|p| p.field == s.field))
     {
         return Err(Error::PrivateFieldOverlap.into());
+    }
+    // See the identical check in `register_event_type` - same reasoning.
+    if crate::registration_checks::sensitive_sensitive_field_conflict(&sensitive_fields) {
+        return Err(Error::SensitiveFieldSubjectAlias.into());
     }
     if !valid_blind_tag_mappings(&tag_mappings, owner_tag_key.as_deref(), false) {
         return Err(Error::InvalidBlindTagMapping.into());
@@ -4856,7 +4855,10 @@ pub fn try_create_system_event(
         match try_protect_sensitive_fields(&event_type.sensitive_fields, &payload, resolve_key) {
             Ok(protected) => protected,
             Err(crate::error::Error::Encryption(error)) => return Err(error.into()),
-            Err(_) => redact_every_sensitive_field(&event_type.sensitive_fields, &payload),
+            Err(_) => crate::payload_json::redact_every_sensitive_field(
+                &event_type.sensitive_fields,
+                &payload,
+            ),
         };
     let event = Event {
         bounded_context: event_type.bounded_context.clone(),
