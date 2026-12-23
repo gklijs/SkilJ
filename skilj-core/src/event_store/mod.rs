@@ -21,7 +21,6 @@ use crate::blind::BlindIndex;
 use crate::encryption::DataKey;
 use crate::error::SkiljRejection;
 use crate::payload_json::json_scalar_to_string;
-use crate::registration_checks::sensitive_sensitive_field_conflict;
 pub use crate::registration_checks::{
     blind_unchanged, command_type_declaration_problems, event_type_declaration_problems,
     schema_incompatibilities, schema_is_backwards_compatible, valid_blind_tag_mappings,
