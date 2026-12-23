@@ -230,6 +230,7 @@ column private_field_grants.status text not null
 column projection_consumed_event_types.event_type_name text not null
 column projection_consumed_event_types.projection_name text not null
 column projection_partition_progress.caught_up_to bigint not null
+column projection_partition_progress.partition_count integer null
 column projection_partition_progress.partition_index integer not null
 column projection_partition_progress.projection_name text not null
 column projection_partition_progress.updated_at timestamp with time zone not null
@@ -293,6 +294,7 @@ column sequence.max_payload_bytes bigint null
 column sequence.next_value bigint not null
 column sequence.warn_payload_bytes bigint null
 column snapshot_partition_progress.caught_up_to bigint not null
+column snapshot_partition_progress.partition_count integer null
 column snapshot_partition_progress.partition_index integer not null
 column snapshot_partition_progress.snapshot_name text not null
 column snapshot_partition_progress.updated_at timestamp with time zone not null

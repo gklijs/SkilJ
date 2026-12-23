@@ -729,3 +729,103 @@ fn a_deletion_waits_for_a_secret_rotation_and_the_new_context_has_no_secret() {
         assert_eq!(rows(&pool, &bc.name, "secret_versions").await, 0);
     });
 }
+
+/// A stale revoke that read a bounded context's generation before it was
+/// deleted and created again under the same name is refused with the
+/// missing-row error (docs/architecture.md §230), the same refusal a stale
+/// rotation gets. Unlike rotation, revocation calls no key provider, so
+/// the `Gated` harness cannot pause it; instead the bounded context's row
+/// is held `FOR UPDATE` so the revoke's `lock_expected_generation` (`FOR
+/// KEY SHARE`) stalls, and the generation is changed under it to model a
+/// delete + re-create. Without `lock_expected_generation` the revoke
+/// would not stall - it would run to completion and crypto-shred the
+/// secret - so the `is_finished` check fails the test on the unfixed code.
+#[test]
+fn a_stale_revoke_of_a_recreated_context_is_refused() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let keys = KeyService::new(InMemoryKeyProvider::new());
+        let bc = BoundedContext {
+            name: format!("lifetime_{}", generate_token_id()),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        let name = "card-api";
+        db::insert_bounded_context(&pool, &bc).await.unwrap();
+        db::put_secret_value(
+            &pool,
+            &bc.name,
+            name,
+            &skilj_core::secrets::SecretValue::new("t0ken"),
+            None,
+            &keys,
+            test_now(),
+        )
+        .await
+        .unwrap();
+
+        // Hold the bounded context's row FOR UPDATE so revoke_secret's
+        // lock_expected_generation (FOR KEY SHARE) stalls on it. The
+        // preceding plain SELECTs (context_generation,
+        // require_bounded_context) read the committed row without waiting.
+        let mut hold = pool.begin().await.unwrap();
+        sqlx::query("SELECT name FROM bounded_contexts WHERE name = $1 FOR UPDATE")
+            .bind(&bc.name)
+            .fetch_optional(&mut *hold)
+            .await
+            .unwrap();
+
+        let revoke_pool = pool.clone();
+        let revoke_bc = bc.name.clone();
+        let revoke_task = tokio::spawn(async move {
+            db::revoke_secret(&revoke_pool, &revoke_bc, name, test_now()).await
+        });
+
+        // Let revoke_secret reach lock_expected_generation (the pre-tx
+        // reads and pool.begin are sub-millisecond).
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            !revoke_task.is_finished(),
+            "revoke_secret must stall at lock_expected_generation; \
+             finishing early means it skipped the generation lock (the bug)"
+        );
+
+        // Model a delete + re-create under the same name: the row gets a
+        // new generation (a database-generated UUID per row, as a fresh
+        // bounded_contexts row would).
+        sqlx::query("UPDATE bounded_contexts SET generation = gen_random_uuid() WHERE name = $1")
+            .bind(&bc.name)
+            .execute(&mut *hold)
+            .await
+            .unwrap();
+        db::commit(hold).await.unwrap();
+
+        // The stale revoke finds a different generation and is refused.
+        let err = revoke_task.await.unwrap().unwrap_err();
+        assert!(is_row_not_found(&err), "{err:?}");
+
+        // The secret survives the refused stale revoke: still active, key
+        // intact.
+        let active = db::get_active_secret(&pool, &bc.name, name)
+            .await
+            .unwrap()
+            .expect("the active secret survives the refused stale revoke");
+        assert_eq!(active.status, skilj_core::secrets::SecretStatus::Active);
+        assert!(
+            db::get_active_encryption_key(
+                &pool,
+                &bc.name,
+                skilj_core::secrets::SUBJECT_KEY,
+                &skilj_core::secrets::subject_value(name, 1),
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "the active encryption key is not destroyed"
+        );
+    });
+}
