@@ -511,6 +511,15 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- An in-flight (`approving`) command proposal's blob pin was dropped by
+  `collect_blobs` as soon as the proposal was claimed, because the pin-deletion
+  condition checked `status = 'pending'` only. If the approval outlasted one
+  `blob_orphan_grace`, the blob was orphan-collected and the approval failed
+  permanently with "the blob was deleted". The condition now keeps the pin
+  while the proposal is `pending` or `approving`, matching the spec's
+  `ReleaseBlobPin` rule (a holder is released only when "found gone") and the
+  invariant that a proposal that exists can always be approved as far as its
+  blobs go (docs/architecture.md §239).
 - A fractional number in a tagged field no longer gets a tag that depends on
   dependency versions (the derive_tags number rule in specs/skilj.allium):
   - The tag text is written with zmij, named directly, instead of through
