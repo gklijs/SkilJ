@@ -1715,6 +1715,119 @@ fn a_proposal_is_refused_when_too_large_or_undeclared_and_pins_its_blob() {
     });
 }
 
+/// Puts a proposal back into `approving` with a claim made `age` ago -
+/// what a crash mid-approval leaves behind, and what the stale-claim
+/// takeover in `claim_command_proposal` exists to recover from.
+async fn leave_claim_behind(pool: &Pool, bc: &str, id: &str, age: jiff::SignedDuration) {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE \"bc_{bc}\".command_proposals \
+         SET status = 'approving', decided_at = $2, command_external_id = NULL WHERE id = $1"
+    )))
+    .bind(id)
+    .bind(jiff_sqlx::ToSqlx::to_sqlx(jiff::Timestamp::now() - age))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// An in-flight (`approving`) approval is a live holder: its stored request
+/// has not been replayed yet. `collect_blobs` must keep its blob pin until the
+/// proposal is resolved, so the approval can still replay its request and
+/// reference the blob — however long it waits (docs/architecture.md §239,
+/// the `ReleaseBlobPin` rule in specs/skilj.allium, and the invariant comment
+/// in `write_proposal`: "a proposal that exists can always be approved as far
+/// as its blobs go"). A crash between claim and submit leaves the proposal
+/// `approving` indefinitely; one collection pass during that window must not
+/// drop the pin, or the blob dies one grace period later and the approval
+/// fails permanently with "the blob was deleted".
+#[test]
+fn an_approving_proposal_keeps_its_blob_pin_so_the_approval_succeeds() {
+    runtime().block_on(async {
+        if test_db().await.is_none() {
+            return;
+        }
+        let setup = setup_with(Some(idp(&serve_jwks().await))).await;
+        let writer = setup.writer("Filed").await;
+        let (_, body) = setup.upload(&writer, "", vec![1]).await;
+        let held = reference(&body);
+        let token = setup.command_token("ApprovedFiling").await;
+
+        // Triggering creates a proposal, which pins the blob.
+        let (status, body) = setup
+            .trigger(&token, json!({"customer_id": "c1", "document": held}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["pendingApproval"], json!(true), "{body}");
+        let proposal_id = body["proposalId"]
+            .as_str()
+            .expect("a pending submission returns its proposal id")
+            .to_string();
+        assert_eq!(count_rows(&setup, "blob_pins").await, 1);
+        assert_eq!(setup.state(&held.id).await, "pending");
+
+        // Simulate a crash mid-approval: the proposal is claimed (`approving`)
+        // with a claim old enough for another approver to take over.
+        leave_claim_behind(
+            &setup.pool,
+            &setup.bc,
+            &proposal_id,
+            jiff::SignedDuration::from_mins(11),
+        )
+        .await;
+
+        // A collection pass must NOT drop the pin while the proposal is still
+        // alive in `approving` — the stored request has not been replayed yet.
+        let later = now() + jiff::SignedDuration::from_hours(25);
+        assert_eq!(setup.collect_at(later).await.orphans, 0);
+        assert_eq!(
+            count_rows(&setup, "blob_pins").await,
+            1,
+            "the pin was dropped while the proposal was still `approving`"
+        );
+        assert_eq!(setup.state(&held.id).await, "pending");
+
+        // A second pass, one full grace period later, must still find the blob
+        // pinned and pending — not deleted, its bytes intact.
+        let much_later = later + jiff::SignedDuration::from_hours(25);
+        assert_eq!(setup.collect_at(much_later).await.orphans, 0);
+        assert_eq!(setup.state(&held.id).await, "pending");
+        let record = db::get_blob(&setup.pool, &setup.bc, &held.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            setup.stored_bytes(&record.storage_key).await.is_some(),
+            "the blob's bytes were removed while its proposal was still open"
+        );
+
+        // The approval succeeds end to end: the blob's bytes are still there,
+        // so `check_blob_claims` does not refuse it as deleted. The stale claim
+        // is taken over, the stored request is replayed, and the command commits.
+        let jwt = sign_jwt(&setup.mapping.role.external_subject);
+        let response = setup
+            .graphql(
+                &jwt,
+                "mutation($bc: String!, $id: ID!) { \
+                    approveCommand(boundedContext: $bc, proposalId: $id) { \
+                        accepted proposal { status } \
+                    } \
+                }",
+                json!({"bc": setup.bc, "id": proposal_id}),
+            )
+            .await;
+        assert_eq!(response["errors"], serde_json::Value::Null, "{response}");
+        assert_eq!(response["data"]["approveCommand"]["accepted"], json!(true));
+        assert_eq!(
+            response["data"]["approveCommand"]["proposal"]["status"],
+            json!("APPROVED")
+        );
+        // The command referenced the blob, so it is now `referenced`.
+        assert_eq!(setup.state(&held.id).await, "referenced");
+        setup.shutdown().await;
+    });
+}
+
 fn inbound_mapping(credential: &str, bc: &str, field: &str) -> skilj_bridge::InboundMapping {
     skilj_bridge::InboundMapping {
         blobs: Some(skilj_bridge::InboundBlobs {
