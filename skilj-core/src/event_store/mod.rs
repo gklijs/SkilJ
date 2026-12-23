@@ -1382,23 +1382,9 @@ pub fn payload_field_value_mut<'a>(
 }
 
 /// Whether `field` is a nested path `outer.inner` whose `outer` segment
-/// exists in `payload` but is neither an object nor null - a structural
-/// mismatch where the declared leaf cannot resolve even though `outer`
-/// holds a value. This is the shape a permissive schema (one without a
-/// top-level `"type": "object"`) admits: a declared `address.street`
-/// sensitive field against a payload `{"address": "Main 1"}` where
-/// `address` is a string, not an object. Redaction and encryption both
-/// fail closed on this rather than echoing the value (SEC-04) - the
-/// sensitive data might be present in `outer` in a different shape than
-/// the declared path expects. A bare field name (no dot) never matches:
-/// on an object payload an absent bare field is simply absent, with no
-/// value that could be the sensitive data in a different shape.
-pub fn payload_outer_is_non_object(payload: &serde_json::Value, field: &str) -> bool {
-    let Some((outer, _)) = field.split_once('.') else {
-        return false;
-    };
-    matches!(payload.get(outer), Some(v) if !v.is_object() && !v.is_null())
-}
+/// exists in `payload` but is neither an object nor null. Kept in
+/// `payload_json` to keep this file under its line-count ratchet.
+pub use crate::payload_json::payload_outer_is_non_object;
 
 /// Black box (see the note above rule `RegisterEventType`): a registered
 /// `schema` is well-formed JSON Schema - drift audit finding #16
@@ -2323,7 +2309,7 @@ pub fn protect_sensitive_fields(
 ) -> ProtectedPayload {
     match try_protect_sensitive_fields(sensitive_fields, payload, resolve_key) {
         Ok(protected) => protected,
-        Err(_) => redact_every_sensitive_field(sensitive_fields, payload),
+        Err(_) => crate::payload_json::redact_every_sensitive_field(sensitive_fields, payload),
     }
 }
 
@@ -2352,50 +2338,6 @@ pub fn try_protect_sensitive_fields(
         Some(payload),
         resolve_key,
     )
-}
-
-/// The fail-closed fallback [`protect_sensitive_fields`] returns when
-/// [`try_protect_sensitive_fields`] refuses a payload: every declared
-/// sensitive leaf is set to null, so no value is left readable. A malformed
-/// payload is replaced with JSON null because its leaves cannot be located.
-/// A payload that parses as JSON but is not an object is also replaced with
-/// JSON null - a declared sensitive leaf cannot resolve on a non-object
-/// payload, so its value might be the whole payload in a different shape
-/// (SEC-04, docs/architecture.md §273). The same nulling applies when a
-/// declared nested path's outer segment exists but is not an object.
-fn redact_every_sensitive_field(
-    sensitive_fields: &[SensitiveField],
-    payload: &str,
-) -> ProtectedPayload {
-    if sensitive_fields.is_empty() {
-        return ProtectedPayload {
-            payload: payload.to_string(),
-            encryption_keys: Vec::new(),
-        };
-    }
-    let mut parsed: serde_json::Value =
-        serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
-    if !parsed.is_object() {
-        return ProtectedPayload {
-            payload: serde_json::Value::Null.to_string(),
-            encryption_keys: Vec::new(),
-        };
-    }
-    for sf in sensitive_fields {
-        if let Some(slot) = payload_field_value_mut(&mut parsed, &sf.field) {
-            *slot = serde_json::Value::Null;
-        } else if payload_outer_is_non_object(&parsed, &sf.field) {
-            return ProtectedPayload {
-                payload: serde_json::Value::Null.to_string(),
-                encryption_keys: Vec::new(),
-            };
-        }
-    }
-    ProtectedPayload {
-        payload: serde_json::to_string(&parsed)
-            .expect("re-serialising a parsed JSON Value is infallible"),
-        encryption_keys: Vec::new(),
-    }
 }
 
 /// `protect_sensitive_fields`' inverse, for the one internal caller that
@@ -4909,7 +4851,10 @@ pub fn try_create_system_event(
         match try_protect_sensitive_fields(&event_type.sensitive_fields, &payload, resolve_key) {
             Ok(protected) => protected,
             Err(crate::error::Error::Encryption(error)) => return Err(error.into()),
-            Err(_) => redact_every_sensitive_field(&event_type.sensitive_fields, &payload),
+            Err(_) => crate::payload_json::redact_every_sensitive_field(
+                &event_type.sensitive_fields,
+                &payload,
+            ),
         };
     let event = Event {
         bounded_context: event_type.bounded_context.clone(),
