@@ -747,25 +747,32 @@ fn reconciliation_runs_on_a_patched_bounded_context() {
     });
 }
 
-/// Every column (with its type, nullability and default), index,
-/// constraint and trigger of `bounded_context`'s schema, as sorted text
-/// lines.
+/// Every column (with its type, nullability, default and storage strategy),
+/// index, constraint and trigger of `bounded_context`'s schema, as sorted
+/// text lines.
 async fn schema_shape(pool: &Pool, bounded_context: &str) -> Vec<String> {
     let schema = format!("bc_{bounded_context}");
     let mut shape: Vec<String> =
-        sqlx::query_as::<_, (String, String, String, String, Option<String>)>(
-            "SELECT table_name, column_name, data_type, is_nullable, column_default \
-             FROM information_schema.columns WHERE table_schema = $1",
+        sqlx::query_as::<_, (String, String, String, String, Option<String>, String)>(
+            "SELECT c.table_name, c.column_name, c.data_type, c.is_nullable, c.column_default, \
+                    a.attstorage::text \
+             FROM information_schema.columns c \
+             JOIN pg_namespace n ON n.nspname = c.table_schema \
+             JOIN pg_class cl ON cl.relnamespace = n.oid AND cl.relname = c.table_name \
+             JOIN pg_attribute a ON a.attrelid = cl.oid AND a.attname = c.column_name \
+             WHERE c.table_schema = $1 AND a.attnum > 0 AND NOT a.attisdropped",
         )
         .bind(&schema)
         .fetch_all(pool)
         .await
         .unwrap()
         .into_iter()
-        .map(|(table, column, ty, nullable, default)| {
+        .map(|(table, column, ty, nullable, default, attstorage)| {
             // A serial column's default names its sequence, schema included.
             let default = default.map(|d| d.replace(&schema, "bc"));
-            format!("column {table}.{column} {ty} nullable={nullable} default={default:?}")
+            format!(
+                "column {table}.{column} {ty} nullable={nullable} default={default:?} attstorage={attstorage}"
+            )
         })
         .collect();
     shape.extend(
@@ -3162,5 +3169,395 @@ fn required_proposal_index_refuses_duplicates_and_recovers() {
         )).await;
         let report = skilj::preflight::inspect(&pool, &skilj::preflight::InspectOptions::new()).await.unwrap();
         assert!(report.refusals.iter().any(|item| item.code == "approval_index_foreign"));
+    });
+}
+
+/// Issue #276 (AC1): `blob_bytes.bytes` uses `STORAGE EXTERNAL` (`attstorage = 'e'`)
+/// on freshly provisioned bounded contexts, is patched metadata-only with no
+/// table/TOAST rewrite or loss of readability for pre-existing compressed rows,
+/// stays at schema level 2, is tracked by `preflight::inspect` and
+/// `SchemaChanges::Refuse`, executes cleanly under concurrent reads/writes
+/// during the `'x' -> 'e'` transition, and takes no lock on `blob_bytes` once
+/// already `'e'`.
+#[test]
+fn blob_bytes_external_storage_patch_preflight_and_no_rewrite() {
+    use futures_util::StreamExt;
+    use skilj_core::blob::BlobStore;
+
+    runtime().block_on(async {
+        let Some((database_url, pool)) = test_database().await else {
+            return;
+        };
+        let _serial = SERIAL.lock().await;
+        let name = seed_bounded_context(&pool).await;
+        let schema = format!("\"bc_{name}\"");
+        let raw_schema = format!("bc_{name}");
+        let bc = db::get_bounded_context(&pool, &name).await.unwrap().unwrap();
+
+        // Live PostgreSQL lock-mode probe (plan OP-1): record exact server version
+        // and locks acquired by `ALTER TABLE ... ALTER COLUMN bytes SET STORAGE EXTERNAL`.
+        let (version,): (String,) = sqlx::query_as("SELECT version()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let mut probe_tx = pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.blob_bytes ALTER COLUMN bytes SET STORAGE EXTERNAL"
+        )))
+        .execute(&mut *probe_tx)
+        .await
+        .unwrap();
+        let probe_locks: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT l.mode, l.granted \
+             FROM pg_locks l \
+             WHERE l.pid = pg_backend_pid() \
+               AND l.relation = ( \
+                   SELECT c.oid FROM pg_class c \
+                   JOIN pg_namespace n ON n.oid = c.relnamespace \
+                   WHERE n.nspname = $1 AND c.relname = 'blob_bytes' \
+               ) \
+             ORDER BY l.mode",
+        )
+        .bind(&raw_schema)
+        .fetch_all(&mut *probe_tx)
+        .await
+        .unwrap();
+        probe_tx.rollback().await.unwrap();
+        assert_eq!(
+            probe_locks,
+            vec![("AccessExclusiveLock".to_string(), true)],
+            "expected live PG ({version}) to report AccessExclusiveLock for SET STORAGE EXTERNAL"
+        );
+
+        let attstorage = |pool: Pool, raw_schema: String| async move {
+            let (mode,): (String,) = sqlx::query_as(
+                "SELECT a.attstorage::text \
+                 FROM pg_attribute a \
+                 JOIN pg_class c ON c.oid = a.attrelid \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relname = 'blob_bytes' \
+                   AND a.attname = 'bytes' AND a.attnum > 0 AND NOT a.attisdropped",
+            )
+            .bind(raw_schema)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            mode
+        };
+
+        let relfilenodes = |pool: Pool, raw_schema: String| async move {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT c.relfilenode::bigint, COALESCE(t.relfilenode::bigint, 0) \
+                 FROM pg_class c \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 LEFT JOIN pg_class t ON t.oid = c.reltoastrelid \
+                 WHERE n.nspname = $1 AND c.relname = 'blob_bytes'",
+            )
+            .bind(raw_schema)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+
+        // 1. Schema compatibility levels remain 2.
+        assert_eq!(skilj::preflight::SCHEMA_LEVEL, 2);
+        assert_eq!(skilj_core::preflight::MIN_COMPATIBLE_SCHEMA_LEVEL, 2);
+
+        // 2. Fresh bounded context has attstorage = 'e' and shape entry.
+        assert_eq!(
+            attstorage(pool.clone(), raw_schema.clone()).await,
+            "e",
+            "fresh blob_bytes.bytes must use STORAGE EXTERNAL (attstorage = 'e')"
+        );
+        let fresh_shape = shape(&pool, &name).await;
+        assert!(
+            fresh_shape.contains(&"column blob_bytes.bytes bytea not null storage external".to_string()),
+            "bounded_context_shape missing storage external line: {fresh_shape:#?}"
+        );
+
+        // Ensure `admin` and `SCHEMA_LEVEL` are recorded even when this test
+        // runs alone or wins `SERIAL` first on a freshly migrated
+        // `test_database()`, so `preflight::inspect` and
+        // `SchemaChanges::Refuse` below isolate `blob_bytes.bytes` drift.
+        skilj::preflight::migrate(&database_url, &skilj::preflight::MigrateOptions::new())
+            .await
+            .unwrap();
+
+        // 3. Partial schema (bytes reverted to EXTENDED, blob_pins dropped) restores 'e' and blob_pins.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.blob_bytes ALTER COLUMN bytes SET STORAGE EXTENDED"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {schema}.blob_pins")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        db::ensure_blob_tables(&pool, &name).await.unwrap();
+        assert_eq!(attstorage(pool.clone(), raw_schema.clone()).await, "e");
+        let (pins_exist,): (bool,) =
+            sqlx::query_as("SELECT to_regclass($1) IS NOT NULL")
+                .bind(format!("{schema}.blob_pins"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(pins_exist, "ensure_blob_tables must recreate missing blob_pins");
+
+        // 4. Revert to EXTENDED with a pre-existing compressible >2 KiB TOASTed row.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.blob_bytes ALTER COLUMN bytes SET STORAGE EXTENDED"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attstorage(pool.clone(), raw_schema.clone()).await, "x");
+        let store = db::PostgresBlobStore::new(pool.clone());
+        let pre_existing_payload: Vec<u8> = b"skilj-toast-compression-check-0123456789abcdef\n"
+            .iter()
+            .copied()
+            .cycle()
+            .take(64 * 1024)
+            .collect();
+        let pre_existing_key = format!("preexisting-{}", generate_token_id());
+        let payload_for_put = pre_existing_payload.clone();
+        store
+            .put(
+                &name,
+                &pre_existing_key,
+                futures_util::stream::once(async move {
+                    Ok::<Vec<u8>, std::io::Error>(payload_for_put)
+                })
+                .boxed(),
+                pre_existing_payload.len() as u64,
+            )
+            .await
+            .unwrap();
+        let (on_disk_bytes, raw_len): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT pg_column_size(bytes)::bigint, octet_length(bytes)::bigint \
+             FROM {schema}.blob_bytes WHERE storage_key = $1"
+        )))
+        .bind(&pre_existing_key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            on_disk_bytes < raw_len,
+            "pre-existing row should be compressed before patch (on_disk={on_disk_bytes}, raw={raw_len})"
+        );
+        let nodes_before = relfilenodes(pool.clone(), raw_schema.clone()).await;
+
+        // Preflight reports UpgradeNeeded, puts blob_bytes.bytes in outdated (not missing/unexpected),
+        // and reports the verified lock mode on blob_bytes.
+        let inspect_opts = skilj::preflight::InspectOptions::new();
+        let report = skilj::preflight::inspect(&pool, &inspect_opts).await.unwrap();
+        assert_eq!(report.verdict, skilj::preflight::Verdict::UpgradeNeeded, "{report}");
+        let bc_report = report_for(&report, &name);
+        assert!(
+            bc_report
+                .outdated
+                .contains(&"column blob_bytes.bytes bytea not null".to_string()),
+            "expected outdated blob_bytes.bytes entry: {report}"
+        );
+        assert!(
+            !bc_report.missing.iter().any(|l| l.contains("blob_bytes.bytes")),
+            "blob_bytes.bytes must not be classified as missing: {report}"
+        );
+        assert!(
+            !bc_report.unexpected.iter().any(|l| l.contains("blob_bytes.bytes")),
+            "blob_bytes.bytes must not be classified as unexpected: {report}"
+        );
+        let blob_lock = bc_report
+            .locks
+            .iter()
+            .find(|l| l.table == "blob_bytes")
+            .unwrap_or_else(|| panic!("expected lock entry for blob_bytes: {report}"));
+        assert_eq!(
+            blob_lock.mode, "ACCESS EXCLUSIVE",
+            "expected AccessExclusiveLock on blob_bytes (matching live PG {version}): {blob_lock:?}"
+        );
+        assert!(
+            blob_lock.reason.contains("storage external") && blob_lock.reason.contains("bytes"),
+            "unexpected blob_bytes lock reason: {blob_lock:?}"
+        );
+        let rendered_report = report.to_string();
+        assert!(
+            rendered_report.contains("sets storage external on blob_bytes.bytes"),
+            "expected Display output to report storage patch: {rendered_report}"
+        );
+
+        // SchemaChanges::Refuse rejects startup against the unpatched schema.
+        match Skilj::builder(database_url.clone())
+            .concurrent_index_interval(None)
+            .pool_options(db::PgPoolOptions::new().max_connections(2))
+            .schema_changes(skilj::SchemaChanges::Refuse)
+            .build()
+            .await
+            .map(|_| ())
+        {
+            Err(err @ skilj_core::Error::SchemaUpgradeRequired { .. }) => {
+                assert!(err.to_string().contains(&name), "{err}");
+            }
+            other => panic!("expected SchemaUpgradeRequired, got {other:?}"),
+        }
+
+        // 5. Patching 'x' -> 'e' takes the brief metadata-only ACCESS EXCLUSIVE
+        // lock during the one-time transition: it waits cleanly behind an
+        // in-flight concurrent reader/writer, completes as soon as that
+        // transaction finishes, rewrites neither table nor TOAST, and keeps
+        // pre-existing compressed rows readable byte-for-byte.
+        let mut concurrent_tx = pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {schema}.blob_bytes IN ACCESS SHARE MODE"
+        )))
+        .execute(&mut *concurrent_tx)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {schema}.blob_bytes IN ROW EXCLUSIVE MODE"
+        )))
+        .execute(&mut *concurrent_tx)
+        .await
+        .unwrap();
+        let (concurrent_len,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT octet_length(bytes)::bigint FROM {schema}.blob_bytes WHERE storage_key = $1"
+        )))
+        .bind(&pre_existing_key)
+        .fetch_one(&mut *concurrent_tx)
+        .await
+        .unwrap();
+        assert_eq!(concurrent_len, pre_existing_payload.len() as i64);
+
+        let concurrent_key = format!("concurrent-{}", generate_token_id());
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.blob_bytes (storage_key, bytes) VALUES ($1, $2)"
+        )))
+        .bind(&concurrent_key)
+        .bind(&b"concurrent-write"[..])
+        .execute(&mut *concurrent_tx)
+        .await
+        .unwrap();
+
+        let patch_pool = pool.clone();
+        let patch_bc = bc.clone();
+        let mut patch_task =
+            tokio::spawn(async move { db::make_bounded_context_current(&patch_pool, &patch_bc).await });
+
+        // Wait until the patch task is genuinely queued on blob_bytes's
+        // AccessExclusiveLock behind the live reader/writer transaction.
+        let mut saw_waiting_lock = false;
+        for _ in 0..100 {
+            let (waiting,): (bool,) = sqlx::query_as(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pg_locks l \
+                     WHERE NOT l.granted \
+                       AND l.mode = 'AccessExclusiveLock' \
+                       AND l.relation = ( \
+                           SELECT c.oid FROM pg_class c \
+                           JOIN pg_namespace n ON n.oid = c.relnamespace \
+                           WHERE n.nspname = $1 AND c.relname = 'blob_bytes' \
+                       ) \
+                 )",
+            )
+            .bind(&raw_schema)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                saw_waiting_lock = true;
+                break;
+            }
+            if patch_task.is_finished() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(
+            saw_waiting_lock,
+            "expected 'x'->'e' transition to wait on AccessExclusiveLock behind active ROW EXCLUSIVE tx"
+        );
+        // Commit the in-flight concurrent write and verify the patch finishes immediately.
+        skilj_core::db::commit(concurrent_tx).await.unwrap();
+        let patched = tokio::time::timeout(std::time::Duration::from_secs(10), &mut patch_task).await;
+        match patched {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(err))) => panic!("make_bounded_context_current failed during 'x'->'e': {err}"),
+            Ok(Err(join_err)) => panic!("patch task panicked during 'x'->'e': {join_err}"),
+            Err(_) => panic!("make_bounded_context_current did not finish after concurrent tx committed"),
+        }
+
+        let (concurrent_bytes,): (Vec<u8>,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT bytes FROM {schema}.blob_bytes WHERE storage_key = $1"
+        )))
+        .bind(&concurrent_key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(concurrent_bytes, b"concurrent-write");
+
+        assert_eq!(attstorage(pool.clone(), raw_schema.clone()).await, "e");
+        let nodes_after = relfilenodes(pool.clone(), raw_schema.clone()).await;
+        assert_eq!(
+            nodes_after, nodes_before,
+            "SET STORAGE EXTERNAL must not rewrite blob_bytes or its TOAST table"
+        );
+
+        let mut stream = store.get(&name, &pre_existing_key).await.unwrap();
+        let mut round_tripped = Vec::with_capacity(pre_existing_payload.len());
+        while let Some(chunk) = stream.next().await {
+            round_tripped.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(
+            round_tripped, pre_existing_payload,
+            "pre-existing compressed row must remain readable byte-for-byte"
+        );
+
+        let after_report = skilj::preflight::inspect(&pool, &inspect_opts).await.unwrap();
+        assert_eq!(
+            after_report.verdict,
+            skilj::preflight::Verdict::UpToDate,
+            "{after_report}"
+        );
+        assert!(!report_for(&after_report, &name).needs_upgrade());
+        let (app, _) = Skilj::builder(database_url.clone())
+            .concurrent_index_interval(None)
+            .pool_options(db::PgPoolOptions::new().max_connections(2))
+            .schema_changes(skilj::SchemaChanges::Refuse)
+            .build()
+            .await
+            .unwrap();
+        app.shutdown(std::time::Duration::from_secs(5)).await;
+
+        // 6. Fast path: once attstorage = 'e', ensure_blob_tables takes no lock on blob_bytes
+        // (even under an external ACCESS EXCLUSIVE lock), and make_bounded_context_current
+        // completes under ROW EXCLUSIVE.
+        let mut exclusive = pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {schema}.blob_bytes IN ACCESS EXCLUSIVE MODE"
+        )))
+        .execute(&mut *exclusive)
+        .await
+        .unwrap();
+        let fast_ensure = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            db::ensure_blob_tables(&pool, &name),
+        )
+        .await;
+        let fast_current = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            db::make_bounded_context_current(&pool, &bc),
+        )
+        .await;
+        exclusive.rollback().await.unwrap();
+        match fast_ensure {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => panic!("ensure_blob_tables failed on up-to-date schema: {err}"),
+            Err(_) => panic!("ensure_blob_tables locked blob_bytes when attstorage was already 'e'"),
+        }
+        match fast_current {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => panic!("make_bounded_context_current failed on up-to-date schema: {err}"),
+            Err(_) => panic!("make_bounded_context_current locked blob_bytes when attstorage was already 'e'"),
+        }
     });
 }

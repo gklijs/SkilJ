@@ -427,3 +427,23 @@ findings: 7,770 to 7,753 potential panic occurrences.
 They remain potential panics; no production `unwrap`, `expect`, unchecked
 indexing, `%`, or unsafe code is added. Tool, configuration, lockfile and the
 3,354 analysis gaps are unchanged.
+
+Issue #276 part 1's uncompressed `blob_bytes` storage and batched blob access
+lookups (docs/architecture.md §279) review and re-record the baseline: 55
+finding identities new, 22 gone (5,764 to 5,797), 7,847 to 7,897 potential
+panic occurrences. The new paths are `ensure_blob_tables`'s two-boolean
+catalog query and standalone `ALTER TABLE ... SET STORAGE EXTERNAL` branch
+(`db/blobs.rs`), `bounded_context_shape`'s `pg_type` storage join,
+`shape_key`'s storage-suffix handling, `diff_shape`'s unmanaged-column
+storage branch, `ddl_locks`'s `ACCESS EXCLUSIVE` reporting, and
+`storage_shape_line` (`db/preflight.rs`, `preflight.rs`),
+`get_bounded_context_with_conn` (`db/contexts.rs`),
+`list_active_private_field_grants_for_grantee_with_bc` (`db/schema.rs`),
+`hydrate_events_with_commands` and `load_events_and_commands_by_ids_with_bc`
+(`db/events.rs`), and the batched, per-page connection-scoped
+`blob_reference_page`, `blob_access_for_mapping`, and `blob_access_for_token`
+loops (`db/blobs.rs`).
+These remain potential panics, not a claim that they cannot occur; no
+production `unwrap`, `expect`, unchecked indexing, `%`, or unsafe code is
+added. Tool, configuration, lockfile and the 3,354 analysis gaps are
+unchanged.

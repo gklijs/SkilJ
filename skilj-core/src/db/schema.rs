@@ -1235,7 +1235,18 @@ pub async fn list_active_private_field_grants_for_grantee(
     let Some(bc) = get_bounded_context(pool, bounded_context).await? else {
         return Ok(Vec::new());
     };
-    let schema = schema_ident(bounded_context);
+    list_active_private_field_grants_for_grantee_with_bc(pool, &bc, grantee).await
+}
+
+/// [`list_active_private_field_grants_for_grantee`] when the caller already
+/// holds the bounded context row, avoiding a redundant `get_bounded_context`
+/// lookup.
+pub(super) async fn list_active_private_field_grants_for_grantee_with_bc(
+    pool: &Pool,
+    bc: &BoundedContext,
+    grantee: &Role,
+) -> crate::error::Result<Vec<PrivateFieldGrant>> {
+    let schema = schema_ident(&bc.name);
     let rows: Vec<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants \
          WHERE grantee_role_id = $1 AND status = 'active'"
@@ -1243,7 +1254,7 @@ pub async fn list_active_private_field_grants_for_grantee(
     .bind(&grantee.id)
     .fetch_all(pool)
     .await?;
-    grants_from_rows(pool, &bc, rows).await
+    grants_from_rows(pool, bc, rows).await
 }
 
 /// `PrivateFieldGrantRow::into_domain` for many rows at once: every Role
@@ -2768,10 +2779,12 @@ pub async fn ensure_bounded_context_current(
 
 /// [`ensure_bounded_context_current`] without its once-per-process
 /// shortcut: the patches always run, each a catalog lookup when nothing is
-/// missing (docs/architecture.md §158). `build()` calls this, so startup
-/// brings every bounded context up to date even when something earlier in
-/// the process - another instance's background tick - already marked it
-/// current and its schema has changed since.
+/// missing (docs/architecture.md §158), including [`ensure_blob_tables`]
+/// setting `blob_bytes.bytes` to `STORAGE EXTERNAL` without rewriting rows
+/// (§279). `build()` calls this, so startup brings every bounded context up
+/// to date even when something earlier in the process - another instance's
+/// background tick - already marked it current and its schema has changed
+/// since.
 pub async fn make_bounded_context_current(
     pool: &Pool,
     bounded_context: &BoundedContext,

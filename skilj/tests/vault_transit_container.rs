@@ -20,35 +20,96 @@ use skilj_core::encryption::{self, trail::RotationReason};
 use skilj_core::event_store::{BoundedContext, BoundedContextStatus};
 use skilj_core::shared::generate_token_id;
 use std::time::Duration;
-use testcontainers_modules::testcontainers::core::wait::HttpWaitStrategy;
-use testcontainers_modules::testcontainers::core::{ContainerPort, IntoContainerPort, WaitFor};
+use testcontainers_modules::testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
-use testcontainers_modules::testcontainers::{ContainerAsync, GenericImage, ImageExt};
+use testcontainers_modules::testcontainers::{
+    ContainerAsync, ContainerRequest, GenericImage, ImageExt, TestcontainersError,
+};
 
 const ROOT_TOKEN: &str = "myroot";
 
-/// How long a container may take to answer its health check. The default
-/// is 60 s; a busy host starting several containers at once needs more.
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long one container startup attempt may wait for `/v1/sys/health`
+/// before its container is removed and retried on a fresh ephemeral port.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// The readiness probe for both servers: `GET /v1/sys/health` answering
-/// 200, the status of an unsealed, active dev server. testcontainers polls
-/// it with a client without a request timeout by default, so one probe that
-/// never gets an answer (a connection the host's port forwarding accepted
-/// before the server listened) would hold the wait until the startup
-/// timeout ran out, without ever probing again. Each probe here gives up
-/// after 2 s, and the next one is sent.
-fn health_probe() -> WaitFor {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
+/// Number of startup attempts for a container before giving up with a
+/// `skipping:` line. Guards against transient WSL2 / Docker Desktop
+/// port-forwarding stalls where a single ephemeral port never answers.
+const MAX_START_ATTEMPTS: usize = 3;
+
+/// Serialize container creation and readiness checks across the four tests
+/// in this binary so they do not launch four servers simultaneously against
+/// the same Docker daemon and port forwarder. Released as soon as a
+/// container reports healthy, so the test bodies still run concurrently.
+static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// HTTP client for health polling and admin setup: bypass any HTTP proxy,
+/// never reuse idle keep-alive sockets across polls, and bound both connect
+/// and total request time so a half-open forwarded port cannot hang the wait.
+fn container_http_client(timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(timeout)
         .build()
-        .expect("a reqwest client with only a timeout set always builds");
-    WaitFor::http(
-        HttpWaitStrategy::new("/v1/sys/health")
-            .with_client(client)
-            .with_port(ContainerPort::Tcp(8200))
-            .with_expected_status_code(200u16),
-    )
+        .expect("a reqwest client with timeouts and no proxy always builds")
+}
+
+/// Polls `GET /v1/sys/health` until the server returns 200 (unsealed, active
+/// dev server), checking container exit status so an early crash fails fast
+/// instead of waiting out the full startup timeout.
+async fn wait_for_health(
+    container: &ContainerAsync<GenericImage>,
+    timeout: Duration,
+) -> Result<String, String> {
+    let client = container_http_client(Duration::from_secs(2));
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut probes = 0u32;
+
+    loop {
+        let last_error = if let Ok(host) = container.get_host().await {
+            let port = match container.get_host_port_ipv4(8200).await {
+                Ok(port) => Ok(port),
+                Err(_) => container.get_host_port_ipv6(8200).await,
+            };
+            match port {
+                Ok(port) => {
+                    let address = format!("http://{host}:{port}");
+                    match client
+                        .get(format!("{address}/v1/sys/health"))
+                        .header(reqwest::header::CONNECTION, "close")
+                        .send()
+                        .await
+                    {
+                        Ok(resp) if resp.status().as_u16() == 200 => return Ok(address),
+                        Ok(resp) => format!("HTTP {}", resp.status()),
+                        Err(err) => err.to_string(),
+                    }
+                }
+                Err(err) => format!("port mapping unavailable: {err}"),
+            }
+        } else {
+            "container host unavailable".to_string()
+        };
+
+        probes = probes.saturating_add(1);
+        if probes.is_multiple_of(5) {
+            if let Ok(Some(code)) = container.exit_code().await {
+                return Err(format!(
+                    "container exited with code {code} before becoming healthy (last probe: {last_error})"
+                ));
+            }
+        }
+
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(format!(
+                "timed out after {timeout:?} waiting for /v1/sys/health (last probe: {last_error})"
+            ));
+        }
+        tokio::time::sleep((deadline - now).min(Duration::from_millis(100))).await;
+    }
 }
 
 fn runtime() -> &'static tokio::runtime::Runtime {
@@ -67,25 +128,7 @@ struct Server {
     _container: Box<dyn std::any::Any + Send>,
 }
 
-async fn finish<I: testcontainers_modules::testcontainers::Image + 'static>(
-    label: &str,
-    container: ContainerAsync<I>,
-) -> Option<Server> {
-    let host = match container.get_host().await {
-        Ok(host) => host,
-        Err(e) => {
-            eprintln!("skipping: getting the {label} container's host failed: {e}");
-            return None;
-        }
-    };
-    let port = match container.get_host_port_ipv4(8200).await {
-        Ok(port) => port,
-        Err(e) => {
-            eprintln!("skipping: getting the {label} container's port failed: {e}");
-            return None;
-        }
-    };
-    let address = format!("http://{host}:{port}");
+async fn finish(address: String, container: ContainerAsync<GenericImage>) -> Server {
     admin(&address, "sys/mounts/transit", json!({ "type": "transit" })).await;
     admin(
         &address,
@@ -93,51 +136,98 @@ async fn finish<I: testcontainers_modules::testcontainers::Image + 'static>(
         json!({ "type": "aes256-gcm96" }),
     )
     .await;
-    Some(Server {
+    Server {
         address,
         _container: Box::new(container),
-    })
+    }
+}
+
+async fn start_server(
+    label: &str,
+    build_image: impl Fn() -> ContainerRequest<GenericImage>,
+) -> Option<Server> {
+    let mut last_error = String::new();
+    for attempt in 1..=MAX_START_ATTEMPTS {
+        let start_guard = START_LOCK.lock().await;
+        let container = match build_image().start().await {
+            Ok(container) => container,
+            Err(TestcontainersError::WaitContainer(err)) => {
+                drop(start_guard);
+                last_error = err.to_string();
+                if attempt < MAX_START_ATTEMPTS {
+                    eprintln!(
+                        "vault_transit_container: {label} startup attempt {attempt}/{MAX_START_ATTEMPTS} failed ({last_error}); retrying"
+                    );
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                continue;
+            }
+            Err(err) => {
+                drop(start_guard);
+                eprintln!(
+                    "skipping: starting the {label} container failed (is Docker running?): {err}"
+                );
+                return None;
+            }
+        };
+
+        match wait_for_health(&container, STARTUP_TIMEOUT).await {
+            Ok(address) => {
+                drop(start_guard);
+                return Some(finish(address, container).await);
+            }
+            Err(err) => {
+                last_error = err;
+                let _ = container.rm().await;
+                drop(start_guard);
+                if attempt < MAX_START_ATTEMPTS {
+                    eprintln!(
+                        "vault_transit_container: {label} startup attempt {attempt}/{MAX_START_ATTEMPTS} failed ({last_error}); retrying"
+                    );
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+    }
+
+    eprintln!(
+        "skipping: starting the {label} container failed after {MAX_START_ATTEMPTS} attempts (is Docker running?): {last_error}"
+    );
+    None
 }
 
 async fn vault() -> Option<Server> {
     // The image testcontainers-modules' `HashicorpVault` runs, started as a
-    // plain image so its readiness probe is `health_probe()`: the module's
-    // own probe asks `/sys/health`, which answers a redirect, with no
-    // request timeout.
-    let image = GenericImage::new("hashicorp/vault", "1.17")
-        .with_exposed_port(8200.tcp())
-        .with_wait_for(health_probe())
-        .with_env_var("VAULT_DEV_ROOT_TOKEN_ID", ROOT_TOKEN)
-        .with_env_var("VAULT_DEV_LISTEN_ADDRESS", "0.0.0.0:8200")
-        .with_startup_timeout(STARTUP_TIMEOUT);
-    match image.start().await {
-        Ok(container) => finish("Vault", container).await,
-        Err(e) => {
-            eprintln!("skipping: starting the Vault container failed (is Docker running?): {e}");
-            None
-        }
-    }
+    // plain image with `WaitFor::Nothing` so `wait_for_health` owns the
+    // probe: the module's own probe asks `/sys/health`, which answers a
+    // redirect, with no request timeout, and cannot remove a stalled
+    // container before retrying.
+    start_server("Vault", || {
+        GenericImage::new("hashicorp/vault", "1.17")
+            .with_exposed_port(8200.tcp())
+            .with_wait_for(WaitFor::Nothing)
+            .with_env_var("VAULT_DEV_ROOT_TOKEN_ID", ROOT_TOKEN)
+            .with_env_var("VAULT_DEV_LISTEN_ADDRESS", "0.0.0.0:8200")
+            .with_startup_timeout(STARTUP_TIMEOUT)
+    })
+    .await
 }
 
 async fn openbao() -> Option<Server> {
-    let image = GenericImage::new("openbao/openbao", "2.1.0")
-        .with_exposed_port(8200.tcp())
-        .with_wait_for(health_probe())
-        .with_env_var("BAO_DEV_ROOT_TOKEN_ID", ROOT_TOKEN)
-        .with_env_var("BAO_DEV_LISTEN_ADDRESS", "0.0.0.0:8200")
-        .with_startup_timeout(STARTUP_TIMEOUT);
-    match image.start().await {
-        Ok(container) => finish("OpenBao", container).await,
-        Err(e) => {
-            eprintln!("skipping: starting the OpenBao container failed (is Docker running?): {e}");
-            None
-        }
-    }
+    start_server("OpenBao", || {
+        GenericImage::new("openbao/openbao", "2.1.0")
+            .with_exposed_port(8200.tcp())
+            .with_wait_for(WaitFor::Nothing)
+            .with_env_var("BAO_DEV_ROOT_TOKEN_ID", ROOT_TOKEN)
+            .with_env_var("BAO_DEV_LISTEN_ADDRESS", "0.0.0.0:8200")
+            .with_startup_timeout(STARTUP_TIMEOUT)
+    })
+    .await
 }
 
 /// A root-token write, for setting a server up.
 async fn admin(address: &str, path: &str, body: Value) -> Value {
-    let response = reqwest::Client::new()
+    let response = container_http_client(Duration::from_secs(15))
         .post(format!("{address}/v1/{path}"))
         .header("X-Vault-Token", ROOT_TOKEN)
         .json(&body)

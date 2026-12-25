@@ -20,7 +20,7 @@ column blind_tags.key_generation bigint not null
 column blind_tags.normalizer_version bigint not null
 column blind_tags.registered_at timestamp with time zone not null
 column blind_tags.tag_key text not null
-column blob_bytes.bytes bytea not null
+column blob_bytes.bytes bytea not null storage external
 column blob_bytes.storage_key text not null
 column blob_pins.blob_id text not null
 column blob_pins.holder_id text not null

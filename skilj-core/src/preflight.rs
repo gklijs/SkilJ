@@ -417,7 +417,9 @@ pub struct BoundedContextReport {
     /// Tables, columns, indexes, constraints, triggers and functions
     /// startup adds.
     pub missing: Vec<String>,
-    /// Functions whose body startup replaces.
+    /// Functions whose body startup replaces, checks awaiting validation,
+    /// and columns whose storage strategy startup changes (such as
+    /// `blob_bytes.bytes` to `STORAGE EXTERNAL`).
     pub outdated: Vec<String>,
     /// Objects this release doesn't know: a newer release's, or a manual
     /// change - including something other than the index this release
@@ -589,6 +591,13 @@ pub(crate) fn check_shape_line(line: &str) -> Option<(&str, &str)> {
         .split_once(" on ")
 }
 
+/// Names a column whose storage strategy startup actively patches (currently
+/// `blob_bytes.bytes` -> `STORAGE EXTERNAL`). Manual storage drift on other
+/// columns is classified as `unexpected` rather than `outdated`.
+pub(crate) fn storage_shape_line(line: &str) -> Option<(&str, &str)> {
+    (line == "column blob_bytes.bytes bytea not null").then_some(("blob_bytes", "bytes"))
+}
+
 impl fmt::Display for PreflightReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let verdict = match self.verdict {
@@ -676,6 +685,8 @@ impl fmt::Display for PreflightReport {
             for line in &bc.outdated {
                 if let Some((name, table)) = check_shape_line(line) {
                     writeln!(f, "    validates constraint {name} on {table}")?;
+                } else if let Some((table, column)) = storage_shape_line(line) {
+                    writeln!(f, "    sets storage external on {table}.{column}")?;
                 } else {
                     writeln!(f, "    replaces {line}")?;
                 }
@@ -736,5 +747,60 @@ impl fmt::Display for PreflightReport {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_reports_storage_external_patch_and_unmanaged_column_drift() {
+        let report = PreflightReport {
+            format: REPORT_FORMAT,
+            skilj_version: "0.5.0".to_string(),
+            server_major: 19,
+            verdict: Verdict::UpgradeNeeded,
+            refusals: Vec::new(),
+            compatibility: Compatibility {
+                binary_level: SCHEMA_LEVEL,
+                binary_min_compatible_level: MIN_COMPATIBLE_SCHEMA_LEVEL,
+                recorded: None,
+            },
+            global: GlobalMigrations::default(),
+            epoch: EpochState::default(),
+            admin_context: AdminContext {
+                exists: true,
+                origin_kind_widened: true,
+                event_types_to_register: Vec::new(),
+                grants_to_baseline: Some(0),
+            },
+            bounded_contexts: vec![BoundedContextReport {
+                name: "files".to_string(),
+                schema_missing: false,
+                missing: Vec::new(),
+                outdated: vec!["column blob_bytes.bytes bytea not null".to_string()],
+                unexpected: vec!["column events.payload text not null storage main".to_string()],
+                drops: Vec::new(),
+                lazy: Vec::new(),
+                rewrites: Vec::new(),
+                locks: Vec::new(),
+            }],
+            registrations: Vec::new(),
+            unknown: Vec::new(),
+            key_assignments_to_check: Vec::new(),
+        };
+        let rendered = report.to_string();
+        assert!(
+            rendered.contains("sets storage external on blob_bytes.bytes"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "not known to this release: column events.payload text not null storage main"
+            ),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("replaces column "), "{rendered}");
     }
 }

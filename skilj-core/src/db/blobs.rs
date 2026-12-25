@@ -51,6 +51,7 @@ pub(super) fn blob_tables_ddl(schema: &str) -> String {
             storage_key TEXT PRIMARY KEY,
             bytes BYTEA NOT NULL
         );
+        ALTER TABLE {schema}.blob_bytes ALTER COLUMN bytes SET STORAGE EXTERNAL;
         CREATE TABLE IF NOT EXISTS {schema}.blob_references (
             id BIGSERIAL PRIMARY KEY,
             blob_id TEXT NOT NULL REFERENCES {schema}.blobs (id),
@@ -64,14 +65,28 @@ pub(super) fn blob_tables_ddl(schema: &str) -> String {
     )
 }
 
-/// The blob tables, for a bounded context provisioned before they existed.
-/// Checked in the catalog first, so a startup that finds them takes no
-/// lock (docs/architecture.md §158).
+/// The blob tables and `blob_bytes.bytes` column storage, for a bounded
+/// context provisioned before they existed or before `STORAGE EXTERNAL`
+/// was set (docs/architecture.md §158, §239, §279). Checked in the catalog
+/// first, so a startup that finds all four tables and `attstorage = 'e'`
+/// takes no lock. When `blob_bytes.bytes` is still compressed (`'x'`),
+/// the standalone `ALTER TABLE ... SET STORAGE EXTERNAL` is metadata-only
+/// (it acquires a brief `ACCESS EXCLUSIVE` lock without rewriting
+/// pre-existing compressed rows, which remain readable transparently).
 pub async fn ensure_blob_tables(pool: &Pool, bounded_context: &str) -> crate::error::Result<()> {
     let schema = schema_ident(bounded_context);
-    let (present,): (bool,) = sqlx::query_as(
-        "SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \
-         AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL",
+    let (present, external_storage): (bool, bool) = sqlx::query_as(
+        "SELECT \
+             to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \
+             AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL, \
+             EXISTS ( \
+                 SELECT 1 FROM pg_attribute \
+                 WHERE attrelid = to_regclass($2) \
+                   AND attname = 'bytes' \
+                   AND attnum > 0 \
+                   AND NOT attisdropped \
+                   AND attstorage = 'e' \
+             )",
     )
     .bind(format!("{schema}.blobs"))
     .bind(format!("{schema}.blob_bytes"))
@@ -83,6 +98,12 @@ pub async fn ensure_blob_tables(pool: &Pool, bounded_context: &str) -> crate::er
         sqlx::raw_sql(sqlx::AssertSqlSafe(blob_tables_ddl(&schema)))
             .execute(pool)
             .await?;
+    } else if !external_storage {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {schema}.blob_bytes ALTER COLUMN bytes SET STORAGE EXTERNAL"
+        )))
+        .execute(pool)
+        .await?;
     }
     Ok(())
 }
@@ -1191,9 +1212,11 @@ pub async fn collect_deleted_contexts(
 /// [`blob_access_for_token`] look through per round trip.
 const ACCESS_PAGE: i64 = 100;
 
-/// One page of where a blob is referenced, after `after`.
+/// One page of where a blob is referenced, after `after`. Requests one
+/// extra row (`ACCESS_PAGE + 1`) so callers know whether another page
+/// follows without issuing a trailing empty query.
 async fn blob_reference_page(
-    pool: &Pool,
+    conn: &mut sqlx::PgConnection,
     bounded_context: &str,
     id: &str,
     after: i64,
@@ -1205,8 +1228,8 @@ async fn blob_reference_page(
     )))
     .bind(id)
     .bind(after)
-    .bind(ACCESS_PAGE)
-    .fetch_all(pool)
+    .bind(ACCESS_PAGE + 1)
+    .fetch_all(&mut *conn)
     .await?)
 }
 
@@ -1222,8 +1245,8 @@ fn rendered_shows_blob(rendered: &str, id: &str) -> bool {
 }
 
 /// Whether a Role with `mapping` in the blob's bounded context may download
-/// it (docs/architecture.md §239, §274): `mapping` and its `Role` must be
-/// active and scoped to `bounded_context`, and the Role must be able to read
+/// it (docs/architecture.md §239, §274, §279): `mapping` and its `Role` must
+/// be active and scoped to `bounded_context`, and the Role must be able to read
 /// at least one event or command (`AccessLevel::Admin` only, matching
 /// `fetchCommands`) referencing the blob with that field visible - owner scope,
 /// private-field grants - and, for a blob with a subject, may read that
@@ -1250,33 +1273,70 @@ pub async fn blob_access_for_mapping(
             return Ok(false);
         }
     }
+    let Some(bc) = get_bounded_context(pool, bounded_context).await? else {
+        return Ok(false);
+    };
     let grants =
-        list_active_private_field_grants_for_grantee(pool, bounded_context, &mapping.role).await?;
+        schema::list_active_private_field_grants_for_grantee_with_bc(pool, &bc, &mapping.role)
+            .await?;
     let no_key = |_: &str, _: &str| None;
     let mut after = -1;
     loop {
-        let page = blob_reference_page(pool, bounded_context, id, after).await?;
-        let Some(last) = page.last() else {
-            return Ok(false);
+        // Acquire and release a connection per page so CPU payload rendering
+        // and multi-page walks do not pin a pooled connection across pages.
+        let (page, has_more, events, commands) = {
+            let mut conn = pool.acquire().await?;
+            let mut page = blob_reference_page(&mut conn, bounded_context, id, after).await?;
+            let has_more = page.len() > ACCESS_PAGE as usize;
+            page.truncate(ACCESS_PAGE as usize);
+            let Some(last) = page.last() else {
+                return Ok(false);
+            };
+            after = last.0;
+            let mut event_sequences: Vec<i64> = Vec::new();
+            let mut command_ids: Vec<i64> = Vec::new();
+            for (_, event_sequence, command_id) in &page {
+                if let Some(sequence) = event_sequence {
+                    if !event_sequences.contains(sequence) {
+                        event_sequences.push(*sequence);
+                    }
+                } else if let Some(command_id) = command_id {
+                    if mapping.level == AccessLevel::Admin && !command_ids.contains(command_id) {
+                        command_ids.push(*command_id);
+                    }
+                }
+            }
+            let (events, commands) = if event_sequences.is_empty() && command_ids.is_empty() {
+                (
+                    std::collections::HashMap::new(),
+                    std::collections::HashMap::new(),
+                )
+            } else {
+                events::load_events_and_commands_by_ids_with_bc(
+                    &mut conn,
+                    &bc,
+                    &event_sequences,
+                    &command_ids,
+                )
+                .await?
+            };
+            (page, has_more, events, commands)
         };
-        after = last.0;
         for (_, event_sequence, command_id) in &page {
             let shown = if let Some(sequence) = event_sequence {
-                get_event_by_sequence(pool, bounded_context, *sequence)
-                    .await?
+                events
+                    .get(sequence)
                     .filter(|event| {
                         crate::event_store::event_owner_scope_satisfied(
                             event,
                             mapping.scope.as_deref(),
                         )
                     })
-                    .map(|event| {
-                        crate::event_store::render_event(&event, mapping, &no_key, &grants)
-                    })
+                    .map(|event| crate::event_store::render_event(event, mapping, &no_key, &grants))
             } else if let Some(command_id) = command_id {
                 if mapping.level == AccessLevel::Admin {
-                    get_command_by_id(pool, bounded_context, *command_id)
-                        .await?
+                    commands
+                        .get(command_id)
                         .filter(|command| {
                             crate::event_store::command_owner_scope_satisfied(
                                 command,
@@ -1284,7 +1344,7 @@ pub async fn blob_access_for_mapping(
                             )
                         })
                         .map(|command| {
-                            crate::event_store::render_command(&command, mapping, &no_key, &grants)
+                            crate::event_store::render_command(command, mapping, &no_key, &grants)
                         })
                 } else {
                     None
@@ -1296,14 +1356,17 @@ pub async fn blob_access_for_mapping(
                 return Ok(true);
             }
         }
+        if !has_more {
+            return Ok(false);
+        }
     }
 }
 
 /// Whether an event read token may download the blob: an event of the
 /// token's own type references it with that field visible, under the REST
-/// track's redaction. REST reads fail closed on private fields and never
-/// decrypt (docs/architecture.md §31), so a private field's blob and a
-/// blob with a subject are refused.
+/// track's redaction (docs/architecture.md §239, §279). REST reads fail
+/// closed on private fields and never decrypt (docs/architecture.md §31),
+/// so a private field's blob and a blob with a subject are refused.
 pub async fn blob_access_for_token(
     pool: &Pool,
     bounded_context: &str,
@@ -1316,29 +1379,77 @@ pub async fn blob_access_for_token(
     if record.subject.is_some() || !token.event_type.event_read_allowed {
         return Ok(false);
     }
+    let mut bc: Option<BoundedContext> = None;
     let mut after = -1;
     loop {
-        let page = blob_reference_page(pool, bounded_context, id, after).await?;
-        let Some(last) = page.last() else {
-            return Ok(false);
-        };
-        after = last.0;
-        for (_, event_sequence, _) in &page {
-            let Some(sequence) = event_sequence else {
-                continue;
+        // Acquire and release a connection per page so redaction checks and
+        // multi-page walks do not pin a pooled connection across pages.
+        let (page, has_more, events) = {
+            let mut conn = pool.acquire().await?;
+            let mut page = blob_reference_page(&mut conn, bounded_context, id, after).await?;
+            let has_more = page.len() > ACCESS_PAGE as usize;
+            page.truncate(ACCESS_PAGE as usize);
+            let Some(last) = page.last() else {
+                return Ok(false);
             };
-            let Some(event) = get_event_by_sequence(pool, bounded_context, *sequence).await? else {
-                continue;
-            };
-            if event.event_type.name == token.event_type.name
-                && crate::event_store::event_owner_scope_satisfied(&event, token.scope.as_deref())
-                && rendered_shows_blob(
-                    &crate::event_store::redact_private_fields(&event).payload,
-                    id,
-                )
-            {
-                return Ok(true);
+            after = last.0;
+            let mut event_sequences: Vec<i64> = Vec::new();
+            for (_, event_sequence, _) in &page {
+                if let Some(sequence) = event_sequence {
+                    if !event_sequences.contains(sequence) {
+                        event_sequences.push(*sequence);
+                    }
+                }
             }
+            let events = if event_sequences.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                let bc = match &bc {
+                    Some(bc) => bc,
+                    None => {
+                        match contexts::get_bounded_context_with_conn(&mut *conn, bounded_context)
+                            .await?
+                        {
+                            Some(found) => bc.insert(found),
+                            None => return Ok(false),
+                        }
+                    }
+                };
+                events::load_events_and_commands_by_ids_with_bc(
+                    &mut conn,
+                    bc,
+                    &event_sequences,
+                    &[],
+                )
+                .await?
+                .0
+            };
+            (page, has_more, events)
+        };
+        if !events.is_empty() {
+            for (_, event_sequence, _) in &page {
+                let Some(sequence) = event_sequence else {
+                    continue;
+                };
+                let Some(event) = events.get(sequence) else {
+                    continue;
+                };
+                if event.event_type.name == token.event_type.name
+                    && crate::event_store::event_owner_scope_satisfied(
+                        event,
+                        token.scope.as_deref(),
+                    )
+                    && rendered_shows_blob(
+                        &crate::event_store::redact_private_fields(event).payload,
+                        id,
+                    )
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        if !has_more {
+            return Ok(false);
         }
     }
 }

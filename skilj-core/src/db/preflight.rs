@@ -261,7 +261,14 @@ pub async fn bounded_context_shape(
          SELECT 'column ' || c.relname || '.' || a.attname || ' ' \
              || format_type(a.atttypid, a.atttypmod) \
              || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \
+             || CASE WHEN a.attstorage = t.typstorage THEN '' \
+                     WHEN a.attstorage = 'p' THEN ' storage plain' \
+                     WHEN a.attstorage = 'e' THEN ' storage external' \
+                     WHEN a.attstorage = 'm' THEN ' storage main' \
+                     WHEN a.attstorage = 'x' THEN ' storage extended' \
+                     ELSE '' END \
            FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
+           JOIN pg_type t ON t.oid = a.atttypid \
            WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \
            AND a.attnum > 0 AND NOT a.attisdropped \
          UNION ALL \
@@ -330,11 +337,26 @@ fn index_line(spec: &super::concurrent_indexes::IndexSpec) -> String {
     format!("index {} on {}", spec.name, spec.table)
 }
 
-/// The key of a shape line: a function's line without its body hash, so a
-/// changed body is told apart from a missing function.
+/// The key of a shape line: a function's line without its body hash, a
+/// check constraint without its unvalidated suffix, or a column without a
+/// non-default storage suffix, so a changed body, validation state, or
+/// storage strategy is told apart from a missing object.
 fn shape_key(line: &str) -> &str {
     if let Some(key) = line.strip_suffix(" unvalidated") {
         return key;
+    }
+    if line.starts_with("column ") {
+        for suffix in [
+            " storage plain",
+            " storage external",
+            " storage main",
+            " storage extended",
+        ] {
+            if let Some(key) = line.strip_suffix(suffix) {
+                return key;
+            }
+        }
+        return line;
     }
     if line.starts_with("function ") {
         line.rsplit_once(' ').map_or(line, |(key, _)| key)
@@ -426,6 +448,17 @@ pub(crate) fn diff_shape(expected: &[&str], actual: &[String]) -> ShapeDiff {
         match actual_keys.get(key) {
             None if is_lazy(line) => diff.lazy.push(key.to_string()),
             None => diff.missing.push(key.to_string()),
+            // Startup only patches storage on columns named by
+            // `storage_shape_line` (currently `blob_bytes.bytes`). Manual
+            // storage drift on any other column stays in `unexpected` so it
+            // does not strand the bounded context in permanent UpgradeNeeded.
+            Some(actual)
+                if actual != line
+                    && line.starts_with("column ")
+                    && crate::preflight::storage_shape_line(key).is_none() =>
+            {
+                diff.unexpected.push((*actual).to_string());
+            }
             Some(actual) if actual != line => diff.outdated.push(key.to_string()),
             Some(_) => {}
         }
@@ -864,6 +897,16 @@ async fn ddl_locks(
                 mode,
                 None,
                 Some(format!("validates constraint {name}")),
+            );
+        } else if let Some((table, column)) = crate::preflight::storage_shape_line(line) {
+            // PostgreSQL acquires AccessExclusiveLock for ALTER COLUMN ... SET
+            // STORAGE (confirmed live on PostgreSQL 19.0 via pg_locks), though
+            // the change is metadata-only and does not rewrite existing rows.
+            note(
+                table,
+                "ACCESS EXCLUSIVE",
+                None,
+                Some(format!("sets storage external on column {column}")),
             );
         }
     }
@@ -1878,5 +1921,82 @@ mod tests {
         assert!(compatibility_refusal(Some(&record(SCHEMA_LEVEL + 1)), &[]).is_some());
         assert!(compatibility_refusal(None, &[99]).is_some());
         assert!(compatibility_refusal(None, &[]).is_none());
+    }
+
+    #[test]
+    fn non_default_column_storage_is_outdated_not_missing() {
+        let expected = [
+            "column blob_bytes.bytes bytea not null storage external",
+            "column events.payload text not null",
+        ];
+
+        let default_blob = diff_shape(
+            &expected,
+            &[
+                "column blob_bytes.bytes bytea not null".to_string(),
+                "column events.payload text not null".to_string(),
+            ],
+        );
+        assert_eq!(
+            default_blob.outdated,
+            ["column blob_bytes.bytes bytea not null"]
+        );
+        assert!(default_blob.missing.is_empty());
+        assert!(default_blob.unexpected.is_empty());
+        assert_eq!(
+            crate::preflight::storage_shape_line(&default_blob.outdated[0]),
+            Some(("blob_bytes", "bytes"))
+        );
+
+        let main_blob = diff_shape(
+            &expected,
+            &[
+                "column blob_bytes.bytes bytea not null storage main".to_string(),
+                "column events.payload text not null storage main".to_string(),
+            ],
+        );
+        assert_eq!(
+            main_blob.outdated,
+            ["column blob_bytes.bytes bytea not null"]
+        );
+        assert_eq!(
+            main_blob.unexpected,
+            ["column events.payload text not null storage main"]
+        );
+        assert!(main_blob.missing.is_empty());
+        assert_eq!(
+            crate::preflight::storage_shape_line("column events.payload text not null"),
+            None
+        );
+
+        let unmanaged_only = diff_shape(
+            &expected,
+            &[
+                "column blob_bytes.bytes bytea not null storage external".to_string(),
+                "column events.payload text not null storage main".to_string(),
+            ],
+        );
+        assert!(unmanaged_only.outdated.is_empty());
+        assert!(unmanaged_only.missing.is_empty());
+        assert_eq!(
+            unmanaged_only.unexpected,
+            ["column events.payload text not null storage main"]
+        );
+
+        let current = diff_shape(
+            &expected,
+            &[
+                "column blob_bytes.bytes bytea not null storage external".to_string(),
+                "column events.payload text not null".to_string(),
+            ],
+        );
+        assert!(current.outdated.is_empty());
+        assert!(current.missing.is_empty());
+        assert!(current.unexpected.is_empty());
+
+        let recorded = "column blob_bytes.bytes bytea not null\n";
+        let fresh = ["column blob_bytes.bytes bytea not null storage external".to_string()];
+        let err = record_bounded_context_shape(recorded, &fresh, 19).unwrap_err();
+        assert!(err.contains("record on PostgreSQL 15-18 first"), "{err}");
     }
 }

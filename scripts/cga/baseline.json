@@ -661,7 +661,7 @@
       "file": "<rust>/library/core/src/macros/mod.rs",
       "message": "call to method `std::fmt::Formatter::<'a>::write_fmt` which can panic",
       "source": "$dst.write_fmt($crate::format_args_nl!($($arg)*))",
-      "count": 25
+      "count": 26
     },
     {
       "file": "<rust>/library/core/src/mem/mod.rs",
@@ -4608,6 +4608,12 @@
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"ALTER TABLE {schema}.blob_bytes ALTER COLUMN bytes SET STORAGE EXTERNAL\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"INSERT INTO {schema}.blobs (id, sha256, size, media_type, storage_key, state, \\",
       "count": 1
     },
@@ -4721,6 +4727,18 @@
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
+      "source": "std::collections::HashMap::new()",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
+      "source": "std::collections::HashMap::new(),",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
       "message": "call to drop of `(event_store::EncryptionKey, i64, encryption::DataKey)` which can panic",
       "source": ".await?;",
       "count": 1
@@ -4769,26 +4787,8 @@
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `event_store::Command` which can panic",
-      "source": "})",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/blobs.rs",
       "message": "call to drop of `event_store::Event` which can panic",
       "source": ")",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `event_store::Event` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `event_store::Event` which can panic",
-      "source": "})",
       "count": 1
     },
     {
@@ -4796,6 +4796,12 @@
       "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
       "source": "}",
       "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to drop of `sqlx::pool::PoolConnection<sqlx::Postgres>` which can panic",
+      "source": "};",
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
@@ -4841,32 +4847,62 @@
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.blob_bytes\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.blob_pins\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.blob_references\"))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool), sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(format!(\"{schema}.blobs\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(format!(\"{schema}.blobs\"))",
-      "count": 2
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".fetch_one(&mut **tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to drop of `std::collections::HashMap<i64, event_store::Command>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to drop of `std::collections::HashMap<i64, event_store::Command>` which can panic",
+      "source": "};",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to drop of `std::collections::HashMap<i64, event_store::Event>` which can panic",
+      "source": ")",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to drop of `std::collections::HashMap<i64, event_store::Event>` which can panic",
+      "source": "}",
       "count": 1
     },
     {
@@ -4985,12 +5021,6 @@
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `std::vec::Vec<(i64, std::option::Option<i64>, std::option::Option<i64>)>` which can panic",
-      "source": "}",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/blobs.rs",
       "message": "call to drop of `std::vec::Vec<(std::string::String, std::string::String)>` which can panic",
       "source": "}",
       "count": 1
@@ -5039,6 +5069,12 @@
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to drop of `{async block@sqlx::Pool<sqlx::Postgres>::acquire::{closure#0}}` which can panic",
+      "source": "let mut conn = pool.acquire().await?;",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
       "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
       "source": "let mut tx = pool.begin().await?;",
       "count": 1
@@ -5077,12 +5113,18 @@
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
-      "count": 4
+      "count": 5
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": "insert.execute(pool).await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool, bool), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
       "count": 1
     },
     {
@@ -5093,13 +5135,7 @@
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<i64>, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<i64>, std::option::Option<i64>), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?)",
       "count": 1
     },
@@ -5136,7 +5172,7 @@
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to function `event_store::redact_private_fields` which can panic",
-      "source": "&crate::event_store::redact_private_fields(&event).payload,",
+      "source": "&crate::event_store::redact_private_fields(event).payload,",
       "count": 1
     },
     {
@@ -5154,7 +5190,7 @@
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let (present,): (bool,) = sqlx::query_as( \"SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL\", )",
+      "source": "let (present, external_storage): (bool, bool) = sqlx::query_as( \"SELECT \\ to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL, \\ EXISTS ( \\ SELECT 1 FROM pg_attribute \\ WHERE attrelid = to_regclass($2) \\ AND attname = 'bytes' \\ AND attnum > 0 \\ AND NOT attisdropped \\ AND attstorage = 'e' \\ )\", )",
       "count": 1
     },
     {
@@ -5209,6 +5245,12 @@
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(\"DELETE FROM blob_deletions WHERE bounded_context = $1 AND storage_key = $2\")",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to function `sqlx::query` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"ALTER TABLE {schema}.blob_bytes ALTER COLUMN bytes SET STORAGE EXTERNAL\" )))",
       "count": 1
     },
     {
@@ -5291,6 +5333,24 @@
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `<sqlx::pool::PoolConnection<DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "&mut conn,",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `<sqlx::pool::PoolConnection<DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "let mut page = blob_reference_page(&mut conn, bounded_context, id, after).await?;",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `<sqlx::pool::PoolConnection<DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "match contexts::get_bounded_context_with_conn(&mut *conn, bounded_context)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
       "source": "found .iter() .any(|f| f.reference.as_ref().is_ok_and(|r| r.id == id))",
       "count": 1
@@ -5299,13 +5359,13 @@
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for (_, event_sequence, _) in &page {",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for (_, event_sequence, command_id) in &page {",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
@@ -5352,7 +5412,19 @@
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `core::slice::<impl [T]>::contains` which can panic",
+      "source": "if !event_sequences.contains(sequence) {",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `core::slice::<impl [T]>::contains` which can panic",
       "source": "if claim_refusal(claim, &stored).is_none() && !verified.contains(&claim.reference.id) {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `core::slice::<impl [T]>::contains` which can panic",
+      "source": "if mapping.level == AccessLevel::Admin && !command_ids.contains(command_id) {",
       "count": 1
     },
     {
@@ -5568,31 +5640,31 @@
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT id, event_sequence, command_id FROM {schema}.blob_references \\ WHERE blob_id = $1 AND id > $2 ORDER BY id LIMIT $3\" ))) .bind(id) .bind(after) .bind(ACCESS_PAGE)",
+      "source": "Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT id, event_sequence, command_id FROM {schema}.blob_references \\ WHERE blob_id = $1 AND id > $2 ORDER BY id LIMIT $3\" ))) .bind(id) .bind(after) .bind(ACCESS_PAGE + 1)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (present,): (bool,) = sqlx::query_as( \"SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL\", ) .bind(format!(\"{schema}.blobs\"))",
+      "source": "let (present, external_storage): (bool, bool) = sqlx::query_as( \"SELECT \\ to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL, \\ EXISTS ( \\ SELECT 1 FROM pg_attribute \\ WHERE attrelid = to_regclass($2) \\ AND attname = 'bytes' \\ AND attnum > 0 \\ AND NOT attisdropped \\ AND attstorage = 'e' \\ )\", ) .bind(format!(\"{schema}.blobs\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (present,): (bool,) = sqlx::query_as( \"SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL\", ) .bind(format!(\"{schema}.blobs\")) .bind(format!(\"{schema}.blob_bytes\"))",
+      "source": "let (present, external_storage): (bool, bool) = sqlx::query_as( \"SELECT \\ to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL, \\ EXISTS ( \\ SELECT 1 FROM pg_attribute \\ WHERE attrelid = to_regclass($2) \\ AND attname = 'bytes' \\ AND attnum > 0 \\ AND NOT attisdropped \\ AND attstorage = 'e' \\ )\", ) .bind(format!(\"{schema}.blobs\")) .bind(format!(\"{schema}.blob_bytes\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (present,): (bool,) = sqlx::query_as( \"SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL\", ) .bind(format!(\"{schema}.blobs\")) .bind(format!(\"{schema}.blob_bytes\")) .bind(format!(\"{schema}.blob_references\"))",
+      "source": "let (present, external_storage): (bool, bool) = sqlx::query_as( \"SELECT \\ to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL, \\ EXISTS ( \\ SELECT 1 FROM pg_attribute \\ WHERE attrelid = to_regclass($2) \\ AND attname = 'bytes' \\ AND attnum > 0 \\ AND NOT attisdropped \\ AND attstorage = 'e' \\ )\", ) .bind(format!(\"{schema}.blobs\")) .bind(format!(\"{schema}.blob_bytes\")) .bind(format!(\"{schema}.blob_references\"))",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let (present,): (bool,) = sqlx::query_as( \"SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL\", ) .bind(format!(\"{schema}.blobs\")) .bind(format!(\"{schema}.blob_bytes\")) .bind(format!(\"{schema}.blob_references\")) .bind(format!(\"{schema}.blob_pins\"))",
+      "source": "let (present, external_storage): (bool, bool) = sqlx::query_as( \"SELECT \\ to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL \\ AND to_regclass($3) IS NOT NULL AND to_regclass($4) IS NOT NULL, \\ EXISTS ( \\ SELECT 1 FROM pg_attribute \\ WHERE attrelid = to_regclass($2) \\ AND attname = 'bytes' \\ AND attnum > 0 \\ AND NOT attisdropped \\ AND attstorage = 'e' \\ )\", ) .bind(format!(\"{schema}.blobs\")) .bind(format!(\"{schema}.blob_bytes\")) .bind(format!(\"{schema}.blob_references\")) .bind(format!(\"{schema}.blob_pins\"))",
       "count": 1
     },
     {
@@ -5623,6 +5695,24 @@
       "file": "skilj-core/src/db/blobs.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let to_remove: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT id, storage_key FROM {schema}.blobs \\ WHERE state = 'deleted' AND bytes_removed_at IS NULL LIMIT $1\" ))) .bind(limit)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
+      "source": "commands .get(command_id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
+      "source": "events .get(sequence)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
+      "source": "let Some(event) = events.get(sequence) else {",
       "count": 1
     },
     {
@@ -5699,14 +5789,8 @@
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to method `std::option::Option::<T>::filter` which can panic",
-      "source": "get_command_by_id(pool, bounded_context, *command_id) .await? .filter(|command| { crate::event_store::command_owner_scope_satisfied( command, mapping.scope.as_deref(), ) })",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/blobs.rs",
-      "message": "call to method `std::option::Option::<T>::filter` which can panic",
-      "source": "get_event_by_sequence(pool, bounded_context, *sequence) .await? .filter(|event| { crate::event_store::event_owner_scope_satisfied( event, mapping.scope.as_deref(), ) })",
+      "message": "call to method `std::option::Option::<T>::insert` which can panic",
+      "source": "Some(found) => bc.insert(found),",
       "count": 1
     },
     {
@@ -5720,6 +5804,18 @@
       "message": "call to method `std::result::Result::<T, E>::is_ok_and` which can panic",
       "source": "crate::blob::find_blob_refs(rendered).is_ok_and(|found| { found .iter() .any(|f| f.reference.as_ref().is_ok_and(|r| r.id == id)) })",
       "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
+      "source": "command_ids.push(*command_id);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/blobs.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
+      "source": "event_sequences.push(*sequence);",
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/blobs.rs",
@@ -10733,6 +10829,12 @@
     },
     {
       "file": "skilj-core/src/db/contexts.rs",
+      "message": "call to drop of `std::option::Option<sqlx::sqlx_postgres::PgRow>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/contexts.rs",
       "message": "call to drop of `std::option::Option<std::boxed::Box<event_store::BoundedContext>>` which can panic",
       "source": "contexts_by_name.get_mut(&name).unwrap().template = Some(Box::new(template));",
       "count": 2
@@ -14209,7 +14311,7 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events \\",
-      "count": 4
+      "count": 5
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14330,6 +14432,12 @@
       "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
       "source": "let mut stances = std::collections::HashMap::new();",
       "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
+      "source": "std::collections::HashMap::new(),",
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14460,8 +14568,26 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::boxed::Box<dyn sqlx::error::DatabaseError>` which can panic",
+      "source": "Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some(\"42P01\") => Vec::new(),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `std::boxed::Box<dyn sqlx::error::DatabaseError>` which can panic",
       "source": "}",
       "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `std::collections::HashMap<i64, event_store::Command>` which can panic",
+      "source": "let (events, _) = hydrate_events_with_commands(conn, bc, rows, known_event_types, &[]).await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `std::collections::HashMap<i64, event_store::Event>` which can panic",
+      "source": "));",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14473,6 +14599,12 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::option::Option<event_store::EventType>` which can panic",
       "source": "event_types.insert(row.event_type_name.clone(), et.clone());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `std::option::Option<std::borrow::Cow<'_, str>>` which can panic",
+      "source": "Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some(\"42P01\") => Vec::new(),",
       "count": 1
     },
     {
@@ -14539,7 +14671,7 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "};",
-      "count": 2
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14568,8 +14700,14 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::vec::Vec<db::events::EventRowAnyType>` which can panic",
-      "source": "}",
+      "source": ") -> crate::error::Result<Vec<Event>> { let (events, _) = hydrate_events_with_commands(conn, bc, rows, known_event_types, &[]).await?; Ok(events) }",
       "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `std::vec::Vec<db::events::EventRowAnyType>` which can panic",
+      "source": "}",
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14593,7 +14731,7 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::vec::Vec<event_store::Event>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14767,7 +14905,7 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::events::EventRowAnyType, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -14953,6 +15091,12 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to function `sqlx::query_as` which can panic",
       "source": "let rows: Vec<EventRowAnyType> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events \\ WHERE sequence > $1 ORDER BY sequence\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "match sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events \\ WHERE sequence = ANY($1) ORDER BY sequence\" )))",
       "count": 1
     },
     {
@@ -15246,6 +15390,12 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
+      "source": "for id in extra_command_ids {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for item in query {",
       "count": 1
     },
@@ -15336,6 +15486,12 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `core::slice::<impl [T]>::contains` which can panic",
+      "source": "if !command_ids.contains(id) {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to method `core::slice::<impl [T]>::contains` which can panic",
       "source": "if !missing_type_names.contains(&row.event_type_name.as_str()) {",
       "count": 1
     },
@@ -15355,6 +15511,12 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `sqlx::Row::try_get` which can panic",
       "source": "#[derive(sqlx::FromRow)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to method `sqlx::error::DatabaseError::code` which can panic",
+      "source": "Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some(\"42P01\") => Vec::new(),",
       "count": 1
     },
     {
@@ -15636,6 +15798,12 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "match sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events \\ WHERE sequence = ANY($1) ORDER BY sequence\" ))) .bind(event_sequences)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "query = query.bind(after_sequence);",
       "count": 1
     },
@@ -15774,6 +15942,12 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "let events_by_seq = events.into_iter().map(|e| (e.sequence, e)).collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "let positions: Vec<String> = sequences.iter().map(i64::to_string).collect();",
       "count": 1
     },
@@ -15865,6 +16039,12 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `std::time::Instant::elapsed` which can panic",
       "source": "row_loop_us = row_loop_started.elapsed().as_micros(),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
+      "source": "command_ids.push(*id);",
       "count": 1
     },
     {
@@ -19938,6 +20118,12 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "Some(format!(\"sets storage external on column {column}\")),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "Some(format!(\"validates constraint {name}\")),",
       "count": 1
     },
@@ -19993,6 +20179,12 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to closure `db::preflight::ddl_locks::{closure#0}::{closure#0}` which can panic",
       "source": "note( \"event_tag_refs\", \"ACCESS EXCLUSIVE\", None, Some(\"sets replica identity FULL\".into()), );",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to closure `db::preflight::ddl_locks::{closure#0}::{closure#0}` which can panic",
+      "source": "note( table, \"ACCESS EXCLUSIVE\", None, Some(format!(\"sets storage external on column {column}\")), );",
       "count": 1
     },
     {
@@ -20123,6 +20315,12 @@
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
+      "message": "call to drop of `std::array::IntoIter<&str, 4>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/preflight.rs",
       "message": "call to drop of `std::collections::BTreeMap<&str, &str>` which can panic",
       "source": "}",
       "count": 1
@@ -20161,7 +20359,7 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
       "source": ");",
-      "count": 3
+      "count": 4
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
@@ -20490,7 +20688,7 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", )",
+      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ || CASE WHEN a.attstorage = t.typstorage THEN '' \\ WHEN a.attstorage = 'p' THEN ' storage plain' \\ WHEN a.attstorage = 'e' THEN ' storage external' \\ WHEN a.attstorage = 'm' THEN ' storage main' \\ WHEN a.attstorage = 'x' THEN ' storage extended' \\ ELSE '' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ JOIN pg_type t ON t.oid = a.atttypid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", )",
       "count": 1
     },
     {
@@ -21096,19 +21294,19 @@
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw)",
+      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ || CASE WHEN a.attstorage = t.typstorage THEN '' \\ WHEN a.attstorage = 'p' THEN ' storage plain' \\ WHEN a.attstorage = 'e' THEN ' storage external' \\ WHEN a.attstorage = 'm' THEN ' storage main' \\ WHEN a.attstorage = 'x' THEN ' storage extended' \\ ELSE '' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ JOIN pg_type t ON t.oid = a.atttypid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw) .bind(&quoted)",
+      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ || CASE WHEN a.attstorage = t.typstorage THEN '' \\ WHEN a.attstorage = 'p' THEN ' storage plain' \\ WHEN a.attstorage = 'e' THEN ' storage external' \\ WHEN a.attstorage = 'm' THEN ' storage main' \\ WHEN a.attstorage = 'x' THEN ' storage extended' \\ ELSE '' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ JOIN pg_type t ON t.oid = a.atttypid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw) .bind(&quoted)",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw) .bind(&quoted) .bind(super::STATUS_CHECKS.map(|(_, name, _)| name).as_slice())",
+      "source": "let lines: Vec<(String,)> = sqlx::query_as( \"WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1) \\ SELECT CASE c.relkind WHEN 'v' THEN 'view ' ELSE 'table ' END || c.relname \\ FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) \\ AND c.relkind IN ('r', 'p', 'v') \\ UNION ALL \\ SELECT 'replica identity full on event_tag_refs' FROM pg_class c WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relname = 'event_tag_refs' AND c.relreplident = 'f' \\ UNION ALL \\ SELECT 'column ' || c.relname || '.' || a.attname || ' ' \\ || format_type(a.atttypid, a.atttypmod) \\ || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END \\ || CASE WHEN a.attstorage = t.typstorage THEN '' \\ WHEN a.attstorage = 'p' THEN ' storage plain' \\ WHEN a.attstorage = 'e' THEN ' storage external' \\ WHEN a.attstorage = 'm' THEN ' storage main' \\ WHEN a.attstorage = 'x' THEN ' storage extended' \\ ELSE '' END \\ FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \\ JOIN pg_type t ON t.oid = a.atttypid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'v') \\ AND a.attnum > 0 AND NOT a.attisdropped \\ UNION ALL \\ SELECT 'index ' || i.relname || ' on ' || t.relname \\ FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid \\ JOIN pg_class t ON t.oid = x.indrelid \\ WHERE t.relnamespace = (SELECT oid FROM ns) \\ UNION ALL \\ SELECT 'constraint ' || con.conname || ' on ' || c.relname || ' (' || con.contype::text || ')' || CASE WHEN NOT con.convalidated AND con.contype = 'c' AND (con.conname = ANY($3) OR (c.relname = 'sequence' AND con.conname = 'sequence_id_check')) THEN ' unvalidated' ELSE '' END \\ FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND con.contype <> 'n' \\ UNION ALL \\ SELECT 'trigger ' || t.tgname || ' on ' || c.relname \\ FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \\ WHERE c.relnamespace = (SELECT oid FROM ns) AND NOT t.tgisinternal \\ UNION ALL \\ SELECT 'function ' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) \\ || ') ' || left(md5(replace(replace(p.prosrc, $2, '@SCHEMA@'), $1, '@SCHEMA@') \\ || COALESCE(chr(10) || 'proconfig:' || (SELECT string_agg(c, ',' ORDER BY c) FROM unnest(p.proconfig) AS c), '')), 12) \\ FROM pg_proc p WHERE p.pronamespace = (SELECT oid FROM ns)\", ) .bind(&raw) .bind(&quoted) .bind(super::STATUS_CHECKS.map(|(_, name, _)| name).as_slice())",
       "count": 1
     },
     {
@@ -27889,7 +28087,7 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 43
+      "count": 44
     },
     {
       "file": "skilj-core/src/db/schema.rs",

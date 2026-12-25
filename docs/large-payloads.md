@@ -113,6 +113,15 @@ text; there is no decoding.
 - `SkiljBuilder::payload_limits`, and `setPayloadLimits` per bounded context.
 - `SkiljBuilder::max_blob_bytes`, 64 MiB by default. The Postgres store holds
   an upload in memory and `bytea` stops at 1 GB, so go higher only with S3.
+  `blob_bytes.bytes` uses `STORAGE EXTERNAL` (no TOAST compression) so
+  chunked reads stay fast instead of re-decompressing from byte 0 on every
+  1 MiB slice; this trades disk and WAL volume on uncompressed uploads for
+  faster streaming and avoids wasted compression CPU on encrypted blobs.
+  Upgrading an existing schema alters the column metadata only (acquiring a
+  brief `ACCESS EXCLUSIVE` lock once, then no table lock on subsequent
+  startups) and does not rewrite pre-existing rows: existing compressed
+  blobs remain readable transparently, but keep slow `O(N^2)` chunk
+  decompression until they are re-uploaded or rewritten.
 - `SkiljBuilder::blob_store(Arc::new(skilj_blob_s3::S3BlobStore::from_env("bucket", "prefix")?))`.
   Bytes without a subject are readable in the bucket, so give it the access
   control they need.

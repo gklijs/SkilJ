@@ -3038,3 +3038,913 @@ fn post_erasure_authorized_upload_mints_fresh_key_while_erased_blobs_stay_unserv
         setup.shutdown().await;
     });
 }
+
+/// Captures `sqlx::query` statements executed on the current thread.
+#[derive(Clone, Default)]
+struct QueryLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl QueryLog {
+    fn reset(&self) {
+        self.0.lock().unwrap().clear();
+        tracing::callsite::rebuild_interest_cache();
+    }
+
+    fn snapshot(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[derive(Default)]
+struct SqlFields {
+    summary: String,
+    statement: String,
+}
+
+impl tracing::field::Visit for SqlFields {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "summary" => self.summary = value.to_string(),
+            "db.statement" => self.statement = value.trim().to_string(),
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.record_str(field, &format!("{value:?}"));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for QueryLog {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if event.metadata().target() != "sqlx::query" {
+            return;
+        }
+        let mut fields = SqlFields::default();
+        event.record(&mut fields);
+        let sql = if fields.statement.is_empty() {
+            fields.summary
+        } else {
+            fields.statement
+        };
+        self.0.lock().unwrap().push(sql.replace('\n', " "));
+    }
+}
+
+struct OtherFiled;
+impl EventType for OtherFiled {
+    type Payload = FiledPayload;
+    const NAME: &'static str = "OtherFiled";
+    fn direct_creation_allowed() -> bool {
+        true
+    }
+    fn event_read_allowed() -> bool {
+        true
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::new("document")]
+    }
+}
+
+struct PrivateCommand;
+impl CommandType for PrivateCommand {
+    type Payload = FiledPayload;
+    type Event = NoEvents;
+    const NAME: &'static str = "PrivateCommand";
+    fn rest_trigger_allowed() -> bool {
+        true
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::new("document")]
+    }
+    fn private_fields() -> Vec<PrivateField> {
+        vec![PrivateField {
+            field: "document".to_string(),
+            kind: skilj_core::shared::PrivateFieldKind::Addressed,
+            capability: None,
+            addressee_field: Some("customer_id".to_string()),
+        }]
+    }
+    fn decide(_payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Accepted { events: Vec::new() }
+    }
+}
+
+struct EmittingPrivateCommand;
+impl CommandType for EmittingPrivateCommand {
+    type Payload = FiledPayload;
+    type Event = NoEvents;
+    const NAME: &'static str = "EmittingPrivateCommand";
+    fn rest_trigger_allowed() -> bool {
+        true
+    }
+    fn blob_fields() -> Vec<BlobField> {
+        vec![BlobField::new("document")]
+    }
+    fn private_fields() -> Vec<PrivateField> {
+        vec![PrivateField {
+            field: "document".to_string(),
+            kind: skilj_core::shared::PrivateFieldKind::Own,
+            capability: None,
+            addressee_field: None,
+        }]
+    }
+    fn decide(payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Accepted {
+            events: vec![skilj_core::shared::EventSpec {
+                event_type: FiledPrivately::NAME.to_string(),
+                payload: serde_json::to_value(payload).unwrap(),
+            }],
+        }
+    }
+}
+
+/// Issue #276 (AC2): `blob_access_for_mapping` and `blob_access_for_token`
+/// batch referenced event and command lookups per `ACCESS_PAGE` (100 rows)
+/// instead of querying one row at a time, staying within 10 SQL queries on a
+/// 100-reference page while preserving ascending `blob_references.id` order,
+/// owner-scope checks, Admin-only command visibility, private-field grants,
+/// sensitive-subject checks, forgotten-subject handling, and REST 200/404
+/// parity.
+#[test]
+fn blob_access_batches_page_lookups() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::Layer as _;
+
+    let log = QueryLog::default();
+    let subscriber = tracing_subscriber::registry().with(
+        log.clone()
+            .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG),
+    );
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let Some(url) = skilj_test_support::database_url("skilj_blob_access_batch_test").await
+        else {
+            return;
+        };
+        let pool = match db::connect(&url).await {
+            Ok(pool) => pool,
+            Err(e) => {
+                eprintln!("skipping: connecting to PostgreSQL failed: {e}");
+                return;
+            }
+        };
+        db::migrate(&pool)
+            .await
+            .expect("a migration failing is the code under test failing, never a skip");
+
+        let jwks_url = serve_jwks().await;
+        let external_subject = unique_name("batch_reconcile");
+        let role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: external_subject.clone(),
+            name: "Reconciliation Role".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: now(),
+            revoked_at: None,
+        };
+        db::insert_role(&pool, &role).await.unwrap();
+        let bc_name = unique_name("batchfiles");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        db::insert_bounded_context(&pool, &bc).await.unwrap();
+        let mapping = RoleAccessMapping {
+            role,
+            bounded_context: bc,
+            level: AccessLevel::Admin,
+            can_read_sensitive: false,
+            scope: None,
+            capabilities: Default::default(),
+            delegable: Default::default(),
+            status: RoleStatus::Active,
+            created_at: now(),
+            revoked_at: None,
+        };
+        db::insert_role_access_mapping(&pool, &mapping)
+            .await
+            .unwrap();
+        let (skilj, _) = Skilj::builder(url.clone())
+            .identity_provider(idp(&jwks_url))
+            .pool_options(db::PgPoolOptions::new().max_connections(3))
+            .concurrent_index_interval(None)
+            .key_service(key_service())
+            .bounded_context(bc_name.clone())
+            .event_type::<Filed>()
+            .event_type::<OtherFiled>()
+            .event_type::<FiledPrivately>()
+            .event_type::<FiledForCustomer>()
+            .event_type::<Scoped>()
+            .command_type::<DirectCommand>()
+            .command_type::<PrivateCommand>()
+            .command_type::<EmittingPrivateCommand>()
+            .reconciliation_role(external_subject)
+            .build()
+            .await
+            .unwrap();
+        let setup = Setup {
+            skilj,
+            pool,
+            bc: bc_name,
+            mapping,
+        };
+        let schema = format!("\"bc_{}\"", setup.bc);
+
+        let filed_tok = setup.writer("Filed").await;
+        let other_filed_tok = setup.writer("OtherFiled").await;
+        let filed_priv_tok = setup.writer("FiledPrivately").await;
+        let filed_cust_tok = setup.writer("FiledForCustomer").await;
+        let scoped_tok = setup.writer("Scoped").await;
+        let direct_cmd_tok = setup.command_token("DirectCommand").await;
+        let priv_cmd_tok = setup.command_token("PrivateCommand").await;
+        let emit_priv_cmd_tok = setup.command_token("EmittingPrivateCommand").await;
+        let scoped_read_secret = setup.reader("Scoped", Some("c1")).await;
+        let scoped_read_id = scoped_read_secret.split('.').next().unwrap();
+        let scoped_read_token = db::get_event_read_token(&setup.pool, scoped_read_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let sens_read_secret = setup.reader("FiledForCustomer", None).await;
+        let sens_read_id = sens_read_secret.split('.').next().unwrap();
+        let sens_read_token = db::get_event_read_token(&setup.pool, sens_read_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (read_mapping, read_jwt) = setup
+            .grant_role("batch_read", AccessLevel::Read, None, false, &[])
+            .await;
+        let (write_mapping, write_jwt) = setup
+            .grant_role("batch_write", AccessLevel::Write, None, false, &[])
+            .await;
+        let (admin_mapping, admin_jwt) = setup
+            .grant_role("batch_admin", AccessLevel::Admin, None, false, &[])
+            .await;
+        let (sens_admin_mapping, sens_admin_jwt) = setup
+            .grant_role("batch_sens_admin", AccessLevel::Admin, None, true, &[])
+            .await;
+
+        let upload_plain = |label: &[u8]| {
+            let setup_ref = &setup;
+            let tok = &filed_tok;
+            let data = label.to_vec();
+            async move {
+                let (status, body) = setup_ref.upload(tok, "", data).await;
+                assert_eq!(status, StatusCode::CREATED);
+                reference(&body)
+            }
+        };
+        let ref_count = |blob_id: &str| {
+            let pool = setup.pool.clone();
+            let schema = schema.clone();
+            let id = blob_id.to_string();
+            async move {
+                let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT count(*) FROM {schema}.blob_references WHERE blob_id = $1"
+                )))
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                n
+            }
+        };
+        let trigger_ok = |tok: &str, customer: &str, blob: &BlobRef| {
+            let setup_ref = &setup;
+            let payload = json!({ "customer_id": customer, "document": blob });
+            let tok = tok.to_string();
+            let schema = schema.clone();
+            async move {
+                let (status, body) = setup_ref.trigger(&tok, payload).await;
+                assert_eq!(status, StatusCode::OK);
+                let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(json["accepted"], true, "{json}");
+                let (ext_id,): (String,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT external_id FROM {schema}.commands ORDER BY id DESC LIMIT 1"
+                )))
+                .fetch_one(&setup_ref.pool)
+                .await
+                .unwrap();
+                ext_id
+            }
+        };
+
+        // Case 1: Admin 100-ref mixed page (command_triggered events + command_id refs)
+        // with an active command-scoped private-field grant.
+        let (grantor_mapping, _) = setup
+            .grant_role("batch_grantor", AccessLevel::Read, None, false, &[])
+            .await;
+        let admin_match_ref = upload_plain(b"admin-match").await;
+        for _ in 0..49 {
+            trigger_ok(&emit_priv_cmd_tok, "c1", &admin_match_ref).await;
+        }
+        trigger_ok(&priv_cmd_tok, "c1", &admin_match_ref).await;
+        let granted_cmd_id = trigger_ok(
+            &priv_cmd_tok,
+            &grantor_mapping.role.external_subject,
+            &admin_match_ref,
+        )
+        .await;
+        assert_eq!(ref_count(&admin_match_ref.id).await, 100);
+        let grant = access_control::PrivateFieldGrant {
+            id: generate_token_id(),
+            bounded_context: setup.mapping.bounded_context.clone(),
+            grantor: grantor_mapping.role.clone(),
+            grantee: admin_mapping.role.clone(),
+            event_sequence: None,
+            command_id: Some(granted_cmd_id),
+            field: Some("document".to_string()),
+            status: access_control::TokenStatus::Active,
+            created_at: now(),
+            revoked_at: None,
+        };
+        db::insert_private_field_grant(&setup.pool, &grant)
+            .await
+            .unwrap();
+
+        let admin_deny_ref = upload_plain(b"admin-deny").await;
+        for _ in 0..49 {
+            trigger_ok(&emit_priv_cmd_tok, "c1", &admin_deny_ref).await;
+        }
+        trigger_ok(&priv_cmd_tok, "c1", &admin_deny_ref).await;
+        trigger_ok(&priv_cmd_tok, "c1", &admin_deny_ref).await;
+        assert_eq!(ref_count(&admin_deny_ref.id).await, 100);
+
+        // Case 2: Read/Write 100-ref command-only and mixed (direct event at row 100) pages.
+        let cmd_only_ref = upload_plain(b"cmd-only").await;
+        for _ in 0..100 {
+            trigger_ok(&direct_cmd_tok, "c1", &cmd_only_ref).await;
+        }
+        assert_eq!(ref_count(&cmd_only_ref.id).await, 100);
+
+        let rw_mixed_ref = upload_plain(b"rw-mixed").await;
+        for _ in 0..99 {
+            trigger_ok(&direct_cmd_tok, "c1", &rw_mixed_ref).await;
+        }
+        assert_eq!(
+            setup.file(&filed_tok, "c1", &rw_mixed_ref).await,
+            StatusCode::CREATED
+        );
+        assert_eq!(ref_count(&rw_mixed_ref.id).await, 100);
+
+        // Case 3: EventReadToken 100-ref pages (wrong type, wrong scope, command ref, redacted private field).
+        let tok_match_ref = upload_plain(b"tok-match").await;
+        for i in 0..99 {
+            match i % 4 {
+                0 => assert_eq!(
+                    setup.file(&other_filed_tok, "c1", &tok_match_ref).await,
+                    StatusCode::CREATED
+                ),
+                1 => assert_eq!(
+                    setup.file(&scoped_tok, "c2", &tok_match_ref).await,
+                    StatusCode::CREATED
+                ),
+                2 => {
+                    trigger_ok(&direct_cmd_tok, "c1", &tok_match_ref).await;
+                }
+                _ => assert_eq!(
+                    setup.file(&filed_priv_tok, "c1", &tok_match_ref).await,
+                    StatusCode::CREATED
+                ),
+            }
+        }
+        assert_eq!(
+            setup.file(&scoped_tok, "c1", &tok_match_ref).await,
+            StatusCode::CREATED
+        );
+        assert_eq!(ref_count(&tok_match_ref.id).await, 100);
+
+        let tok_deny_ref = upload_plain(b"tok-deny").await;
+        for i in 0..100 {
+            match i % 4 {
+                0 => assert_eq!(
+                    setup.file(&other_filed_tok, "c1", &tok_deny_ref).await,
+                    StatusCode::CREATED
+                ),
+                1 => assert_eq!(
+                    setup.file(&scoped_tok, "c2", &tok_deny_ref).await,
+                    StatusCode::CREATED
+                ),
+                2 => {
+                    trigger_ok(&direct_cmd_tok, "c1", &tok_deny_ref).await;
+                }
+                _ => assert_eq!(
+                    setup.file(&filed_priv_tok, "c1", &tok_deny_ref).await,
+                    StatusCode::CREATED
+                ),
+            }
+        }
+        assert_eq!(ref_count(&tok_deny_ref.id).await, 100);
+
+        // Case 4: 101-row page-2 match, ascending blob_references.id short-circuit, and duplicate refs.
+        let page2_ref = upload_plain(b"page2-match").await;
+        for _ in 0..100 {
+            assert_eq!(
+                setup.file(&filed_priv_tok, "c1", &page2_ref).await,
+                StatusCode::CREATED
+            );
+        }
+        assert_eq!(
+            setup.file(&filed_tok, "c1", &page2_ref).await,
+            StatusCode::CREATED
+        );
+        assert_eq!(ref_count(&page2_ref.id).await, 101);
+
+        let first_row_ref = upload_plain(b"first-row-match").await;
+        assert_eq!(
+            setup.file(&filed_tok, "c1", &first_row_ref).await,
+            StatusCode::CREATED
+        );
+        for _ in 0..100 {
+            assert_eq!(
+                setup.file(&filed_priv_tok, "c1", &first_row_ref).await,
+                StatusCode::CREATED
+            );
+        }
+        assert_eq!(ref_count(&first_row_ref.id).await, 101);
+
+        let dup_ref = upload_plain(b"dup-refs").await;
+        trigger_ok(&emit_priv_cmd_tok, "c1", &dup_ref).await;
+        let dup_seed: Vec<(Option<i64>, Option<i64>, String)> =
+            db::blob_references(&setup.pool, &setup.bc, &dup_ref.id)
+                .await
+                .unwrap();
+        assert_eq!(dup_seed.len(), 2);
+        for i in 0..98 {
+            let (ev_seq, cmd_id, field) = &dup_seed[i % 2];
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {schema}.blob_references (blob_id, event_sequence, command_id, field) \
+                 VALUES ($1, $2, $3, $4)"
+            )))
+            .bind(&dup_ref.id)
+            .bind(ev_seq)
+            .bind(cmd_id)
+            .bind(field)
+            .execute(&setup.pool)
+            .await
+            .unwrap();
+        }
+        assert_eq!(ref_count(&dup_ref.id).await, 100);
+
+        // Case 5: Sensitive-subject and forgotten-subject denial.
+        let (status, sens_body) = setup
+            .upload(
+                &filed_cust_tok,
+                "?subjectKey=customer&subjectValue=c1",
+                b"sensitive-blob".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let sens_ref = reference(&sens_body);
+        assert_eq!(
+            setup.file(&filed_cust_tok, "c1", &sens_ref).await,
+            StatusCode::CREATED
+        );
+
+        let measure_url = url.clone();
+        let admin_match_id = admin_match_ref.id.clone();
+        let admin_deny_id = admin_deny_ref.id.clone();
+        let cmd_only_id = cmd_only_ref.id.clone();
+        let rw_mixed_id = rw_mixed_ref.id.clone();
+        let tok_match_id = tok_match_ref.id.clone();
+        let tok_deny_id = tok_deny_ref.id.clone();
+        let page2_id = page2_ref.id.clone();
+        let first_row_id = first_row_ref.id.clone();
+        let dup_id = dup_ref.id.clone();
+        let bc_for_measure = setup.bc.clone();
+        let admin_map_m = admin_mapping.clone();
+        let read_map_m = read_mapping.clone();
+        let write_map_m = write_mapping.clone();
+        let scoped_tok_m = scoped_read_token.clone();
+
+        // Measure on an isolated thread and current_thread runtime with its own pool
+        // so Skilj's background tasks (e.g. post-COMMIT pg_notify) cannot emit
+        // unrelated sqlx::query events into the thread-local QueryLog.
+        std::thread::spawn(move || {
+            let measure_rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            measure_rt.block_on(async move {
+                let mpool = db::connect(&measure_url).await.unwrap();
+                let _guard = tracing::dispatcher::set_default(&dispatch);
+
+                let measure_mapping = |id: &str, map: &RoleAccessMapping| {
+                    let log = log.clone();
+                    let mpool = mpool.clone();
+                    let bc = bc_for_measure.clone();
+                    let id = id.to_string();
+                    let map = map.clone();
+                    async move {
+                        log.reset();
+                        let allowed = db::blob_access_for_mapping(&mpool, &bc, &id, &map)
+                            .await
+                            .unwrap();
+                        (allowed, log.snapshot())
+                    }
+                };
+                let measure_token = |id: &str, tok: &access_control::EventReadToken| {
+                    let log = log.clone();
+                    let mpool = mpool.clone();
+                    let bc = bc_for_measure.clone();
+                    let id = id.to_string();
+                    let tok = tok.clone();
+                    async move {
+                        log.reset();
+                        let allowed = db::blob_access_for_token(&mpool, &bc, &id, &tok)
+                            .await
+                            .unwrap();
+                        (allowed, log.snapshot())
+                    }
+                };
+
+                // Measure Case 1: Admin match at row 100 & full-page denial.
+                let (allowed, queries) = measure_mapping(&admin_match_id, &admin_map_m).await;
+                assert!(allowed, "admin should read row-100 granted command ref");
+                assert!(
+                    queries.len() <= 10,
+                    "admin 100-ref match used {} queries (expected <= 10): {queries:#?}",
+                    queries.len()
+                );
+                assert!(
+                    queries
+                        .iter()
+                        .any(|q| q.contains(".events") && q.contains("sequence = ANY($1)")),
+                    "expected batched event query: {queries:#?}"
+                );
+                assert!(
+                    queries
+                        .iter()
+                        .any(|q| q.contains(".commands") && q.contains("id = ANY($1)")),
+                    "expected batched command query: {queries:#?}"
+                );
+
+                let (allowed, queries) = measure_mapping(&admin_deny_id, &admin_map_m).await;
+                assert!(!allowed, "admin must not read ungranted 100-ref page");
+                assert!(
+                    queries.len() <= 10,
+                    "admin 100-ref denial used {} queries (expected <= 10): {queries:#?}",
+                    queries.len()
+                );
+                assert!(
+                    queries
+                        .iter()
+                        .any(|q| q.contains(".events") && q.contains("sequence = ANY($1)")),
+                    "expected batched event query: {queries:#?}"
+                );
+                assert!(
+                    queries
+                        .iter()
+                        .any(|q| q.contains(".commands") && q.contains("id = ANY($1)")),
+                    "expected batched command query: {queries:#?}"
+                );
+
+                // Measure Case 2: Read and Write 100-ref command-only and mixed pages.
+                for (label, role_map) in [("read", &read_map_m), ("write", &write_map_m)] {
+                    let (allowed, queries) = measure_mapping(&cmd_only_id, role_map).await;
+                    assert!(!allowed, "{label} must not read command-only blob");
+                    assert!(
+                        queries.len() <= 10,
+                        "{label} cmd-only 100-ref page used {} queries (expected <= 10): {queries:#?}",
+                        queries.len()
+                    );
+                    assert!(
+                        !queries.iter().any(|q| q.contains(".commands")),
+                        "{label} must issue zero commands queries for command_id refs: {queries:#?}"
+                    );
+
+                    let (allowed, queries) = measure_mapping(&rw_mixed_id, role_map).await;
+                    assert!(allowed, "{label} should read row-100 direct event ref");
+                    assert!(
+                        queries.len() <= 10,
+                        "{label} mixed 100-ref page used {} queries (expected <= 10): {queries:#?}",
+                        queries.len()
+                    );
+                    assert!(
+                        queries
+                            .iter()
+                            .any(|q| q.contains(".events") && q.contains("sequence = ANY($1)")),
+                        "{label} expected batched event query: {queries:#?}"
+                    );
+                    assert!(
+                        !queries.iter().any(|q| q.contains(".commands")),
+                        "{label} must issue zero commands queries for command_id refs: {queries:#?}"
+                    );
+                }
+
+                // Measure Case 3: EventReadToken 100-ref pages.
+                let (allowed, queries) = measure_token(&tok_match_id, &scoped_tok_m).await;
+                assert!(allowed, "scoped token should read row-100 matching event");
+                assert!(
+                    queries.len() <= 10,
+                    "token 100-ref match used {} queries (expected <= 10): {queries:#?}",
+                    queries.len()
+                );
+                assert!(
+                    queries
+                        .iter()
+                        .any(|q| q.contains(".events") && q.contains("sequence = ANY($1)")),
+                    "token expected batched event query: {queries:#?}"
+                );
+                assert!(
+                    !queries.iter().any(|q| q.contains(".commands")),
+                    "token must issue zero commands queries: {queries:#?}"
+                );
+
+                let (allowed, queries) = measure_token(&tok_deny_id, &scoped_tok_m).await;
+                assert!(!allowed, "scoped token must not read non-matching 100-ref page");
+                assert!(
+                    queries.len() <= 10,
+                    "token 100-ref denial used {} queries (expected <= 10): {queries:#?}",
+                    queries.len()
+                );
+                assert!(
+                    queries
+                        .iter()
+                        .any(|q| q.contains(".events") && q.contains("sequence = ANY($1)")),
+                    "token expected batched event query: {queries:#?}"
+                );
+                assert!(
+                    !queries.iter().any(|q| q.contains(".commands")),
+                    "token must issue zero commands queries: {queries:#?}"
+                );
+
+                // Measure Case 4: 101-row page-2 match, ascending id short-circuit, and duplicate refs.
+                let (allowed, queries) = measure_mapping(&page2_id, &admin_map_m).await;
+                assert!(allowed, "row 101 match on page 2 must be found");
+                let ref_page_queries = queries
+                    .iter()
+                    .filter(|q| q.contains(".blob_references") && q.contains("ORDER BY id"))
+                    .count();
+                assert_eq!(
+                    ref_page_queries, 2,
+                    "expected exactly 2 ascending blob_references page queries: {queries:#?}"
+                );
+                assert!(
+                    queries.len() <= 20,
+                    "101-row page-2 match used {} queries: {queries:#?}",
+                    queries.len()
+                );
+
+                let (allowed, queries) = measure_mapping(&first_row_id, &admin_map_m).await;
+                assert!(allowed, "row 1 match on page 1 must be found");
+                let ref_page_queries = queries
+                    .iter()
+                    .filter(|q| q.contains(".blob_references") && q.contains("ORDER BY id"))
+                    .count();
+                assert_eq!(
+                    ref_page_queries, 1,
+                    "ascending id order must short-circuit on page 1 without fetching page 2: {queries:#?}"
+                );
+
+                let (allowed, queries) = measure_mapping(&dup_id, &admin_map_m).await;
+                assert!(!allowed, "duplicate ungranted refs must remain denied");
+                assert!(
+                    queries.len() <= 10,
+                    "duplicate 100-ref page used {} queries: {queries:#?}",
+                    queries.len()
+                );
+            });
+        })
+        .join()
+        .unwrap();
+
+        // REST parity for Cases 1-3.
+        let (status, body) = setup.download(&admin_jwt, &admin_match_ref.id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"admin-match");
+        let (status, body) = setup.download(&admin_jwt, &admin_deny_ref.id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(error_code(&body), "blob_not_found");
+
+        for jwt in [&read_jwt, &write_jwt] {
+            assert_eq!(
+                setup.download(jwt, &cmd_only_ref.id).await.0,
+                StatusCode::NOT_FOUND
+            );
+            let (status, body) = setup.download(jwt, &rw_mixed_ref.id).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, b"rw-mixed");
+        }
+
+        let (status, body) = setup.download(&scoped_read_secret, &tok_match_ref.id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"tok-match");
+        let (status, body) = setup.download(&scoped_read_secret, &tok_deny_ref.id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(error_code(&body), "blob_not_found");
+
+        // Case 5: Sensitive-subject and forgotten-subject denial parity.
+        assert!(!db::blob_access_for_mapping(
+            &setup.pool,
+            &setup.bc,
+            &sens_ref.id,
+            &admin_mapping
+        )
+        .await
+        .unwrap());
+        assert_eq!(setup.download(&admin_jwt, &sens_ref.id).await.0, StatusCode::NOT_FOUND);
+        assert!(!db::blob_access_for_token(
+            &setup.pool,
+            &setup.bc,
+            &sens_ref.id,
+            &sens_read_token
+        )
+        .await
+        .unwrap());
+        assert_eq!(
+            setup.download(&sens_read_secret, &sens_ref.id).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert!(db::blob_access_for_mapping(
+            &setup.pool,
+            &setup.bc,
+            &sens_ref.id,
+            &sens_admin_mapping
+        )
+        .await
+        .unwrap());
+        let (status, body) = setup.download(&sens_admin_jwt, &sens_ref.id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"sensitive-blob");
+
+        let erased = db::forget_subject_in_blobs(&setup.pool, &setup.bc, "customer", "c1", now())
+            .await
+            .unwrap();
+        assert_eq!(erased, 1);
+        assert!(db::read_blob(
+            &setup.pool,
+            &store(&setup),
+            &setup.bc,
+            &sens_ref.id,
+            Some(&key_service()),
+        )
+        .await
+        .unwrap()
+        .is_none());
+        let (status, body) = setup.download(&sens_admin_jwt, &sens_ref.id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(error_code(&body), "blob_not_found");
+
+        setup.shutdown().await;
+    });
+}
+
+/// Issue #276 (CONC-1): `blob_access_for_mapping` and `blob_access_for_token`
+/// release their pooled connection between pages and before rendering, so a
+/// multi-page scan (201 references, match on page 3) completes cleanly on a
+/// `max_connections(1)` pool alongside concurrent callers.
+#[test]
+fn blob_access_releases_connection_between_pages() {
+    runtime().block_on(async {
+        let Some(url) = skilj_test_support::database_url("skilj_blob_access_multipage_test").await
+        else {
+            return;
+        };
+        let pool = match db::connect(&url).await {
+            Ok(pool) => pool,
+            Err(e) => {
+                eprintln!("skipping: connecting to PostgreSQL failed: {e}");
+                return;
+            }
+        };
+        db::migrate(&pool)
+            .await
+            .expect("a migration failing is the code under test failing, never a skip");
+
+        let jwks_url = serve_jwks().await;
+        let external_subject = unique_name("multipage_reconcile");
+        let role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: external_subject.clone(),
+            name: "Reconciliation Role".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: now(),
+            revoked_at: None,
+        };
+        db::insert_role(&pool, &role).await.unwrap();
+        let bc_name = unique_name("multipagefiles");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        db::insert_bounded_context(&pool, &bc).await.unwrap();
+        let mapping = RoleAccessMapping {
+            role,
+            bounded_context: bc,
+            level: AccessLevel::Admin,
+            can_read_sensitive: false,
+            scope: None,
+            capabilities: Default::default(),
+            delegable: Default::default(),
+            status: RoleStatus::Active,
+            created_at: now(),
+            revoked_at: None,
+        };
+        db::insert_role_access_mapping(&pool, &mapping)
+            .await
+            .unwrap();
+        let (skilj, _) = Skilj::builder(url.clone())
+            .identity_provider(idp(&jwks_url))
+            .pool_options(db::PgPoolOptions::new().max_connections(2))
+            .concurrent_index_interval(None)
+            .key_service(key_service())
+            .bounded_context(bc_name.clone())
+            .event_type::<Filed>()
+            .event_type::<FiledPrivately>()
+            .reconciliation_role(external_subject)
+            .build()
+            .await
+            .unwrap();
+        let setup = Setup {
+            skilj,
+            pool,
+            bc: bc_name,
+            mapping,
+        };
+        let schema = format!("\"bc_{}\"", setup.bc);
+        let filed_tok = setup.writer("Filed").await;
+        let filed_priv_tok = setup.writer("FiledPrivately").await;
+        let read_secret = setup.reader("Filed", None).await;
+        let read_id = read_secret.split('.').next().unwrap();
+        let read_token = db::get_event_read_token(&setup.pool, read_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let (read_mapping, _) = setup
+            .grant_role("multipage_read", AccessLevel::Read, None, false, &[])
+            .await;
+
+        let (status, body) = setup.upload(&filed_tok, "", b"page3-blob".to_vec()).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let blob_ref = reference(&body);
+        assert_eq!(
+            setup.file(&filed_priv_tok, "c1", &blob_ref).await,
+            StatusCode::CREATED
+        );
+        let seed_refs = db::blob_references(&setup.pool, &setup.bc, &blob_ref.id)
+            .await
+            .unwrap();
+        let (priv_seq, _, priv_field) = &seed_refs[0];
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.blob_references (blob_id, event_sequence, command_id, field) \
+             SELECT $1, $2, NULL, $3 FROM generate_series(1, 199)"
+        )))
+        .bind(&blob_ref.id)
+        .bind(priv_seq)
+        .bind(priv_field)
+        .execute(&setup.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            setup.file(&filed_tok, "c1", &blob_ref).await,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            db::blob_references(&setup.pool, &setup.bc, &blob_ref.id)
+                .await
+                .unwrap()
+                .len(),
+            201
+        );
+
+        let single_pool = db::connect_with(
+            &url,
+            db::PgPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(std::time::Duration::from_secs(5)),
+        )
+        .await
+        .unwrap();
+        let (map_res, tok_res, ping_res) = tokio::join!(
+            db::blob_access_for_mapping(&single_pool, &setup.bc, &blob_ref.id, &read_mapping),
+            db::blob_access_for_token(&single_pool, &setup.bc, &blob_ref.id, &read_token),
+            sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&single_pool),
+        );
+        assert!(map_res.unwrap(), "mapping should match on page 3");
+        assert!(tok_res.unwrap(), "token should match on page 3");
+        assert_eq!(ping_res.unwrap(), 1);
+        single_pool.close().await;
+
+        setup.shutdown().await;
+    });
+}

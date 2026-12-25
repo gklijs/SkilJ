@@ -350,9 +350,9 @@ pub(super) fn hydrated_bounded_context(
     Ok(bounded_context_from_row(own, role("r")?, template))
 }
 
-#[tracing::instrument(skip_all, fields(name = %name))]
-pub async fn get_bounded_context(
-    pool: &Pool,
+/// [`get_bounded_context`] over an already-acquired connection or executor.
+pub(super) async fn get_bounded_context_with_conn(
+    executor: impl sqlx::PgExecutor<'_>,
     name: &str,
 ) -> crate::error::Result<Option<BoundedContext>> {
     // Its role and template in the same statement (docs/architecture.md
@@ -363,9 +363,17 @@ pub async fn get_bounded_context(
         hydrated_bounded_context_columns()
     )))
     .bind(name)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     row.as_ref().map(hydrated_bounded_context).transpose()
+}
+
+#[tracing::instrument(skip_all, fields(name = %name))]
+pub async fn get_bounded_context(
+    pool: &Pool,
+    name: &str,
+) -> crate::error::Result<Option<BoundedContext>> {
+    get_bounded_context_with_conn(pool, name).await
 }
 
 /// Every `BoundedContext` this engine currently knows of - the

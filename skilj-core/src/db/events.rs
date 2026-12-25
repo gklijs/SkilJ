@@ -1300,6 +1300,20 @@ pub(super) async fn events_from_rows(
     rows: Vec<EventRowAnyType>,
     known_event_types: Option<&std::collections::HashMap<String, EventType>>,
 ) -> crate::error::Result<Vec<Event>> {
+    let (events, _) = hydrate_events_with_commands(conn, bc, rows, known_event_types, &[]).await?;
+    Ok(events)
+}
+
+/// [`events_from_rows`] returning the hydrated `commands` map alongside the
+/// events, and merging `extra_command_ids` into the single batched
+/// `get_commands_by_ids_with_bc` lookup (even when `rows` is empty).
+pub(super) async fn hydrate_events_with_commands(
+    conn: &mut sqlx::PgConnection,
+    bc: &BoundedContext,
+    rows: Vec<EventRowAnyType>,
+    known_event_types: Option<&std::collections::HashMap<String, EventType>>,
+    extra_command_ids: &[i64],
+) -> crate::error::Result<(Vec<Event>, std::collections::HashMap<i64, Command>)> {
     let row_count = rows.len();
     let row_loop_started = std::time::Instant::now();
 
@@ -1359,6 +1373,11 @@ pub(super) async fn events_from_rows(
                     command_ids.push(id);
                 }
             }
+        }
+    }
+    for id in extra_command_ids {
+        if !command_ids.contains(id) {
+            command_ids.push(*id);
         }
     }
     let commands_by_id = get_commands_by_ids_with_bc(conn, bc, &command_ids).await?;
@@ -1427,7 +1446,50 @@ pub(super) async fn events_from_rows(
         origin_lookup_us = origin_lookup_elapsed.as_micros(),
         "event rows resolved"
     );
-    Ok(events)
+    Ok((events, commands_by_id))
+}
+
+/// Loads `event_sequences` and merges their `command_triggered` origin IDs
+/// with `extra_command_ids` into a single `commands` lookup on `conn`,
+/// returning both maps keyed by sequence and row ID. Mirrors
+/// [`list_events_by_sequences`] by treating `42P01` on `{schema}.events` as
+/// no event rows.
+pub(super) async fn load_events_and_commands_by_ids_with_bc(
+    conn: &mut sqlx::PgConnection,
+    bc: &BoundedContext,
+    event_sequences: &[i64],
+    extra_command_ids: &[i64],
+) -> crate::error::Result<(
+    std::collections::HashMap<i64, Event>,
+    std::collections::HashMap<i64, Command>,
+)> {
+    let rows: Vec<EventRowAnyType> = if event_sequences.is_empty() {
+        Vec::new()
+    } else {
+        let schema = schema_ident(&bc.name);
+        match sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {EVENT_ANY_TYPE_COLUMNS} FROM {schema}.events \
+             WHERE sequence = ANY($1) ORDER BY sequence"
+        )))
+        .bind(event_sequences)
+        .fetch_all(&mut *conn)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("42P01") => Vec::new(),
+            Err(e) => return Err(e.into()),
+        }
+    };
+    if rows.is_empty() && extra_command_ids.is_empty() {
+        return Ok((
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        ));
+    }
+    let (events, commands) =
+        hydrate_events_with_commands(conn, bc, rows, None, extra_command_ids).await?;
+    let events_by_seq = events.into_iter().map(|e| (e.sequence, e)).collect();
+    Ok((events_by_seq, commands))
 }
 
 /// One `Event` by its own `sequence` - `InspectEvent`'s own lookup key
