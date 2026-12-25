@@ -2,30 +2,30 @@
 //! behind the `mcp` feature: what an agent debugging a rejected command
 //! asks, answered with the application's registered types.
 //!
-//! [`run`](crate::mcp::run) is what an application's `mcp` binary calls (the template's
+//! [`crate::mcp::run`] is what an application's `mcp` binary calls (the template's
 //! `src/bin/mcp.rs`), as its `doctor` binary calls [`crate::doctor::run`].
 //! It speaks MCP on standard input and output and offers skilj-mcp's
 //! shared tools - [`LIST_BOUNDED_CONTEXTS`](skilj_mcp::tools::LIST_BOUNDED_CONTEXTS), [`DESCRIBE_BOUNDED_CONTEXT`](skilj_mcp::tools::DESCRIBE_BOUNDED_CONTEXT),
 //! [`READ_EVENTS`](skilj_mcp::tools::READ_EVENTS) - and three of its own:
 //!
-//! - [`COMMAND_HISTORY`](skilj_mcp::tools::COMMAND_HISTORY): the events a command would be decided on, read
+//! - [`skilj_mcp::tools::COMMAND_HISTORY`]: the events a command would be decided on, read
 //!   with the registered `consistency_query()` (or the default query, one
 //!   item per tag mapping, for a command type that declares none), its
 //!   snapshot and its blind tags;
-//! - [`REPLAY_COMMAND`](skilj_mcp::tools::REPLAY_COMMAND): `decide()` replayed on that history through
+//! - [`skilj_mcp::tools::REPLAY_COMMAND`]: `decide()` replayed on that history through
 //!   `skilj_core::db::dry_run_command`, which writes nothing - refused when
 //!   the command type or an event of the history declares a sensitive
 //!   field, since nothing is decrypted here;
-//! - [`RECONCILIATION_STATE`](skilj_mcp::tools::RECONCILIATION_STATE): [`SkiljBuilder::doctor`](crate::SkiljBuilder::doctor)'s findings, a
+//! - [`skilj_mcp::tools::RECONCILIATION_STATE`]: [`SkiljBuilder::doctor`](crate::SkiljBuilder::doctor)'s findings, a
 //!   preview of what startup would register, skip or refuse now - not a
 //!   record of what the running instance did.
 //!
 //! Every connection is read-only (`default_transaction_read_only`), and the
 //! builder is configured with [`Setup::doctor`](crate::dev::Setup::doctor),
 //! which creates nothing. No event or command payload is decrypted:
-//! [`COMMAND_HISTORY`](skilj_mcp::tools::COMMAND_HISTORY) and
-//! [`REPLAY_COMMAND`](skilj_mcp::tools::REPLAY_COMMAND) read and decide with
-//! no key service. [`RECONCILIATION_STATE`](skilj_mcp::tools::RECONCILIATION_STATE)
+//! [`skilj_mcp::tools::COMMAND_HISTORY`] and
+//! [`skilj_mcp::tools::REPLAY_COMMAND`] read and decide with
+//! no key service. [`skilj_mcp::tools::RECONCILIATION_STATE`]
 //! runs the doctor's checks with the application's configuration: when
 //! `configure` sets a key provider, the doctor's data-key check unwraps a
 //! few of the newest stored data keys with it, to tell whether it is the key

@@ -17,7 +17,7 @@
 //! **A start never stops a server it didn't start** (docs/architecture.md
 //! §259). A start that fails because a server already runs on the data
 //! directory - another process's, or one a killed process left behind -
-//! fails with [`Error::InUse`](crate::local::Error::InUse), whose message
+//! fails with [`crate::local::Error::InUse`], whose message
 //! gives the command that stops it, and leaves it running. A start that
 //! fails before its server runs removes the data directory, with `cleanup`,
 //! only when that start created and initialized it itself; once its server
@@ -27,7 +27,7 @@
 //! while the system backend (as root) keeps its files.
 //! Starts on one data directory take turns (`start_existing` too), and so
 //! does a `cleanup` shutdown: each holds an exclusive lock on
-//! [`lock_file`](crate::local::lock_file) - a start from before it looks at
+//! [`crate::local::lock_file`] - a start from before it looks at
 //! the directory until it has started or cleaned up, a `cleanup` shutdown
 //! from before it stops the server until it has removed the files - so
 //! none acts on a cluster another is still making or removing. The lock
@@ -49,11 +49,11 @@
 //! release it finds, so a new machine or a cleared install cache could
 //! fetch a newer major and fail to start on existing data. So the embedded
 //! backend reads the data directory's `PG_VERSION` and runs one exact
-//! release of that major: 19.0.0 ([`postgres_version`](crate::local::postgres_version))
+//! release of that major: 19.0.0 ([`crate::local::postgres_version`])
 //! for a new data directory and for one 19 created, 18.6.0 for one an
 //! earlier release created on 18 (an upstream bug in 18.6.1,
 //! docs/architecture.md §224). Any other major is refused with
-//! [`Error::UnsupportedPostgresMajor`](crate::local::Error::UnsupportedPostgresMajor).
+//! [`crate::local::Error::UnsupportedPostgresMajor`].
 //! Moving a data directory to a newer major is a deliberate
 //! dump-and-restore (docs/postgres-compatibility.md), never something a
 //! start or a dependency update does. As root, local mode runs the

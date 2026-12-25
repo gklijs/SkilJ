@@ -2857,8 +2857,36 @@ fn the_doubt_type_names_are_reserved() {
 #[test]
 fn snapshot_retraction_refold_is_single_write() {
     runtime().block_on(async {
-        let Some(crm) = crm().await else {
+        let Some((database_url, pool)) = test_db().await else {
             return;
+        };
+        let (bc, subject) = bounded_context(&pool).await;
+        // Register the snapshots on a short-lived Skilj and shut it down
+        // before any event exists, so crm.skilj's background "snapshots" task
+        // has an empty dispatcher and its t = 0 tick cannot race pool1's
+        // catch_up_snapshots calls below.
+        let (snapshot_skilj, _) = builder(&database_url, &bc, &subject)
+            .retractions()
+            .snapshot::<ClaimCount>()
+            .snapshot::<PartitionedClaimCount>()
+            .build()
+            .await
+            .unwrap();
+        let dispatcher = snapshot_skilj.snapshot_dispatcher();
+        snapshot_skilj
+            .shutdown(std::time::Duration::from_secs(10))
+            .await;
+
+        let (skilj, _) = builder(&database_url, &bc, &subject)
+            .retractions()
+            .build()
+            .await
+            .unwrap();
+        let crm = Crm {
+            skilj,
+            pool,
+            bc,
+            cache: EventCache::new(1000),
         };
         let pool1 = db::PgPoolOptions::new()
             .max_connections(1)
@@ -2888,7 +2916,7 @@ fn snapshot_retraction_refold_is_single_write() {
         let (customer, positions) = crm.customer_with_claims(2).await;
         // 2 snapshots (ClaimCount + PartitionedClaimCount) -> 2 inserts, 0 updates.
         let before = snap_stats().await;
-        db::catch_up_snapshots(&pool1, &crm.bc, &*crm.skilj.snapshot_dispatcher())
+        db::catch_up_snapshots(&pool1, &crm.bc, &*dispatcher)
             .await
             .unwrap();
         let after = snap_stats().await;
@@ -2897,7 +2925,7 @@ fn snapshot_retraction_refold_is_single_write() {
         // Retract claim 1 and refold -> 0 inserts, 2 updates (1 per snapshot row).
         assert_eq!(crm.retract(positions[1]).await, "accepted");
         let before = snap_stats().await;
-        db::catch_up_snapshots(&pool1, &crm.bc, &*crm.skilj.snapshot_dispatcher())
+        db::catch_up_snapshots(&pool1, &crm.bc, &*dispatcher)
             .await
             .unwrap();
         let after = snap_stats().await;
