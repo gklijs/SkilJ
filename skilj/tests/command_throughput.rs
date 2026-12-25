@@ -139,7 +139,7 @@ impl BatchStats {
         serde_json::json!({
             "batches": sorted.len(),
             "sum_us": sum,
-            "sum_us_per_command": (self.commands > 0).then(|| sum as f64 / self.commands as f64),
+            "sum_us_per_command": (self.commands > 0).then_some(sum as f64 / self.commands as f64),
             "p50_us": pct(0.50),
             "p99_us": pct(0.99),
         })

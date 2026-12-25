@@ -70,13 +70,14 @@ async fn test_db() -> Option<(String, Pool)> {
 }
 
 async fn connect_and_migrate(database_url: &str, label: &str) -> Option<Pool> {
-    let pool = match db::connect(database_url).await {
-        Ok(pool) => pool,
-        Err(e) => {
-            eprintln!("skipping: connecting to {label} failed: {e}");
-            return None;
-        }
-    };
+    let pool =
+        match db::connect_with(database_url, db::PgPoolOptions::new().max_connections(4)).await {
+            Ok(pool) => pool,
+            Err(e) => {
+                eprintln!("skipping: connecting to {label} failed: {e}");
+                return None;
+            }
+        };
     db::migrate(&pool)
         .await
         .expect("a migration failing is the code under test failing, never a skip");
@@ -150,6 +151,7 @@ async fn setup() -> (Skilj, String, Pool, String) {
         .unwrap();
 
     let (skilj, report) = Skilj::builder(database_url)
+        .pool_options(db::PgPoolOptions::new().max_connections(3))
         .bounded_context(bc_name.clone())
         .event_type::<OrderPlaced>()
         .reconciliation_role(external_subject)
@@ -226,6 +228,8 @@ fn omitting_dedupe_creates_an_event_and_reports_no_redelivery() {
         assert_eq!(status, StatusCode::CREATED);
         assert!(body["sequence"].is_i64());
         assert_eq!(body["redelivered"], false);
+        drop(router);
+        skilj.shutdown(std::time::Duration::from_secs(5)).await;
     });
 }
 
@@ -267,6 +271,8 @@ fn a_redelivered_message_is_accepted_but_creates_nothing() {
             1,
             "the redelivery must not have created a second event"
         );
+        drop(router);
+        skilj.shutdown(std::time::Duration::from_secs(5)).await;
     });
 }
 
@@ -370,6 +376,8 @@ fn an_external_event_batch_answers_each_event_in_order() {
         let (status, body) = submit(&router, &credential, "A", Some(("orders-topic:0", 1))).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(body["redelivered"], true);
+        drop(router);
+        skilj.shutdown(std::time::Duration::from_secs(5)).await;
     });
 }
 
@@ -401,6 +409,8 @@ fn an_external_event_batch_over_the_limit_is_refused_whole() {
             .await
             .unwrap()
             .is_empty());
+        drop(router);
+        skilj.shutdown(std::time::Duration::from_secs(5)).await;
     });
 }
 
@@ -461,6 +471,8 @@ fn an_external_event_batch_can_stop_at_its_first_failure() {
                 .len(),
             2
         );
+        drop(router);
+        skilj.shutdown(std::time::Duration::from_secs(5)).await;
     });
 }
 
@@ -477,7 +489,8 @@ fn the_bridges_batch_client_counts_what_the_external_route_got_done() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let router = skilj.rest_router();
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let serve_handle =
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let mapping = skilj_bridge::InboundMapping {
             blobs: None,
             credential,
@@ -522,6 +535,9 @@ fn the_bridges_batch_client_counts_what_the_external_route_got_done() {
                 .len(),
             1
         );
+        serve_handle.abort();
+        let _ = serve_handle.await;
+        skilj.shutdown(std::time::Duration::from_secs(5)).await;
     });
 }
 
@@ -638,6 +654,7 @@ async fn setup_rich() -> (
     );
 
     let (skilj, report) = Skilj::builder(database_url)
+        .pool_options(db::PgPoolOptions::new().max_connections(3))
         .bounded_context(bc_name.clone())
         .event_type::<RichExternalEvent>()
         .blind_tag::<ExternalEmail>()
@@ -958,6 +975,8 @@ fn external_batch_set_write_aggregates_watermarks_and_dedupes_keys() {
         let expected: Vec<i64> = (0..events.len() as i64).map(|i| sequences[0] + i).collect();
         assert_eq!(sequences, expected, "sequences must remain gapless");
         assert_eq!(events.len(), 9);
+        drop(router);
+        skilj.shutdown(std::time::Duration::from_secs(5)).await;
     });
 }
 
@@ -1283,6 +1302,8 @@ fn external_batch_set_write_validates_blobs_encryption_blind_tags_and_stop_on_fa
         .await
         .unwrap();
         assert_eq!(op4_state, "pending");
+        drop(router);
+        skilj.shutdown(std::time::Duration::from_secs(5)).await;
     });
 }
 
@@ -1306,7 +1327,8 @@ fn external_batch_set_write_falls_back_on_db_or_sync_projection_error() {
         let Some((database_url, pool)) = test_db().await else {
             return;
         };
-        let (_skilj, _credential, pool_setup, bc_name) = setup().await;
+        let (skilj_setup, _credential, pool_setup, bc_name) = setup().await;
+        skilj_setup.shutdown(std::time::Duration::from_secs(5)).await;
         let schema = format!("\"bc_{bc_name}\"");
         let et = db::get_event_type(&pool_setup, &bc_name, "OrderPlaced")
             .await
