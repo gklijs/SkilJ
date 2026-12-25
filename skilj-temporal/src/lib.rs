@@ -310,12 +310,23 @@ pub async fn poll_once(
     .await
 }
 
-/// One mapping's events served but not yet acknowledged, and the database
-/// epoch they were served in - sent back with each acknowledgement
-/// (docs/architecture.md §176).
+/// Contiguous handled events at the head of a mapping's consumed page that
+/// have not yet been acknowledged together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnackedRun {
+    head: i64,
+    last: i64,
+    count: usize,
+}
+
+/// One mapping's events served but not yet acknowledged, any contiguous
+/// handled run waiting to be acknowledged together, and the database epoch
+/// they were served in - sent back with each acknowledgement
+/// (docs/architecture.md §176, §280).
 #[derive(Default)]
 struct Pending {
     events: std::collections::VecDeque<ConsumedEvent>,
+    unacked: Option<UnackedRun>,
     epoch: Option<String>,
 }
 
@@ -331,6 +342,133 @@ struct HeadRetryState {
     next_attempt_at: std::time::Instant,
 }
 
+trait EventDispatcher {
+    async fn dispatch(
+        &mut self,
+        workflow_id: &str,
+        action: &MappingAction,
+        event: &ConsumedEvent,
+        bounded_context: &str,
+    ) -> Result<(), BridgeError>;
+}
+
+struct TemporalDispatcher<'a>(&'a Client);
+
+impl EventDispatcher for TemporalDispatcher<'_> {
+    async fn dispatch(
+        &mut self,
+        workflow_id: &str,
+        action: &MappingAction,
+        event: &ConsumedEvent,
+        bounded_context: &str,
+    ) -> Result<(), BridgeError> {
+        dispatch(self.0, workflow_id, action, event, bounded_context).await
+    }
+}
+
+/// Whether skilj refused an acknowledgement because another consumer sharing
+/// the read token already advanced the read cursor past `sequence`
+/// (`409 acknowledgement_regresses`, docs/architecture.md §75, §280).
+fn is_acknowledgement_regresses(error: &skilj_bridge::SkiljError) -> bool {
+    match error {
+        skilj_bridge::SkiljError::SkiljStatus { status, body } => {
+            *status == reqwest::StatusCode::CONFLICT
+                && serde_json::from_str::<serde_json::Value>(body)
+                    .ok()
+                    .and_then(|value| value.get("code")?.as_str().map(str::to_string))
+                    .as_deref()
+                    == Some("acknowledgement_regresses")
+        }
+        _ => false,
+    }
+}
+
+/// Flushes `pending.unacked` with a single `POST /v1/events/consume/ack`.
+///
+/// Returns `Ok(true)` when there was nothing to flush or the acknowledgement
+/// succeeded. Returns `Ok(false)` on `409 epoch_changed` or
+/// `409 acknowledgement_regresses` after clearing `pending` and `retry_state`.
+/// Other errors leave `pending` and `retry_state` intact so the next cycle
+/// retries only the acknowledgement without re-dispatching already-handled
+/// events or charging `HeadRetryState`.
+async fn flush_unacked(
+    http: &reqwest::Client,
+    skilj_base_url: &str,
+    mapping: &EventTypeMapping,
+    pending: &mut Pending,
+    retry_state: Option<&mut Option<HeadRetryState>>,
+    worked_through: &mut usize,
+) -> Result<bool, BridgeError> {
+    let Some(run) = pending.unacked else {
+        return Ok(true);
+    };
+    match skilj_bridge::ack(
+        http,
+        skilj_base_url,
+        &mapping.credential,
+        run.last,
+        pending.epoch.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => {
+            *worked_through += run.count;
+            pending.unacked = None;
+            if pending.events.is_empty() {
+                pending.epoch = None;
+            }
+            Ok(true)
+        }
+        // docs/architecture.md §176: served before a failover or restore.
+        // The rest of the batch is stale too; the next consume serves from
+        // the read cursor as the new history has it - nothing skipped there,
+        // at-least-once as before.
+        Err(e) if e.is_epoch_changed() => {
+            tracing::error!(
+                event_type = %mapping.event_type,
+                first_sequence = run.head,
+                last_sequence = run.last,
+                error = %e,
+                "the database's epoch changed (a failover or restore) since these events \
+                 were consumed - dropping them unacknowledged and consuming again. Workflows \
+                 already started or signalled from them may refer to events that no longer \
+                 exist"
+            );
+            pending.events.clear();
+            pending.unacked = None;
+            pending.epoch = None;
+            if let Some(state) = retry_state {
+                *state = None;
+            }
+            Ok(false)
+        }
+        // docs/architecture.md §75, §280: another consumer sharing this read
+        // token received an overlapping batch after `read_cursor_checkout_lease`
+        // expired and already acknowledged past `run.last`. Retrying this
+        // stale acknowledgement can never succeed, so drop the superseded
+        // batch and resync from the shared read cursor on the next consume.
+        Err(e) if is_acknowledgement_regresses(&e) => {
+            tracing::warn!(
+                event_type = %mapping.event_type,
+                first_sequence = run.head,
+                last_sequence = run.last,
+                error = %e,
+                "another consumer already acknowledged past this batch after its checkout \
+                 lease expired - dropping the superseded batch and consuming again from the \
+                 shared read cursor"
+            );
+            pending.events.clear();
+            pending.unacked = None;
+            pending.epoch = None;
+            if let Some(state) = retry_state {
+                *state = None;
+            }
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// [`poll_once`] with a buffer of events already served but not yet
 /// acknowledged (docs/architecture.md §99). A manual-ack consume claims
 /// what it serves for `read_cursor_checkout_lease` (five minutes by
@@ -339,15 +477,31 @@ struct HeadRetryState {
 /// sharing a token never both get them. So a caller whose dispatch fails
 /// must keep the events and retry them itself - consuming again would
 /// wait out the lease. When `pending` is empty this consumes into it;
-/// either way it then dispatches and acknowledges from the front, and an
-/// error leaves the failing event and everything after it in `pending`
-/// for the next call. Returns how many events it worked through.
+/// either way it dispatches from the front and coalesces contiguous
+/// handled events (successful dispatches, `NoCorrelationTag` skips, and
+/// events skipped once a bounded `RetryPolicy` is exhausted) into a
+/// single `POST /v1/events/consume/ack` at the end of `pending.events` and
+/// ahead of a non-exhausted dispatch failure or backoff boundary
+/// (docs/architecture.md §280). Coalescing holds the checkout lease across
+/// the full page's dispatch rather than a single event; if a slow page
+/// outlasts the lease and a second consumer sharing the token processes
+/// overlapping events and advances the cursor, Temporal deduplicates the
+/// redelivered `Start` (`UseExisting`/`RejectDuplicate`) and `Signal`
+/// (`request_id`) calls, and a `409 acknowledgement_regresses` reply clears
+/// `pending` and `HeadRetryState` so the lagging consumer resyncs instead
+/// of wedging. A transient acknowledgement failure leaves
+/// `pending.unacked`, any remaining `pending.events`, and `pending.epoch`
+/// intact without re-dispatching handled events or charging
+/// `HeadRetryState`; a `409 epoch_changed` clears `pending` and
+/// `HeadRetryState` without acknowledging again and returns
+/// `Ok(worked_through)`.
 ///
 /// With `retry`, a failed dispatch is counted against the event at the
 /// front (docs/architecture.md §147): once the policy is exhausted the
-/// event is logged, acknowledged and skipped, rather than blocking every
-/// event behind it forever - a `Signal` for a workflow that has already
-/// completed fails the same way on every attempt.
+/// event is logged, included in the coalesced acknowledgement, and
+/// skipped, rather than blocking every event behind it forever - a
+/// `Signal` for a workflow that has already completed fails the same way
+/// on every attempt.
 async fn poll_with_pending(
     http: &reqwest::Client,
     skilj_base_url: &str,
@@ -355,8 +509,50 @@ async fn poll_with_pending(
     bounded_context: &str,
     mapping: &EventTypeMapping,
     pending: &mut Pending,
-    mut retry: Option<(&skilj_retry::RetryPolicy, &mut Option<HeadRetryState>)>,
+    retry: Option<(&skilj_retry::RetryPolicy, &mut Option<HeadRetryState>)>,
 ) -> Result<usize, BridgeError> {
+    poll_with_pending_using(
+        http,
+        skilj_base_url,
+        bounded_context,
+        mapping,
+        pending,
+        retry,
+        &mut TemporalDispatcher(temporal),
+    )
+    .await
+}
+
+async fn poll_with_pending_using(
+    http: &reqwest::Client,
+    skilj_base_url: &str,
+    bounded_context: &str,
+    mapping: &EventTypeMapping,
+    pending: &mut Pending,
+    mut retry: Option<(&skilj_retry::RetryPolicy, &mut Option<HeadRetryState>)>,
+    dispatcher: &mut impl EventDispatcher,
+) -> Result<usize, BridgeError> {
+    let mut worked_through = 0;
+    if pending.unacked.is_some() {
+        let flushed_was_tail = pending.events.is_empty();
+        let retry_state = retry.as_mut().map(|(_, state)| &mut **state);
+        if !flush_unacked(
+            http,
+            skilj_base_url,
+            mapping,
+            pending,
+            retry_state,
+            &mut worked_through,
+        )
+        .await?
+        {
+            return Ok(worked_through);
+        }
+        if flushed_was_tail {
+            return Ok(worked_through);
+        }
+    }
+
     if pending.events.is_empty() {
         let consumed = skilj_bridge::consume(
             http,
@@ -365,54 +561,77 @@ async fn poll_with_pending(
             &mapping.event_type,
         )
         .await?;
-        pending.epoch = consumed.epoch;
-        pending
+        pending.events = consumed
             .events
-            .extend(consumed.events.into_iter().map(ConsumedEvent::from));
+            .into_iter()
+            .map(ConsumedEvent::from)
+            .collect();
+        pending.epoch = if pending.events.is_empty() {
+            None
+        } else {
+            consumed.epoch
+        };
     }
 
-    let mut worked_through = 0;
     while let Some(event) = pending.events.front() {
+        let sequence = event.sequence;
+        let event_type = event.event_type.as_str();
         match correlation_workflow_id(bounded_context, &mapping.correlation_tag_key, &event.tags) {
             Some(workflow_id) => {
-                let dispatched = dispatch(
-                    temporal,
-                    &workflow_id,
-                    &mapping.action,
-                    event,
-                    bounded_context,
-                )
-                .await;
+                let dispatched = dispatcher
+                    .dispatch(&workflow_id, &mapping.action, event, bounded_context)
+                    .await;
                 match (dispatched, retry.as_mut()) {
                     (Ok(()), Some((_, state))) => {
-                        if state.is_some_and(|s| s.sequence == event.sequence) {
-                            **state = None;
-                        }
+                        **state = None;
                     }
                     (Ok(()), None) => {}
-                    (Err(e), None) => return Err(e),
+                    (Err(e), None) => {
+                        if !flush_unacked(
+                            http,
+                            skilj_base_url,
+                            mapping,
+                            pending,
+                            None,
+                            &mut worked_through,
+                        )
+                        .await?
+                        {
+                            return Ok(worked_through);
+                        }
+                        return Err(e);
+                    }
                     (Err(e), Some((policy, state))) => {
                         let now = std::time::Instant::now();
-                        let current = match state {
-                            Some(s) if s.sequence == event.sequence => {
-                                s.attempt += 1;
-                                s
-                            }
-                            _ => state.insert(HeadRetryState {
-                                sequence: event.sequence,
-                                attempt: 1,
-                                first_failed_at: now,
-                                next_attempt_at: now,
-                            }),
+                        let (attempt, first_failed_at) = match **state {
+                            Some(s) if s.sequence == sequence => (s.attempt + 1, s.first_failed_at),
+                            _ => (1, now),
                         };
-                        if !policy.is_exhausted(current.attempt, now - current.first_failed_at) {
-                            current.next_attempt_at = now + policy.next_backoff(current.attempt);
+                        if !policy.is_exhausted(attempt, now - first_failed_at) {
+                            if !flush_unacked(
+                                http,
+                                skilj_base_url,
+                                mapping,
+                                pending,
+                                Some(&mut **state),
+                                &mut worked_through,
+                            )
+                            .await?
+                            {
+                                return Ok(worked_through);
+                            }
+                            **state = Some(HeadRetryState {
+                                sequence,
+                                attempt,
+                                first_failed_at,
+                                next_attempt_at: now + policy.next_backoff(attempt),
+                            });
                             return Err(e);
                         }
                         tracing::error!(
-                            event_type = %event.event_type,
-                            sequence = event.sequence,
-                            attempt = current.attempt,
+                            event_type = %event_type,
+                            sequence,
+                            attempt,
                             error = %e,
                             "giving up on this event after repeated failures - skipping it \
                              (acknowledging it without it ever reaching Temporal) so the events \
@@ -424,8 +643,8 @@ async fn poll_with_pending(
             }
             None => {
                 let error = BridgeError::NoCorrelationTag {
-                    sequence: event.sequence,
-                    event_type: event.event_type.clone(),
+                    sequence,
+                    event_type: event_type.to_string(),
                     tag_key: mapping.correlation_tag_key.clone(),
                 };
                 tracing::warn!(
@@ -434,41 +653,32 @@ async fn poll_with_pending(
                 );
             }
         }
-        match skilj_bridge::ack(
-            http,
-            skilj_base_url,
-            &mapping.credential,
-            event.sequence,
-            pending.epoch.as_deref(),
-        )
-        .await
-        {
-            Ok(()) => {}
-            // docs/architecture.md §176: served before a failover or
-            // restore. The rest of the batch is stale too; the next
-            // consume serves from the read cursor as the new history has
-            // it - nothing skipped there, at-least-once as before.
-            Err(e) if e.is_epoch_changed() => {
-                tracing::error!(
-                    event_type = %mapping.event_type,
-                    sequence = event.sequence,
-                    error = %e,
-                    "the database's epoch changed (a failover or restore) since these events \
-                     were consumed - dropping them unacknowledged and consuming again. Workflows \
-                     already started or signalled from them may refer to events that no longer \
-                     exist"
-                );
-                pending.events.clear();
-                if let Some((_, state)) = retry.as_mut() {
-                    **state = None;
-                }
-                return Ok(worked_through);
-            }
-            Err(e) => return Err(e.into()),
-        }
         pending.events.pop_front();
-        worked_through += 1;
+        match &mut pending.unacked {
+            Some(run) => {
+                run.last = sequence;
+                run.count += 1;
+            }
+            None => {
+                pending.unacked = Some(UnackedRun {
+                    head: sequence,
+                    last: sequence,
+                    count: 1,
+                });
+            }
+        }
     }
+
+    let retry_state = retry.as_mut().map(|(_, state)| &mut **state);
+    flush_unacked(
+        http,
+        skilj_base_url,
+        mapping,
+        pending,
+        retry_state,
+        &mut worked_through,
+    )
+    .await?;
     Ok(worked_through)
 }
 
@@ -697,5 +907,1011 @@ mod tests {
         let a = signal_request_id("orders", "PaymentConfirmed", 42);
         let b = signal_request_id("orders", "PaymentConfirmed", 43);
         assert_ne!(a, b);
+    }
+
+    mod ack_coalescing {
+        use super::*;
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use serde_json::{json, Value};
+        use std::collections::VecDeque;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        type ConsumePage = (Option<String>, Vec<Value>);
+        type AckAttempt = (i64, Option<String>);
+
+        #[derive(Clone, Default)]
+        struct MockState {
+            consumes: Arc<AtomicUsize>,
+            consume_pages: Arc<Mutex<VecDeque<ConsumePage>>>,
+            ack_responses: Arc<Mutex<VecDeque<(StatusCode, Value)>>>,
+            ack_attempts: Arc<Mutex<Vec<AckAttempt>>>,
+        }
+
+        async fn consume_handler(State(state): State<MockState>) -> Json<Value> {
+            state.consumes.fetch_add(1, Ordering::SeqCst);
+            let (epoch, events) = state
+                .consume_pages
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or((None, Vec::new()));
+            Json(json!({
+                "events": events,
+                "eventTypeName": "PaymentConfirmed",
+                "epoch": epoch,
+            }))
+        }
+
+        async fn ack_handler(
+            State(state): State<MockState>,
+            Json(body): Json<Value>,
+        ) -> (StatusCode, Json<Value>) {
+            let sequence = body["sequence"].as_i64().expect("sequence");
+            let epoch = body["epoch"].as_str().map(str::to_string);
+            state.ack_attempts.lock().unwrap().push((sequence, epoch));
+            let (status, payload) = state
+                .ack_responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or((StatusCode::OK, json!({})));
+            (status, Json(payload))
+        }
+
+        async fn serve_mock(state: MockState) -> String {
+            let app = Router::new()
+                .route("/v1/events/consume", get(consume_handler))
+                .route("/v1/events/consume/ack", post(ack_handler))
+                .with_state(state);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            format!("http://{addr}")
+        }
+
+        fn event_json(sequence: i64, order: &str) -> Value {
+            json!({
+                "sequence": sequence,
+                "eventType": "PaymentConfirmed",
+                "payload": { "order": order },
+                "tags": [{ "key": "order", "value": order }],
+            })
+        }
+
+        fn mapping() -> EventTypeMapping {
+            EventTypeMapping {
+                event_type: "PaymentConfirmed".to_string(),
+                credential: "tok.secret".to_string(),
+                correlation_tag_key: "order".to_string(),
+                action: MappingAction::Signal {
+                    signal_name: "paid".to_string(),
+                },
+            }
+        }
+
+        struct ScriptedDispatcher {
+            count: Arc<AtomicUsize>,
+            dispatched: Arc<Mutex<Vec<i64>>>,
+            failures: VecDeque<(i64, StatusCode)>,
+        }
+
+        impl ScriptedDispatcher {
+            fn ok_all() -> Self {
+                Self {
+                    count: Arc::new(AtomicUsize::new(0)),
+                    dispatched: Arc::new(Mutex::new(Vec::new())),
+                    failures: VecDeque::new(),
+                }
+            }
+
+            fn with_failures(failures: impl IntoIterator<Item = (i64, StatusCode)>) -> Self {
+                Self {
+                    count: Arc::new(AtomicUsize::new(0)),
+                    dispatched: Arc::new(Mutex::new(Vec::new())),
+                    failures: failures.into_iter().collect(),
+                }
+            }
+        }
+
+        impl EventDispatcher for ScriptedDispatcher {
+            async fn dispatch(
+                &mut self,
+                _workflow_id: &str,
+                _action: &MappingAction,
+                event: &ConsumedEvent,
+                _bounded_context: &str,
+            ) -> Result<(), BridgeError> {
+                self.count.fetch_add(1, Ordering::SeqCst);
+                self.dispatched.lock().unwrap().push(event.sequence);
+                if self
+                    .failures
+                    .front()
+                    .is_some_and(|(seq, _)| *seq == event.sequence)
+                {
+                    let (_, status) = self.failures.pop_front().unwrap();
+                    return Err(BridgeError::SkiljStatus {
+                        status,
+                        body: "simulated dispatch failure".to_string(),
+                    });
+                }
+                Ok(())
+            }
+        }
+
+        fn pending_sequences(pending: &Pending) -> Vec<i64> {
+            pending.events.iter().map(|e| e.sequence).collect()
+        }
+
+        #[tokio::test]
+        async fn end_of_page_transient_ack_retry_does_not_redispatch_or_charge_retry_state() {
+            let state = MockState::default();
+            state.consume_pages.lock().unwrap().push_back((
+                Some("epoch-1".to_string()),
+                vec![
+                    event_json(1, "o-1"),
+                    event_json(2, "o-2"),
+                    event_json(3, "o-3"),
+                ],
+            ));
+            state.ack_responses.lock().unwrap().push_back((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "code": "internal" }),
+            ));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                2,
+            );
+            let mut pending = Pending::default();
+            let mut retry_state = None;
+            let mut dispatcher = ScriptedDispatcher::ok_all();
+            let count = dispatcher.count.clone();
+
+            let err = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect_err("transient ack 500 must be returned");
+            assert!(matches!(
+                err,
+                BridgeError::SkiljStatus {
+                    status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                    ..
+                }
+            ));
+            assert_eq!(count.load(Ordering::SeqCst), 3);
+            assert_eq!(state.consumes.load(Ordering::SeqCst), 1);
+            assert!(retry_state.is_none());
+            assert!(pending.events.is_empty());
+            assert_eq!(
+                pending.unacked,
+                Some(UnackedRun {
+                    head: 1,
+                    last: 3,
+                    count: 3,
+                })
+            );
+            assert_eq!(pending.epoch.as_deref(), Some("epoch-1"));
+
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect("retry must flush retained tail ack");
+            assert_eq!(worked, 3);
+            assert_eq!(count.load(Ordering::SeqCst), 3);
+            assert_eq!(state.consumes.load(Ordering::SeqCst), 1);
+            assert!(retry_state.is_none());
+            assert!(pending.events.is_empty());
+            assert_eq!(pending.unacked, None);
+            assert_eq!(pending.epoch, None);
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[
+                    (3, Some("epoch-1".to_string())),
+                    (3, Some("epoch-1".to_string())),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn mid_page_transient_ack_retry_retains_state_and_does_not_double_ack() {
+            let state = MockState::default();
+            state.consume_pages.lock().unwrap().push_back((
+                Some("epoch-1".to_string()),
+                vec![
+                    event_json(1, "o-1"),
+                    event_json(2, "o-2"),
+                    event_json(3, "o-3"),
+                    event_json(4, "o-4"),
+                ],
+            ));
+            state.ack_responses.lock().unwrap().push_back((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "code": "internal" }),
+            ));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                3,
+            );
+            let mut pending = Pending::default();
+            let mut retry_state = None;
+            let mut dispatcher = ScriptedDispatcher::with_failures([
+                (3, StatusCode::SERVICE_UNAVAILABLE),
+                (3, StatusCode::SERVICE_UNAVAILABLE),
+                (3, StatusCode::SERVICE_UNAVAILABLE),
+            ]);
+            let dispatched = dispatcher.dispatched.clone();
+
+            // Cycle 1: 1 and 2 succeed, 3 fails dispatch, flush ack(2) fails 500.
+            let err = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect_err("mid-page transient ack failure must return 500");
+            assert!(matches!(
+                err,
+                BridgeError::SkiljStatus {
+                    status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                    ..
+                }
+            ));
+            assert_eq!(dispatched.lock().unwrap().as_slice(), &[1, 2, 3]);
+            assert!(
+                retry_state.is_none(),
+                "ack failure must not charge HeadRetryState"
+            );
+            assert_eq!(pending_sequences(&pending), vec![3, 4]);
+            assert_eq!(
+                pending.unacked,
+                Some(UnackedRun {
+                    head: 1,
+                    last: 2,
+                    count: 2,
+                })
+            );
+            assert_eq!(pending.epoch.as_deref(), Some("epoch-1"));
+
+            // Cycle 2: ack(2) succeeds, 3 fails again (attempt 1); ack(2) is not sent again.
+            let err = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect_err("dispatch failure on event 3 must surface");
+            assert!(matches!(
+                err,
+                BridgeError::SkiljStatus {
+                    status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    ..
+                }
+            ));
+            assert_eq!(dispatched.lock().unwrap().as_slice(), &[1, 2, 3, 3]);
+            assert_eq!(pending_sequences(&pending), vec![3, 4]);
+            assert_eq!(pending.unacked, None);
+            assert_eq!(pending.epoch.as_deref(), Some("epoch-1"));
+            let first_state = retry_state.expect("HeadRetryState must record attempt 1 for seq 3");
+            assert_eq!(first_state.sequence, 3);
+            assert_eq!(first_state.attempt, 1);
+            assert!(
+                first_state.next_attempt_at
+                    >= first_state.first_failed_at + Duration::from_secs(60)
+            );
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[
+                    (2, Some("epoch-1".to_string())),
+                    (2, Some("epoch-1".to_string())),
+                ]
+            );
+
+            // Cycle 3: 3 fails again (attempt 2); preserves first_failed_at and sends no ack.
+            let _ = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect_err("second dispatch failure on event 3 must surface");
+            let second_state = retry_state.expect("HeadRetryState must remain set");
+            assert_eq!(second_state.sequence, 3);
+            assert_eq!(second_state.attempt, 2);
+            assert_eq!(second_state.first_failed_at, first_state.first_failed_at);
+            assert_eq!(state.ack_attempts.lock().unwrap().len(), 2);
+
+            // Cycle 4: 3 succeeds, 4 succeeds -> single ack(4), events 1 and 2 never re-dispatched.
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect("final retry must succeed");
+            assert_eq!(worked, 2);
+            assert_eq!(
+                dispatched.lock().unwrap().as_slice(),
+                &[1, 2, 3, 3, 3, 3, 4]
+            );
+            assert_eq!(state.consumes.load(Ordering::SeqCst), 1);
+            assert!(retry_state.is_none());
+            assert!(pending.events.is_empty());
+            assert_eq!(pending.unacked, None);
+            assert_eq!(pending.epoch, None);
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[
+                    (2, Some("epoch-1".to_string())),
+                    (2, Some("epoch-1".to_string())),
+                    (4, Some("epoch-1".to_string())),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn mid_page_transient_ack_failure_with_retry_none_surfaces_ack_error() {
+            let state = MockState::default();
+            state.consume_pages.lock().unwrap().push_back((
+                Some("epoch-1".to_string()),
+                vec![event_json(1, "o-1"), event_json(2, "o-2")],
+            ));
+            state.ack_responses.lock().unwrap().push_back((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "code": "internal" }),
+            ));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let mut pending = Pending::default();
+            let mut dispatcher =
+                ScriptedDispatcher::with_failures([(2, StatusCode::SERVICE_UNAVAILABLE)]);
+
+            let err = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                None,
+                &mut dispatcher,
+            )
+            .await
+            .expect_err("ack error must surface");
+            assert!(matches!(
+                err,
+                BridgeError::SkiljStatus {
+                    status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                    ..
+                }
+            ));
+            assert_eq!(pending_sequences(&pending), vec![2]);
+            assert_eq!(
+                pending.unacked,
+                Some(UnackedRun {
+                    head: 1,
+                    last: 1,
+                    count: 1,
+                })
+            );
+        }
+
+        #[tokio::test]
+        async fn epoch_changed_on_end_of_page_ack_clears_pending_and_retry_state() {
+            let state = MockState::default();
+            state
+                .ack_responses
+                .lock()
+                .unwrap()
+                .push_back((StatusCode::CONFLICT, json!({ "code": "epoch_changed" })));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                2,
+            );
+            let now = std::time::Instant::now();
+            let mut pending = Pending {
+                events: VecDeque::new(),
+                unacked: Some(UnackedRun {
+                    head: 1,
+                    last: 2,
+                    count: 2,
+                }),
+                epoch: Some("epoch-1".to_string()),
+            };
+            let mut retry_state = Some(HeadRetryState {
+                sequence: 99,
+                attempt: 1,
+                first_failed_at: now,
+                next_attempt_at: now,
+            });
+            let mut dispatcher = ScriptedDispatcher::ok_all();
+            let count = dispatcher.count.clone();
+
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect("epoch_changed must return Ok(0)");
+            assert_eq!(worked, 0);
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+            assert_eq!(state.consumes.load(Ordering::SeqCst), 0);
+            assert!(pending.events.is_empty());
+            assert_eq!(pending.unacked, None);
+            assert_eq!(pending.epoch, None);
+            assert!(retry_state.is_none());
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[(2, Some("epoch-1".to_string()))]
+            );
+        }
+
+        #[tokio::test]
+        async fn epoch_changed_on_mid_page_ack_clears_pending_and_retry_state() {
+            let state = MockState::default();
+            state.consume_pages.lock().unwrap().push_back((
+                Some("epoch-1".to_string()),
+                vec![
+                    event_json(1, "o-1"),
+                    event_json(2, "o-2"),
+                    event_json(3, "o-3"),
+                ],
+            ));
+            state
+                .ack_responses
+                .lock()
+                .unwrap()
+                .push_back((StatusCode::CONFLICT, json!({ "code": "epoch_changed" })));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                2,
+            );
+            let mut pending = Pending::default();
+            let mut retry_state = None;
+            let mut dispatcher =
+                ScriptedDispatcher::with_failures([(2, StatusCode::SERVICE_UNAVAILABLE)]);
+
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect("mid-page epoch_changed must return Ok(0)");
+            assert_eq!(worked, 0);
+            assert!(pending.events.is_empty());
+            assert_eq!(pending.unacked, None);
+            assert_eq!(pending.epoch, None);
+            assert!(retry_state.is_none());
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[(1, Some("epoch-1".to_string()))]
+            );
+
+            // Same behavior when retry is None.
+            state.consume_pages.lock().unwrap().push_back((
+                Some("epoch-2".to_string()),
+                vec![event_json(10, "o-10"), event_json(11, "o-11")],
+            ));
+            state
+                .ack_responses
+                .lock()
+                .unwrap()
+                .push_back((StatusCode::CONFLICT, json!({ "code": "epoch_changed" })));
+            let mut dispatcher =
+                ScriptedDispatcher::with_failures([(11, StatusCode::SERVICE_UNAVAILABLE)]);
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                None,
+                &mut dispatcher,
+            )
+            .await
+            .expect("mid-page epoch_changed with retry=None must return Ok(0)");
+            assert_eq!(worked, 0);
+            assert!(pending.events.is_empty());
+            assert_eq!(pending.unacked, None);
+            assert_eq!(pending.epoch, None);
+        }
+
+        #[tokio::test]
+        async fn exhausted_retry_skip_coalesces_for_max_attempts_1_and_2() {
+            // max_attempts = 1: single coalesced ack at seq 3.
+            let state = MockState::default();
+            state.consume_pages.lock().unwrap().push_back((
+                Some("epoch-1".to_string()),
+                vec![
+                    event_json(1, "o-1"),
+                    event_json(2, "o-2"),
+                    event_json(3, "o-3"),
+                ],
+            ));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy_1 = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                1,
+            );
+            let mut pending = Pending::default();
+            let mut retry_state = None;
+            let mut dispatcher =
+                ScriptedDispatcher::with_failures([(2, StatusCode::SERVICE_UNAVAILABLE)]);
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy_1, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect("max_attempts=1 must skip and coalesce");
+            assert_eq!(worked, 3);
+            assert!(retry_state.is_none());
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[(3, Some("epoch-1".to_string()))]
+            );
+
+            // max_attempts = 2: flushes seq 1 before backoff, then coalesces exhausted seq 2 with seq 3.
+            let state = MockState::default();
+            state.consume_pages.lock().unwrap().push_back((
+                Some("epoch-1".to_string()),
+                vec![
+                    event_json(1, "o-1"),
+                    event_json(2, "o-2"),
+                    event_json(3, "o-3"),
+                ],
+            ));
+            let base_url = serve_mock(state.clone()).await;
+            let policy_2 = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                2,
+            );
+            let mut pending = Pending::default();
+            let mut retry_state = None;
+            let mut dispatcher = ScriptedDispatcher::with_failures([
+                (2, StatusCode::SERVICE_UNAVAILABLE),
+                (2, StatusCode::SERVICE_UNAVAILABLE),
+            ]);
+            let _ = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy_2, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect_err("first failure enters backoff");
+            assert_eq!(retry_state.expect("retry state set").attempt, 1);
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[(1, Some("epoch-1".to_string()))]
+            );
+
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy_2, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect("second failure exhausts and coalesces tail");
+            assert_eq!(worked, 2);
+            assert!(retry_state.is_none());
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[
+                    (1, Some("epoch-1".to_string())),
+                    (3, Some("epoch-1".to_string())),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn empty_page_clears_stale_epoch_and_sends_no_ack() {
+            let state = MockState::default();
+            state
+                .consume_pages
+                .lock()
+                .unwrap()
+                .push_back((Some("epoch-2".to_string()), Vec::new()));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let mut pending = Pending {
+                events: VecDeque::new(),
+                unacked: None,
+                epoch: Some("stale-epoch".to_string()),
+            };
+            let mut dispatcher = ScriptedDispatcher::ok_all();
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                None,
+                &mut dispatcher,
+            )
+            .await
+            .expect("empty page must succeed");
+            assert_eq!(worked, 0);
+            assert_eq!(pending.epoch, None);
+            assert!(state.ack_attempts.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn none_epoch_is_passed_through_on_ack() {
+            let state = MockState::default();
+            state
+                .consume_pages
+                .lock()
+                .unwrap()
+                .push_back((None, vec![event_json(1, "o-1"), event_json(2, "o-2")]));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let mut pending = Pending::default();
+            let mut dispatcher = ScriptedDispatcher::ok_all();
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                None,
+                &mut dispatcher,
+            )
+            .await
+            .expect("none epoch page must succeed");
+            assert_eq!(worked, 2);
+            assert_eq!(pending.epoch, None);
+            assert_eq!(state.ack_attempts.lock().unwrap().as_slice(), &[(2, None)]);
+        }
+
+        #[tokio::test]
+        async fn different_sequence_does_not_inherit_prior_head_retry_state() {
+            let state = MockState::default();
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                2,
+            );
+            let now = std::time::Instant::now();
+            let earlier = now - Duration::from_secs(10);
+            let mut pending = Pending {
+                events: VecDeque::from([serde_json::from_value(event_json(2, "o-2")).unwrap()]),
+                unacked: None,
+                epoch: Some("epoch-1".to_string()),
+            };
+            let mut retry_state = Some(HeadRetryState {
+                sequence: 1,
+                attempt: 1,
+                first_failed_at: earlier,
+                next_attempt_at: now,
+            });
+            let mut dispatcher =
+                ScriptedDispatcher::with_failures([(2, StatusCode::SERVICE_UNAVAILABLE)]);
+
+            let err = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect_err("sequence 2 must fail on attempt 1 rather than exhausting");
+            assert!(matches!(
+                err,
+                BridgeError::SkiljStatus {
+                    status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                    ..
+                }
+            ));
+            assert!(
+                state.ack_attempts.lock().unwrap().is_empty(),
+                "sequence 2 must not be skipped or acknowledged"
+            );
+            assert_eq!(pending_sequences(&pending), vec![2]);
+            assert_eq!(pending.unacked, None);
+            let updated = retry_state.expect("retry state must be reset for sequence 2");
+            assert_eq!(updated.sequence, 2);
+            assert_eq!(updated.attempt, 1);
+            assert!(
+                updated.first_failed_at > earlier,
+                "new sequence must start a fresh first_failed_at window"
+            );
+        }
+
+        #[tokio::test]
+        async fn ok_dispatch_clears_prepopulated_head_retry_state() {
+            let state = MockState::default();
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                3,
+            );
+            let now = std::time::Instant::now();
+            let mut pending = Pending {
+                events: VecDeque::from([serde_json::from_value(event_json(2, "o-2")).unwrap()]),
+                unacked: None,
+                epoch: Some("epoch-1".to_string()),
+            };
+            let mut retry_state = Some(HeadRetryState {
+                sequence: 2,
+                attempt: 1,
+                first_failed_at: now - Duration::from_secs(1),
+                next_attempt_at: now,
+            });
+            let mut dispatcher = ScriptedDispatcher::ok_all();
+
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect("ok dispatch must succeed");
+            assert_eq!(worked, 1);
+            assert!(retry_state.is_none());
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[(2, Some("epoch-1".to_string()))]
+            );
+        }
+
+        #[test]
+        fn is_acknowledgement_regresses_matches_only_409_code() {
+            let matching = skilj_bridge::SkiljError::SkiljStatus {
+                status: reqwest::StatusCode::CONFLICT,
+                body: r#"{"code":"acknowledgement_regresses"}"#.to_string(),
+            };
+            let epoch_changed = skilj_bridge::SkiljError::SkiljStatus {
+                status: reqwest::StatusCode::CONFLICT,
+                body: r#"{"code":"epoch_changed"}"#.to_string(),
+            };
+            let wrong_status = skilj_bridge::SkiljError::SkiljStatus {
+                status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                body: r#"{"code":"acknowledgement_regresses"}"#.to_string(),
+            };
+            let invalid_json = skilj_bridge::SkiljError::SkiljStatus {
+                status: reqwest::StatusCode::CONFLICT,
+                body: "not json".to_string(),
+            };
+            assert!(is_acknowledgement_regresses(&matching));
+            assert!(!is_acknowledgement_regresses(&epoch_changed));
+            assert!(!is_acknowledgement_regresses(&wrong_status));
+            assert!(!is_acknowledgement_regresses(&invalid_json));
+        }
+
+        #[tokio::test]
+        async fn acknowledgement_regresses_on_end_of_page_ack_clears_pending_and_retry_state() {
+            let state = MockState::default();
+            state.ack_responses.lock().unwrap().push_back((
+                StatusCode::CONFLICT,
+                json!({ "code": "acknowledgement_regresses" }),
+            ));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                2,
+            );
+            let now = std::time::Instant::now();
+            let mut pending = Pending {
+                events: VecDeque::new(),
+                unacked: Some(UnackedRun {
+                    head: 1,
+                    last: 2,
+                    count: 2,
+                }),
+                epoch: Some("epoch-1".to_string()),
+            };
+            let mut retry_state = Some(HeadRetryState {
+                sequence: 99,
+                attempt: 1,
+                first_failed_at: now,
+                next_attempt_at: now,
+            });
+            let mut dispatcher = ScriptedDispatcher::ok_all();
+            let count = dispatcher.count.clone();
+
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect("acknowledgement_regresses must return Ok(0)");
+            assert_eq!(worked, 0);
+            assert_eq!(count.load(Ordering::SeqCst), 0);
+            assert_eq!(state.consumes.load(Ordering::SeqCst), 0);
+            assert!(pending.events.is_empty());
+            assert_eq!(pending.unacked, None);
+            assert_eq!(pending.epoch, None);
+            assert!(retry_state.is_none());
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[(2, Some("epoch-1".to_string()))]
+            );
+        }
+
+        #[tokio::test]
+        async fn acknowledgement_regresses_on_mid_page_ack_clears_pending_and_retry_state() {
+            let state = MockState::default();
+            state.consume_pages.lock().unwrap().push_back((
+                Some("epoch-1".to_string()),
+                vec![
+                    event_json(1, "o-1"),
+                    event_json(2, "o-2"),
+                    event_json(3, "o-3"),
+                ],
+            ));
+            state.ack_responses.lock().unwrap().push_back((
+                StatusCode::CONFLICT,
+                json!({ "code": "acknowledgement_regresses" }),
+            ));
+            let base_url = serve_mock(state.clone()).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy = skilj_retry::RetryPolicy::bounded(
+                Duration::from_secs(60),
+                1.0,
+                Duration::from_secs(60),
+                2,
+            );
+            let mut pending = Pending::default();
+            let mut retry_state = None;
+            let mut dispatcher =
+                ScriptedDispatcher::with_failures([(2, StatusCode::SERVICE_UNAVAILABLE)]);
+
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect("mid-page acknowledgement_regresses must return Ok(0)");
+            assert_eq!(worked, 0);
+            assert!(pending.events.is_empty());
+            assert_eq!(pending.unacked, None);
+            assert_eq!(pending.epoch, None);
+            assert!(retry_state.is_none());
+            assert_eq!(
+                state.ack_attempts.lock().unwrap().as_slice(),
+                &[(1, Some("epoch-1".to_string()))]
+            );
+
+            // Same behavior when retry is None.
+            state.consume_pages.lock().unwrap().push_back((
+                Some("epoch-1".to_string()),
+                vec![event_json(10, "o-10"), event_json(11, "o-11")],
+            ));
+            state.ack_responses.lock().unwrap().push_back((
+                StatusCode::CONFLICT,
+                json!({ "code": "acknowledgement_regresses" }),
+            ));
+            let mut dispatcher =
+                ScriptedDispatcher::with_failures([(11, StatusCode::SERVICE_UNAVAILABLE)]);
+            let worked = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                None,
+                &mut dispatcher,
+            )
+            .await
+            .expect("mid-page acknowledgement_regresses with retry=None must return Ok(0)");
+            assert_eq!(worked, 0);
+            assert!(pending.events.is_empty());
+            assert_eq!(pending.unacked, None);
+            assert_eq!(pending.epoch, None);
+        }
     }
 }

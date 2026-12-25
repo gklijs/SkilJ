@@ -30,11 +30,16 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use skilj_temporal::{poll_once, EventTypeMapping, MappingAction};
+use skilj_temporal::{
+    poll_once, run_until_with_retry, BridgeError, EventTypeMapping, MappingAction,
+};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use temporalio_client::{Client, ClientOptions, Connection, ConnectionOptions};
+use temporalio_client::{
+    Client, ClientOptions, Connection, ConnectionOptions, WorkflowStartOptions,
+};
+use temporalio_common::data_converters::{PayloadConverter, RawValue};
 use temporalio_common::UntypedWorkflow;
 
 fn runtime() -> &'static tokio::runtime::Runtime {
@@ -304,7 +309,10 @@ async fn connect_temporal(target: &str) -> Client {
         .expect("building a Client from a fresh connection must succeed")
 }
 
-#[derive(Clone, Default)]
+type AckAttempt = (String, i64, Option<String>);
+type StopOnAck = (String, i64, tokio::sync::oneshot::Sender<()>);
+
+#[derive(Clone)]
 struct MockSkiljState {
     /// Keyed by the bearer credential each `EventTypeMapping` carries -
     /// simulates `EventReadToken` scoping (one token, one event type's
@@ -316,6 +324,44 @@ struct MockSkiljState {
     /// event_type`).
     event_types: Arc<Mutex<HashMap<String, String>>>,
     acked: Arc<Mutex<Vec<(String, i64)>>>,
+    /// Current database epoch returned by `GET /v1/events/consume` and
+    /// validated by `POST /v1/events/consume/ack` (docs/architecture.md §176).
+    epoch: Arc<Mutex<String>>,
+    /// When set, the next non-empty consume serves events under the old epoch
+    /// and then flips `epoch` to this value and swaps `post_failover_queues`
+    /// into `queues` so the subsequent ack hits `409 epoch_changed`.
+    fail_over_to: Arc<Mutex<Option<String>>>,
+    /// Replacement queues activated when `fail_over_to` triggers.
+    post_failover_queues: Arc<Mutex<HashMap<String, VecDeque<Value>>>>,
+    /// Number of upcoming ack requests that return HTTP 500.
+    fail_acks: Arc<Mutex<usize>>,
+    /// Number of `GET /v1/events/consume` requests received per token.
+    consumes: Arc<Mutex<HashMap<String, usize>>>,
+    /// Highest accepted cursor sequence per token (monotonic check per §75).
+    cursors: Arc<Mutex<HashMap<String, i64>>>,
+    /// Every ack attempt received: `(token, sequence, epoch)`.
+    ack_attempts: Arc<Mutex<Vec<AckAttempt>>>,
+    /// Optional shutdown trigger fired immediately before returning 200 OK
+    /// for the matching `(token, sequence)`.
+    stop_on_ack: Arc<Mutex<Option<StopOnAck>>>,
+}
+
+impl Default for MockSkiljState {
+    fn default() -> Self {
+        Self {
+            queues: Arc::new(Mutex::new(HashMap::new())),
+            event_types: Arc::new(Mutex::new(HashMap::new())),
+            acked: Arc::new(Mutex::new(Vec::new())),
+            epoch: Arc::new(Mutex::new("epoch-1".to_string())),
+            fail_over_to: Arc::new(Mutex::new(None)),
+            post_failover_queues: Arc::new(Mutex::new(HashMap::new())),
+            fail_acks: Arc::new(Mutex::new(0)),
+            consumes: Arc::new(Mutex::new(HashMap::new())),
+            cursors: Arc::new(Mutex::new(HashMap::new())),
+            ack_attempts: Arc::new(Mutex::new(Vec::new())),
+            stop_on_ack: Arc::new(Mutex::new(None)),
+        }
+    }
 }
 
 async fn get_events_consume(
@@ -323,13 +369,28 @@ async fn get_events_consume(
     headers: HeaderMap,
 ) -> Json<Value> {
     let token = bearer_token(&headers);
-    let events: Vec<Value> = state
-        .queues
+    *state
+        .consumes
         .lock()
         .unwrap()
+        .entry(token.clone())
+        .or_insert(0) += 1;
+    let mut queues = state.queues.lock().unwrap();
+    let events: Vec<Value> = queues
         .get_mut(&token)
         .map(|q| q.drain(..).collect())
         .unwrap_or_default();
+    let mut epoch = state.epoch.lock().unwrap();
+    let response_epoch = epoch.clone();
+    if !events.is_empty() {
+        if let Some(next_epoch) = state.fail_over_to.lock().unwrap().take() {
+            *epoch = next_epoch;
+            let mut post_failover = state.post_failover_queues.lock().unwrap();
+            *queues = std::mem::take(&mut *post_failover);
+        }
+    }
+    drop(epoch);
+    drop(queues);
     let event_type_name = state
         .event_types
         .lock()
@@ -337,18 +398,75 @@ async fn get_events_consume(
         .get(&token)
         .cloned()
         .unwrap_or_default();
-    Json(json!({ "events": events, "eventTypeName": event_type_name }))
+    Json(json!({
+        "events": events,
+        "eventTypeName": event_type_name,
+        "epoch": response_epoch,
+    }))
 }
 
 async fn post_events_consume_ack(
     State(state): State<MockSkiljState>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> StatusCode {
+) -> (StatusCode, Json<Value>) {
     let token = bearer_token(&headers);
     let sequence = body["sequence"].as_i64().unwrap();
-    state.acked.lock().unwrap().push((token, sequence));
-    StatusCode::OK
+    let req_epoch = body["epoch"].as_str().map(str::to_string);
+    state
+        .ack_attempts
+        .lock()
+        .unwrap()
+        .push((token.clone(), sequence, req_epoch.clone()));
+
+    {
+        let mut fail_acks = state.fail_acks.lock().unwrap();
+        if *fail_acks > 0 {
+            *fail_acks -= 1;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "code": "internal_error" })),
+            );
+        }
+    }
+
+    let current_epoch = state.epoch.lock().unwrap().clone();
+    if req_epoch.as_deref().is_some_and(|e| e != current_epoch) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "code": "epoch_changed" })),
+        );
+    }
+
+    {
+        let mut cursors = state.cursors.lock().unwrap();
+        if let Some(&cursor) = cursors.get(&token) {
+            if sequence < cursor {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "code": "acknowledgement_regresses" })),
+                );
+            }
+        }
+        cursors.insert(token.clone(), sequence);
+    }
+
+    state.acked.lock().unwrap().push((token.clone(), sequence));
+    let notify = {
+        let mut stop_on_ack = state.stop_on_ack.lock().unwrap();
+        match stop_on_ack.as_ref() {
+            Some((target_token, target_seq, _))
+                if target_token == &token && *target_seq == sequence =>
+            {
+                stop_on_ack.take().map(|(_, _, tx)| tx)
+            }
+            _ => None,
+        }
+    };
+    if let Some(tx) = notify {
+        let _ = tx.send(());
+    }
+    (StatusCode::OK, Json(json!({})))
 }
 
 /// Registers `token` as scoped to `event_type` (mirroring a real
@@ -927,6 +1045,1423 @@ fn run_with_a_bounded_policy_skips_an_event_that_keeps_failing() {
         assert!(
             both.iter().all(|a| acked.contains(a)),
             "both undeliverable signals must have been skipped: {acked:?}"
+        );
+        let _ = temporal_server;
+    });
+}
+
+async fn start_workflow(temporal: &Client, bounded_context: &str, order_id: &str) {
+    let converter = PayloadConverter::default();
+    let raw = RawValue::from_value(&json!({ "orderId": order_id }), &converter);
+    temporal
+        .start_workflow(
+            UntypedWorkflow::new("OrderFulfillment".to_string()),
+            raw,
+            WorkflowStartOptions::new(
+                "orders".to_string(),
+                format!("{bounded_context}:order:{order_id}"),
+            )
+            .build(),
+        )
+        .await
+        .expect("pre-starting test workflow must succeed");
+}
+
+fn order_event(sequence: i64, event_type: &str, order_id: &str) -> Value {
+    json!({
+        "sequence": sequence,
+        "eventType": event_type,
+        "payload": { "orderId": order_id },
+        "tags": [{ "key": "order", "value": order_id }],
+    })
+}
+
+fn untagged_event(sequence: i64, event_type: &str) -> Value {
+    json!({
+        "sequence": sequence,
+        "eventType": event_type,
+        "payload": { "orderId": "untagged" },
+        "tags": [{ "key": "company", "value": "acme" }],
+    })
+}
+
+fn start_mapping(token: &str) -> EventTypeMapping {
+    EventTypeMapping {
+        event_type: "OrderPlaced".to_string(),
+        credential: token.to_string(),
+        correlation_tag_key: "order".to_string(),
+        action: MappingAction::Start {
+            workflow_type: "OrderFulfillment".to_string(),
+            task_queue: "orders".to_string(),
+        },
+    }
+}
+
+fn signal_mapping(token: &str) -> EventTypeMapping {
+    EventTypeMapping {
+        event_type: "PaymentConfirmed".to_string(),
+        credential: token.to_string(),
+        correlation_tag_key: "order".to_string(),
+        action: MappingAction::Signal {
+            signal_name: "paymentConfirmed".to_string(),
+        },
+    }
+}
+
+fn arm_stop_on_ack(
+    state: &MockSkiljState,
+    token: &str,
+    sequence: i64,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    *state.stop_on_ack.lock().unwrap() = Some((token.to_string(), sequence, tx));
+    rx
+}
+
+#[test]
+fn ack_coalescing_batches_contiguous_page_into_one_ack() {
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+        let http = reqwest::Client::new();
+
+        // Contiguous Start + NoCorrelationTag + Start batch coalesces to one ack.
+        let start_token = "start-batch-token";
+        enqueue(
+            &mock_state,
+            start_token,
+            "OrderPlaced",
+            [
+                order_event(1, "OrderPlaced", "o-1"),
+                untagged_event(2, "OrderPlaced"),
+                order_event(3, "OrderPlaced", "o-3"),
+            ],
+        );
+        let served = poll_once(
+            &http,
+            &skilj_base_url,
+            &temporal,
+            "coalesce-batch",
+            &start_mapping(start_token),
+        )
+        .await
+        .expect("contiguous Start batch must succeed");
+        assert_eq!(served, 3);
+        assert!(temporal
+            .get_workflow_handle::<UntypedWorkflow>("coalesce-batch:order:o-1".to_string())
+            .describe(Default::default())
+            .await
+            .is_ok());
+        assert!(temporal
+            .get_workflow_handle::<UntypedWorkflow>("coalesce-batch:order:o-3".to_string())
+            .describe(Default::default())
+            .await
+            .is_ok());
+        assert!(temporal
+            .get_workflow_handle::<UntypedWorkflow>("coalesce-batch:order:untagged".to_string())
+            .describe(Default::default())
+            .await
+            .is_err());
+
+        // Contiguous Signal + NoCorrelationTag + Signal batch also coalesces to one ack.
+        let signal_token = "signal-batch-token";
+        enqueue(
+            &mock_state,
+            signal_token,
+            "PaymentConfirmed",
+            [
+                order_event(10, "PaymentConfirmed", "o-1"),
+                untagged_event(11, "PaymentConfirmed"),
+                order_event(12, "PaymentConfirmed", "o-3"),
+            ],
+        );
+        let served = poll_once(
+            &http,
+            &skilj_base_url,
+            &temporal,
+            "coalesce-batch",
+            &signal_mapping(signal_token),
+        )
+        .await
+        .expect("contiguous Signal batch must succeed");
+        assert_eq!(served, 3);
+
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[
+                (start_token.to_string(), 3, Some("epoch-1".to_string())),
+                (signal_token.to_string(), 12, Some("epoch-1".to_string())),
+            ],
+            "each contiguous page must issue exactly one ack at its final sequence with epoch"
+        );
+        assert_eq!(
+            mock_state.acked.lock().unwrap().as_slice(),
+            &[(start_token.to_string(), 3), (signal_token.to_string(), 12),]
+        );
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_sends_no_ack_for_empty_page() {
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+        let token = "empty-token";
+        enqueue(&mock_state, token, "OrderPlaced", []);
+
+        let http = reqwest::Client::new();
+        let served = poll_once(
+            &http,
+            &skilj_base_url,
+            &temporal,
+            "coalesce-empty",
+            &start_mapping(token),
+        )
+        .await
+        .expect("empty page must succeed");
+        assert_eq!(served, 0);
+        assert!(mock_state.ack_attempts.lock().unwrap().is_empty());
+        assert!(mock_state.acked.lock().unwrap().is_empty());
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_flushes_preceding_run_before_dispatch_failure() {
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+        let http = reqwest::Client::new();
+        let bc = "coalesce-fail";
+        start_workflow(&temporal, bc, "w-1").await;
+        start_workflow(&temporal, bc, "w-4").await;
+
+        // Failure at k = 3: events 1..=2 coalesce into a single ack for sequence 2.
+        let token_mid = "signal-fail-mid";
+        enqueue(
+            &mock_state,
+            token_mid,
+            "PaymentConfirmed",
+            [
+                order_event(1, "PaymentConfirmed", "w-1"),
+                untagged_event(2, "PaymentConfirmed"),
+                order_event(3, "PaymentConfirmed", "missing-3"),
+                order_event(4, "PaymentConfirmed", "w-4"),
+            ],
+        );
+        let err = poll_once(
+            &http,
+            &skilj_base_url,
+            &temporal,
+            bc,
+            &signal_mapping(token_mid),
+        )
+        .await
+        .expect_err("signal to missing workflow must fail");
+        assert!(matches!(err, BridgeError::TemporalSignal(_)), "got {err:?}");
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[(token_mid.to_string(), 2, Some("epoch-1".to_string()))],
+            "must send exactly one coalesced ack at k - 1 and never past k"
+        );
+        assert_eq!(
+            mock_state.acked.lock().unwrap().as_slice(),
+            &[(token_mid.to_string(), 2)]
+        );
+
+        // Failure at k = 1: nothing handled beforehand, so zero acks are sent.
+        let token_first = "signal-fail-first";
+        enqueue(
+            &mock_state,
+            token_first,
+            "PaymentConfirmed",
+            [
+                order_event(1, "PaymentConfirmed", "missing-1"),
+                order_event(2, "PaymentConfirmed", "w-1"),
+            ],
+        );
+        let err = poll_once(
+            &http,
+            &skilj_base_url,
+            &temporal,
+            bc,
+            &signal_mapping(token_first),
+        )
+        .await
+        .expect_err("signal to missing workflow at head must fail");
+        assert!(matches!(err, BridgeError::TemporalSignal(_)), "got {err:?}");
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[(token_mid.to_string(), 2, Some("epoch-1".to_string()))],
+            "failure at k = 1 must issue zero acks"
+        );
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_flushes_preceding_run_before_retry_backoff() {
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+        let bc = "coalesce-backoff";
+        start_workflow(&temporal, bc, "w-1").await;
+        start_workflow(&temporal, bc, "w-4").await;
+
+        let token = "signal-backoff-token";
+        enqueue(
+            &mock_state,
+            token,
+            "PaymentConfirmed",
+            [
+                order_event(1, "PaymentConfirmed", "w-1"),
+                untagged_event(2, "PaymentConfirmed"),
+                order_event(3, "PaymentConfirmed", "missing-3"),
+                order_event(4, "PaymentConfirmed", "w-4"),
+            ],
+        );
+
+        let mappings = vec![signal_mapping(token)];
+        let policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_secs(60),
+            1.0,
+            Duration::from_secs(60),
+            3,
+        );
+        let target = temporal_server.target.clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(async move {
+            let temporal = connect_temporal(&format!("http://{target}")).await;
+            run_until_with_retry(
+                &skilj_base_url,
+                &temporal,
+                bc,
+                &mappings,
+                Duration::from_millis(20),
+                &policy,
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await;
+        });
+
+        let mut saw_ack_2 = false;
+        for _ in 0..250 {
+            if mock_state
+                .acked
+                .lock()
+                .unwrap()
+                .contains(&(token.to_string(), 2))
+            {
+                saw_ack_2 = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            saw_ack_2,
+            "preceding run must be flushed to sequence 2 ahead of backoff: {:?}",
+            mock_state.ack_attempts.lock().unwrap()
+        );
+
+        // Wait longer than 7 poll intervals to confirm sequence 3 stays in backoff.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let _ = stop.send(());
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("run_until_with_retry must stop cleanly")
+            .unwrap();
+
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[(token.to_string(), 2, Some("epoch-1".to_string()))],
+            "must send exactly one coalesced ack for k - 1 before backoff and never ack past k"
+        );
+        assert_eq!(
+            mock_state.acked.lock().unwrap().as_slice(),
+            &[(token.to_string(), 2)]
+        );
+        assert_eq!(
+            mock_state.consumes.lock().unwrap().get(token).copied(),
+            Some(1),
+            "must not re-consume while event 3 sits in backoff"
+        );
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_flushes_before_backoff_then_coalesces_exhausted_tail() {
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+        let bc = "coalesce-backoff-tail";
+        start_workflow(&temporal, bc, "w-1").await;
+        start_workflow(&temporal, bc, "w-3").await;
+
+        let token = "signal-backoff-tail-token";
+        enqueue(
+            &mock_state,
+            token,
+            "PaymentConfirmed",
+            [
+                order_event(1, "PaymentConfirmed", "w-1"),
+                order_event(2, "PaymentConfirmed", "missing-2"),
+                order_event(3, "PaymentConfirmed", "w-3"),
+            ],
+        );
+        let stopped = arm_stop_on_ack(&mock_state, token, 3);
+        let mappings = vec![signal_mapping(token)];
+        let policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_millis(50),
+            1.0,
+            Duration::from_millis(50),
+            2,
+        );
+        let target = temporal_server.target.clone();
+        let run = tokio::spawn(async move {
+            let temporal = connect_temporal(&format!("http://{target}")).await;
+            run_until_with_retry(
+                &skilj_base_url,
+                &temporal,
+                bc,
+                &mappings,
+                Duration::from_millis(20),
+                &policy,
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("must flush seq 1, exhaust seq 2, and coalesce through seq 3")
+            .unwrap();
+
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[
+                (token.to_string(), 1, Some("epoch-1".to_string())),
+                (token.to_string(), 3, Some("epoch-1".to_string())),
+            ],
+            "must never acknowledge exhausted sequence 2 separately"
+        );
+        assert_eq!(
+            mock_state.acked.lock().unwrap().as_slice(),
+            &[(token.to_string(), 1), (token.to_string(), 3)]
+        );
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_includes_exhausted_retry_skip_in_run() {
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+        let bc = "coalesce-exhausted-skip";
+        start_workflow(&temporal, bc, "w-3").await;
+
+        let token = "signal-exhausted-token";
+        enqueue(
+            &mock_state,
+            token,
+            "PaymentConfirmed",
+            [
+                untagged_event(1, "PaymentConfirmed"),
+                order_event(2, "PaymentConfirmed", "missing-2"),
+                order_event(3, "PaymentConfirmed", "w-3"),
+            ],
+        );
+        let stopped = arm_stop_on_ack(&mock_state, token, 3);
+        let mappings = vec![signal_mapping(token)];
+        let policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_secs(60),
+            1.0,
+            Duration::from_secs(60),
+            1,
+        );
+        let target = temporal_server.target.clone();
+        let run = tokio::spawn(async move {
+            let temporal = connect_temporal(&format!("http://{target}")).await;
+            run_until_with_retry(
+                &skilj_base_url,
+                &temporal,
+                bc,
+                &mappings,
+                Duration::from_millis(20),
+                &policy,
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("exhausted skip must coalesce with surrounding events")
+            .unwrap();
+
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[(token.to_string(), 3, Some("epoch-1".to_string()))]
+        );
+        assert_eq!(
+            mock_state.acked.lock().unwrap().as_slice(),
+            &[(token.to_string(), 3)]
+        );
+        assert_eq!(
+            mock_state.consumes.lock().unwrap().get(token).copied(),
+            Some(1)
+        );
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_retries_transient_ack_failure_without_charging_retry_state() {
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let mock_state = MockSkiljState::default();
+        *mock_state.fail_acks.lock().unwrap() = 3;
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+
+        let token = "start-ack-retry-token";
+        enqueue(
+            &mock_state,
+            token,
+            "OrderPlaced",
+            [
+                order_event(1, "OrderPlaced", "w-1"),
+                order_event(2, "OrderPlaced", "w-2"),
+            ],
+        );
+        let stopped = arm_stop_on_ack(&mock_state, token, 2);
+        let mappings = vec![start_mapping(token)];
+        let policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_secs(60),
+            1.0,
+            Duration::from_secs(60),
+            2,
+        );
+        #[derive(Clone, Default)]
+        struct StartWorkflowRecorder(Arc<Mutex<Vec<String>>>);
+        impl temporalio_client::ClientInterceptor for StartWorkflowRecorder {
+            fn start_workflow<'a>(
+                &'a self,
+                input: temporalio_client::StartWorkflowInput,
+                next: temporalio_client::Next<
+                    'a,
+                    temporalio_client::StartWorkflowInput,
+                    std::pin::Pin<
+                        Box<
+                            dyn std::future::Future<
+                                    Output = Result<
+                                        temporalio_client::StartWorkflowOutput,
+                                        temporalio_client::errors::WorkflowStartError,
+                                    >,
+                                > + Send
+                                + 'a,
+                        >,
+                    >,
+                >,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<
+                                temporalio_client::StartWorkflowOutput,
+                                temporalio_client::errors::WorkflowStartError,
+                            >,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(input.options.workflow_id.clone());
+                next.run(input)
+            }
+        }
+        let started_workflows = StartWorkflowRecorder::default();
+        let started_workflows_task = started_workflows.clone();
+        let target = temporal_server.target.clone();
+        let run = tokio::spawn(async move {
+            let connection = Connection::connect(
+                ConnectionOptions::new(format!("http://{target}").parse::<temporalio_client::Url>().unwrap())
+                    .keep_alive(None)
+                    .build(),
+            )
+            .await
+            .expect("connecting to the ephemeral Temporal test server must succeed");
+            let temporal = Client::new(
+                connection,
+                ClientOptions::new("default")
+                    .client_interceptors(vec![Arc::new(started_workflows_task)])
+                    .build(),
+            )
+            .expect("building a recording Client from a fresh connection must succeed");
+            run_until_with_retry(
+                &skilj_base_url,
+                &temporal,
+                "coalesce-ack-retry",
+                &mappings,
+                Duration::from_millis(20),
+                &policy,
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("transient ack failures must retry on poll_interval without 60s backoff")
+            .unwrap();
+
+        assert_eq!(
+            mock_state.consumes.lock().unwrap().get(token).copied(),
+            Some(1),
+            "must not re-consume across transient ack failures"
+        );
+        let expected_attempt = (token.to_string(), 2, Some("epoch-1".to_string()));
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[
+                expected_attempt.clone(),
+                expected_attempt.clone(),
+                expected_attempt.clone(),
+                expected_attempt,
+            ],
+            "all four ack attempts must target the coalesced final sequence with epoch"
+        );
+        assert_eq!(
+            mock_state.acked.lock().unwrap().as_slice(),
+            &[(token.to_string(), 2)]
+        );
+        assert_eq!(
+            started_workflows.0.lock().unwrap().as_slice(),
+            &[
+                "coalesce-ack-retry:order:w-1".to_string(),
+                "coalesce-ack-retry:order:w-2".to_string(),
+            ],
+            "retained unacked Start events must never be re-dispatched across transient ack failures"
+        );
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_drops_pending_on_epoch_changed_without_re_acking() {
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+
+        let token = "start-epoch-token";
+        enqueue(
+            &mock_state,
+            token,
+            "OrderPlaced",
+            [
+                order_event(1, "OrderPlaced", "w-1"),
+                order_event(2, "OrderPlaced", "w-2"),
+            ],
+        );
+        *mock_state.fail_over_to.lock().unwrap() = Some("epoch-2".to_string());
+        mock_state.post_failover_queues.lock().unwrap().insert(
+            token.to_string(),
+            VecDeque::from([order_event(3, "OrderPlaced", "w-3")]),
+        );
+        let stopped = arm_stop_on_ack(&mock_state, token, 3);
+        let mappings = vec![start_mapping(token)];
+        let policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_secs(60),
+            1.0,
+            Duration::from_secs(60),
+            2,
+        );
+        let target = temporal_server.target.clone();
+        let run = tokio::spawn(async move {
+            let temporal = connect_temporal(&format!("http://{target}")).await;
+            run_until_with_retry(
+                &skilj_base_url,
+                &temporal,
+                "coalesce-epoch",
+                &mappings,
+                Duration::from_millis(20),
+                &policy,
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("must drop stale epoch batch and resume on epoch-2")
+            .unwrap();
+
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[
+                (token.to_string(), 2, Some("epoch-1".to_string())),
+                (token.to_string(), 3, Some("epoch-2".to_string())),
+            ],
+            "must drop stale batch without re-acking sequence 2 and ack sequence 3 under epoch-2"
+        );
+        assert_eq!(
+            mock_state.acked.lock().unwrap().as_slice(),
+            &[(token.to_string(), 3)]
+        );
+        assert_eq!(
+            mock_state.consumes.lock().unwrap().get(token).copied(),
+            Some(2)
+        );
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_preserves_ack_error_on_poll_once() {
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
+        let mock_state = MockSkiljState::default();
+        *mock_state.fail_acks.lock().unwrap() = 1;
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+
+        let token = "poll-once-ack-err-token";
+        enqueue(
+            &mock_state,
+            token,
+            "OrderPlaced",
+            [
+                order_event(1, "OrderPlaced", "w-1"),
+                order_event(2, "OrderPlaced", "w-2"),
+            ],
+        );
+        let http = reqwest::Client::new();
+        let err = poll_once(
+            &http,
+            &skilj_base_url,
+            &temporal,
+            "coalesce-poll-err",
+            &start_mapping(token),
+        )
+        .await
+        .expect_err("poll_once must surface ack HTTP 500");
+        assert!(
+            matches!(
+                err,
+                BridgeError::SkiljStatus {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    ..
+                }
+            ),
+            "expected SkiljStatus 500, got {err:?}"
+        );
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[(token.to_string(), 2, Some("epoch-1".to_string()))]
+        );
+        assert!(mock_state.acked.lock().unwrap().is_empty());
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_overlapping_second_instance_after_lease_expiry_deduplicates_and_resyncs() {
+    struct LeaseInner {
+        event_type: String,
+        expected_token: String,
+        a_first_page: Option<Vec<Value>>,
+        b_page: Option<Vec<Value>>,
+        shared_tail: VecDeque<Value>,
+        cursor: i64,
+        a_ack_attempts: Vec<AckAttempt>,
+        b_ack_attempts: Vec<AckAttempt>,
+        a_consumes: usize,
+        b_consumes: usize,
+        stop_on_a_ack_5: Option<tokio::sync::oneshot::Sender<()>>,
+        a_first_consume_started: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    #[derive(Clone)]
+    struct LeaseMock {
+        inner: Arc<Mutex<LeaseInner>>,
+        b_acked_4: Arc<tokio::sync::Notify>,
+    }
+
+    async fn serve_lease_mock(
+        event_type: &str,
+        token: &str,
+        a_first_page: Vec<Value>,
+        b_page: Vec<Value>,
+        tail_event: Value,
+    ) -> (
+        String,
+        LeaseMock,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let mock = LeaseMock {
+            inner: Arc::new(Mutex::new(LeaseInner {
+                event_type: event_type.to_string(),
+                expected_token: token.to_string(),
+                a_first_page: Some(a_first_page),
+                b_page: Some(b_page),
+                shared_tail: VecDeque::from([tail_event]),
+                cursor: 0,
+                a_ack_attempts: Vec::new(),
+                b_ack_attempts: Vec::new(),
+                a_consumes: 0,
+                b_consumes: 0,
+                stop_on_a_ack_5: Some(stop_tx),
+                a_first_consume_started: Some(started_tx),
+            })),
+            b_acked_4: Arc::new(tokio::sync::Notify::new()),
+        };
+
+        async fn consume_a(State(mock): State<LeaseMock>, headers: HeaderMap) -> Json<Value> {
+            let token = bearer_token(&headers);
+            let (event_type, events, hold_for_lease_expiry) = {
+                let mut inner = mock.inner.lock().unwrap();
+                assert_eq!(token, inner.expected_token);
+                inner.a_consumes += 1;
+                if let Some(first) = inner.a_first_page.take() {
+                    if let Some(tx) = inner.a_first_consume_started.take() {
+                        let _ = tx.send(());
+                    }
+                    (inner.event_type.clone(), first, true)
+                } else {
+                    let events = inner.shared_tail.drain(..).collect();
+                    (inner.event_type.clone(), events, false)
+                }
+            };
+            if hold_for_lease_expiry {
+                mock.b_acked_4.notified().await;
+            }
+            Json(json!({
+                "events": events,
+                "eventTypeName": event_type,
+                "epoch": "epoch-1",
+            }))
+        }
+
+        async fn consume_b(State(mock): State<LeaseMock>, headers: HeaderMap) -> Json<Value> {
+            let token = bearer_token(&headers);
+            let (event_type, events) = {
+                let mut inner = mock.inner.lock().unwrap();
+                assert_eq!(token, inner.expected_token);
+                inner.b_consumes += 1;
+                let events = inner.b_page.take().unwrap_or_default();
+                (inner.event_type.clone(), events)
+            };
+            Json(json!({
+                "events": events,
+                "eventTypeName": event_type,
+                "epoch": "epoch-1",
+            }))
+        }
+
+        async fn ack_a(
+            State(mock): State<LeaseMock>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> (StatusCode, Json<Value>) {
+            let token = bearer_token(&headers);
+            let sequence = body["sequence"].as_i64().unwrap();
+            let req_epoch = body["epoch"].as_str().map(str::to_string);
+            let notify = {
+                let mut inner = mock.inner.lock().unwrap();
+                assert_eq!(token, inner.expected_token);
+                inner
+                    .a_ack_attempts
+                    .push((token, sequence, req_epoch.clone()));
+                if sequence < inner.cursor {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({ "code": "acknowledgement_regresses" })),
+                    );
+                }
+                inner.cursor = sequence;
+                if sequence == 5 {
+                    inner.stop_on_a_ack_5.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(tx) = notify {
+                let _ = tx.send(());
+            }
+            (StatusCode::OK, Json(json!({})))
+        }
+
+        async fn ack_b(
+            State(mock): State<LeaseMock>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> (StatusCode, Json<Value>) {
+            let token = bearer_token(&headers);
+            let sequence = body["sequence"].as_i64().unwrap();
+            let req_epoch = body["epoch"].as_str().map(str::to_string);
+            {
+                let mut inner = mock.inner.lock().unwrap();
+                assert_eq!(token, inner.expected_token);
+                inner
+                    .b_ack_attempts
+                    .push((token, sequence, req_epoch.clone()));
+                if sequence < inner.cursor {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({ "code": "acknowledgement_regresses" })),
+                    );
+                }
+                inner.cursor = sequence;
+            }
+            (StatusCode::OK, Json(json!({})))
+        }
+
+        let app = Router::new()
+            .route("/a/v1/events/consume", get(consume_a))
+            .route("/a/v1/events/consume/ack", post(ack_a))
+            .route("/b/v1/events/consume", get(consume_b))
+            .route("/b/v1/events/consume/ack", post(ack_b))
+            .with_state(mock.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), mock, started_rx, stop_rx)
+    }
+
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
+        let http = reqwest::Client::new();
+        let bc = "coalesce-lease-overlap";
+        let policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_secs(60),
+            1.0,
+            Duration::from_secs(60),
+            2,
+        );
+
+        // Phase 1: overlapping Start batch after simulated checkout-lease expiry.
+        let start_token = "lease-start-token";
+        let (start_base, start_mock, start_a_started, start_stopped) = serve_lease_mock(
+            "OrderPlaced",
+            start_token,
+            vec![
+                order_event(1, "OrderPlaced", "o-1"),
+                order_event(2, "OrderPlaced", "o-2"),
+                order_event(3, "OrderPlaced", "o-3"),
+            ],
+            vec![
+                order_event(1, "OrderPlaced", "o-1"),
+                order_event(2, "OrderPlaced", "o-2"),
+                order_event(3, "OrderPlaced", "o-3"),
+                order_event(4, "OrderPlaced", "o-4"),
+            ],
+            order_event(5, "OrderPlaced", "o-5"),
+        )
+        .await;
+        let start_a_url = format!("{start_base}/a");
+        let start_b_url = format!("{start_base}/b");
+        let target = temporal_server.target.clone();
+        let run_a_start = tokio::spawn(async move {
+            let temporal = connect_temporal(&format!("http://{target}")).await;
+            let mappings = vec![start_mapping(start_token)];
+            run_until_with_retry(
+                &start_a_url,
+                &temporal,
+                bc,
+                &mappings,
+                Duration::from_millis(20),
+                &policy,
+                async {
+                    let _ = start_stopped.await;
+                },
+            )
+            .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), start_a_started)
+            .await
+            .expect("instance A must consume its first Start batch")
+            .unwrap();
+        let served_b = poll_once(
+            &http,
+            &start_b_url,
+            &temporal,
+            bc,
+            &start_mapping(start_token),
+        )
+        .await
+        .expect("instance B must dispatch overlapping Start batch");
+        assert_eq!(served_b, 4);
+
+        let mut start_run_ids = Vec::new();
+        for order_id in ["o-1", "o-2", "o-3"] {
+            let desc = temporal
+                .get_workflow_handle::<UntypedWorkflow>(format!("{bc}:order:{order_id}"))
+                .describe(Default::default())
+                .await
+                .expect("workflow started by instance B must exist");
+            start_run_ids.push(desc.run_id().to_string());
+        }
+
+        // Release instance A so it dispatches overlapping [1..=3], hits 409
+        // acknowledgement_regresses on ack(3), drops the stale batch, and
+        // resyncs to consume and ack sequence 5.
+        start_mock.b_acked_4.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), run_a_start)
+            .await
+            .expect("instance A must drop superseded Start batch and resync to sequence 5")
+            .unwrap();
+
+        for (order_id, expected_run_id) in ["o-1", "o-2", "o-3"].iter().zip(start_run_ids.iter()) {
+            let desc = temporal
+                .get_workflow_handle::<UntypedWorkflow>(format!("{bc}:order:{order_id}"))
+                .describe(Default::default())
+                .await
+                .expect("workflow must remain intact after duplicate Start");
+            assert_eq!(desc.run_id(), expected_run_id.as_str());
+        }
+        assert!(temporal
+            .get_workflow_handle::<UntypedWorkflow>(format!("{bc}:order:o-5"))
+            .describe(Default::default())
+            .await
+            .is_ok());
+        {
+            let inner = start_mock.inner.lock().unwrap();
+            assert_eq!(inner.cursor, 5);
+            assert_eq!(inner.a_consumes, 2);
+            assert_eq!(inner.b_consumes, 1);
+            assert_eq!(
+                inner.a_ack_attempts.as_slice(),
+                &[
+                    (start_token.to_string(), 3, Some("epoch-1".to_string())),
+                    (start_token.to_string(), 5, Some("epoch-1".to_string())),
+                ],
+                "instance A must drop superseded Start batch on 409 acknowledgement_regresses without retrying ack(3)"
+            );
+            assert_eq!(
+                inner.b_ack_attempts.as_slice(),
+                &[(start_token.to_string(), 4, Some("epoch-1".to_string()))]
+            );
+        }
+
+        // Phase 2: overlapping Signal batch against the same real workflows.
+        // Note: `temporal-test-server-sdk-rust-0.1.0` drops `request_id` and
+        // `identity` when recording `WorkflowExecutionSignaledEventAttributes`
+        // and does not deduplicate signals server-side (unlike a full Temporal
+        // server, `request_response.proto:927-928`), so this phase records the
+        // outgoing `WorkflowSignalOptions::request_id` from both clients via a
+        // `ClientInterceptor` to prove identical `request_id`s are transmitted
+        // for overlapping deliveries while also proving `409
+        // acknowledgement_regresses` drops the stale batch and resyncs.
+        type RecordedSignal = (String, String, Option<String>);
+        #[derive(Clone, Default)]
+        struct SignalRequestIdRecorder(Arc<Mutex<Vec<RecordedSignal>>>);
+        impl temporalio_client::ClientInterceptor for SignalRequestIdRecorder {
+            fn signal_workflow<'a>(
+                &'a self,
+                input: temporalio_client::SignalWorkflowInput,
+                next: temporalio_client::Next<
+                    'a,
+                    temporalio_client::SignalWorkflowInput,
+                    std::pin::Pin<
+                        Box<
+                            dyn std::future::Future<
+                                    Output = Result<
+                                        (),
+                                        temporalio_client::errors::WorkflowInteractionError,
+                                    >,
+                                > + Send
+                                + 'a,
+                        >,
+                    >,
+                >,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<
+                                (),
+                                temporalio_client::errors::WorkflowInteractionError,
+                            >,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                self.0.lock().unwrap().push((
+                    input.workflow_id.clone(),
+                    input.signal_name.clone(),
+                    input.options.request_id.clone(),
+                ));
+                next.run(input)
+            }
+        }
+        async fn connect_recording(target: &str, recorder: SignalRequestIdRecorder) -> Client {
+            let connection = Connection::connect(
+                ConnectionOptions::new(target.parse::<temporalio_client::Url>().unwrap())
+                    .keep_alive(None)
+                    .build(),
+            )
+            .await
+            .expect("connecting to the ephemeral Temporal test server must succeed");
+            Client::new(
+                connection,
+                ClientOptions::new("default")
+                    .client_interceptors(vec![Arc::new(recorder)])
+                    .build(),
+            )
+            .expect("building a recording Client from a fresh connection must succeed")
+        }
+
+        let signal_token = "lease-signal-token";
+        let (signal_base, signal_mock, signal_a_started, signal_stopped) = serve_lease_mock(
+            "PaymentConfirmed",
+            signal_token,
+            vec![
+                order_event(1, "PaymentConfirmed", "o-1"),
+                order_event(2, "PaymentConfirmed", "o-2"),
+                order_event(3, "PaymentConfirmed", "o-3"),
+            ],
+            vec![
+                order_event(1, "PaymentConfirmed", "o-1"),
+                order_event(2, "PaymentConfirmed", "o-2"),
+                order_event(3, "PaymentConfirmed", "o-3"),
+                order_event(4, "PaymentConfirmed", "o-4"),
+            ],
+            order_event(5, "PaymentConfirmed", "o-5"),
+        )
+        .await;
+        let signal_a_url = format!("{signal_base}/a");
+        let signal_b_url = format!("{signal_base}/b");
+        let recorder_a = SignalRequestIdRecorder::default();
+        let recorder_b = SignalRequestIdRecorder::default();
+        let recorder_a_task = recorder_a.clone();
+        let target = temporal_server.target.clone();
+        let run_a_signal = tokio::spawn(async move {
+            let temporal_a = connect_recording(&format!("http://{target}"), recorder_a_task).await;
+            let mappings = vec![signal_mapping(signal_token)];
+            run_until_with_retry(
+                &signal_a_url,
+                &temporal_a,
+                bc,
+                &mappings,
+                Duration::from_millis(20),
+                &policy,
+                async {
+                    let _ = signal_stopped.await;
+                },
+            )
+            .await;
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), signal_a_started)
+            .await
+            .expect("instance A must consume its first Signal batch")
+            .unwrap();
+        let temporal_b = connect_recording(
+            &format!("http://{}", temporal_server.target),
+            recorder_b.clone(),
+        )
+        .await;
+        let served_b = poll_once(
+            &http,
+            &signal_b_url,
+            &temporal_b,
+            bc,
+            &signal_mapping(signal_token),
+        )
+        .await
+        .expect("instance B must dispatch overlapping Signal batch");
+        assert_eq!(served_b, 4);
+
+        let o5_history_before = temporal
+            .get_workflow_handle::<UntypedWorkflow>(format!("{bc}:order:o-5"))
+            .describe(Default::default())
+            .await
+            .expect("o-5 workflow must exist")
+            .history_length();
+
+        signal_mock.b_acked_4.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), run_a_signal)
+            .await
+            .expect("instance A must drop superseded Signal batch and resync to sequence 5")
+            .unwrap();
+
+        let expected_b_signals: Vec<RecordedSignal> = (1..=4)
+            .map(|seq| {
+                (
+                    format!("{bc}:order:o-{seq}"),
+                    "paymentConfirmed".to_string(),
+                    Some(format!("{bc}:PaymentConfirmed:{seq}")),
+                )
+            })
+            .collect();
+        let expected_a_signals: Vec<RecordedSignal> = [1, 2, 3, 5]
+            .into_iter()
+            .map(|seq| {
+                (
+                    format!("{bc}:order:o-{seq}"),
+                    "paymentConfirmed".to_string(),
+                    Some(format!("{bc}:PaymentConfirmed:{seq}")),
+                )
+            })
+            .collect();
+        assert_eq!(recorder_b.0.lock().unwrap().as_slice(), expected_b_signals);
+        assert_eq!(
+            recorder_a.0.lock().unwrap().as_slice(),
+            expected_a_signals,
+            "instance A must transmit identical Signal request_ids for overlapping sequences 1..=3 and unique request_id for resynced sequence 5"
+        );
+        let o5_history_after = temporal
+            .get_workflow_handle::<UntypedWorkflow>(format!("{bc}:order:o-5"))
+            .describe(Default::default())
+            .await
+            .expect("o-5 workflow must exist after signal 5")
+            .history_length();
+        assert!(
+            o5_history_after > o5_history_before,
+            "resynced signal 5 must be delivered to o-5 ({o5_history_before} -> {o5_history_after})"
+        );
+        {
+            let inner = signal_mock.inner.lock().unwrap();
+            assert_eq!(inner.cursor, 5);
+            assert_eq!(inner.a_consumes, 2);
+            assert_eq!(inner.b_consumes, 1);
+            assert_eq!(
+                inner.a_ack_attempts.as_slice(),
+                &[
+                    (signal_token.to_string(), 3, Some("epoch-1".to_string())),
+                    (signal_token.to_string(), 5, Some("epoch-1".to_string())),
+                ],
+                "instance A must drop superseded Signal batch on 409 acknowledgement_regresses without retrying ack(3)"
+            );
+            assert_eq!(
+                inner.b_ack_attempts.as_slice(),
+                &[(signal_token.to_string(), 4, Some("epoch-1".to_string()))]
+            );
+        }
+        let _ = temporal_server;
+    });
+}
+
+#[test]
+fn ack_coalescing_retries_mid_page_transient_ack_without_redispatching_handled_events() {
+    type RecordedSignal = (String, Option<String>);
+    #[derive(Clone, Default)]
+    struct SignalDispatchRecorder(Arc<Mutex<Vec<RecordedSignal>>>);
+    impl temporalio_client::ClientInterceptor for SignalDispatchRecorder {
+        fn signal_workflow<'a>(
+            &'a self,
+            input: temporalio_client::SignalWorkflowInput,
+            next: temporalio_client::Next<
+                'a,
+                temporalio_client::SignalWorkflowInput,
+                std::pin::Pin<
+                    Box<
+                        dyn std::future::Future<
+                                Output = Result<
+                                    (),
+                                    temporalio_client::errors::WorkflowInteractionError,
+                                >,
+                            > + Send
+                            + 'a,
+                    >,
+                >,
+            >,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<(), temporalio_client::errors::WorkflowInteractionError>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            self.0
+                .lock()
+                .unwrap()
+                .push((input.workflow_id.clone(), input.options.request_id.clone()));
+            next.run(input)
+        }
+    }
+
+    runtime().block_on(async {
+        let Some(temporal_server) = start_temporal().await else {
+            return;
+        };
+        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
+        let mock_state = MockSkiljState::default();
+        *mock_state.fail_acks.lock().unwrap() = 2;
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+        let bc = "coalesce-mid-ack-retry";
+        start_workflow(&temporal, bc, "w-1").await;
+        start_workflow(&temporal, bc, "w-4").await;
+
+        let token = "mid-ack-retry-token";
+        enqueue(
+            &mock_state,
+            token,
+            "PaymentConfirmed",
+            [
+                order_event(1, "PaymentConfirmed", "w-1"),
+                untagged_event(2, "PaymentConfirmed"),
+                order_event(3, "PaymentConfirmed", "missing-3"),
+                order_event(4, "PaymentConfirmed", "w-4"),
+            ],
+        );
+
+        let mappings = vec![signal_mapping(token)];
+        let policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_secs(60),
+            1.0,
+            Duration::from_secs(60),
+            3,
+        );
+        let recorder = SignalDispatchRecorder::default();
+        let recorder_task = recorder.clone();
+        let target = temporal_server.target.clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(async move {
+            let connection = Connection::connect(
+                ConnectionOptions::new(
+                    format!("http://{target}")
+                        .parse::<temporalio_client::Url>()
+                        .unwrap(),
+                )
+                .keep_alive(None)
+                .build(),
+            )
+            .await
+            .expect("connecting to the ephemeral Temporal test server must succeed");
+            let temporal = Client::new(
+                connection,
+                ClientOptions::new("default")
+                    .client_interceptors(vec![Arc::new(recorder_task)])
+                    .build(),
+            )
+            .expect("building a recording Client from a fresh connection must succeed");
+            run_until_with_retry(
+                &skilj_base_url,
+                &temporal,
+                bc,
+                &mappings,
+                Duration::from_millis(20),
+                &policy,
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await;
+        });
+
+        let mut saw_ack_2 = false;
+        for _ in 0..250 {
+            if mock_state
+                .acked
+                .lock()
+                .unwrap()
+                .contains(&(token.to_string(), 2))
+            {
+                saw_ack_2 = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            saw_ack_2,
+            "mid-page run must flush sequence 2 once transient ack failures clear: {:?}",
+            mock_state.ack_attempts.lock().unwrap()
+        );
+
+        // Hold longer than 7 poll intervals so sequence 3 stays in 60s backoff
+        // after ack(2) succeeds without re-consuming or re-acking sequence 2.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let _ = stop.send(());
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("run_until_with_retry must stop cleanly")
+            .unwrap();
+
+        assert_eq!(
+            mock_state.consumes.lock().unwrap().get(token).copied(),
+            Some(1),
+            "must not re-consume across mid-page transient ack failures"
+        );
+        let expected_ack = (token.to_string(), 2, Some("epoch-1".to_string()));
+        assert_eq!(
+            mock_state.ack_attempts.lock().unwrap().as_slice(),
+            &[expected_ack.clone(), expected_ack.clone(), expected_ack],
+            "must retry ack(2) twice and never send ack(2) again after it succeeds"
+        );
+        assert_eq!(
+            mock_state.acked.lock().unwrap().as_slice(),
+            &[(token.to_string(), 2)]
+        );
+        assert_eq!(
+            recorder.0.lock().unwrap().as_slice(),
+            &[
+                (
+                    format!("{bc}:order:w-1"),
+                    Some(format!("{bc}:PaymentConfirmed:1")),
+                ),
+                (
+                    format!("{bc}:order:missing-3"),
+                    Some(format!("{bc}:PaymentConfirmed:3")),
+                ),
+                (
+                    format!("{bc}:order:missing-3"),
+                    Some(format!("{bc}:PaymentConfirmed:3")),
+                ),
+            ],
+            "handled event 1 must never be re-dispatched across transient ack failures"
         );
         let _ = temporal_server;
     });
