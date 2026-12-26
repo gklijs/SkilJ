@@ -138,6 +138,12 @@ pub fn all_events_field(n: &Naming) -> SubscriptionField {
         SubscriptionFieldFuture::new(async move {
             let state = ctx.data::<GraphqlState>()?.clone();
             let bounded_context_name = ctx.args.try_get("boundedContext")?.string()?.to_string();
+            // Subscribed before `require_read_mapping` (mirroring
+            // `websocket.rs` and drift audit finding #7's ordering for
+            // `event_broadcaster`): a revocation committed after the access
+            // check reads `Active` must already have a live receiver so a
+            // quiet subscription cannot miss it and hang indefinitely.
+            let mut revocation_rx = state.revocation_broadcaster.subscribe();
             let access_mapping =
                 require_read_mapping(&ctx, &state.pool, &bounded_context_name).await?;
 
@@ -225,7 +231,6 @@ pub fn all_events_field(n: &Naming) -> SubscriptionField {
             Ok(crate::stream_gen::try_stream_fn(move |yielder| async move {
                 let _slot = slot;
                 let mut current = Subscription::AllEventsSubscription(Box::new(initial));
-                let mut revocation_rx = state.revocation_broadcaster.subscribe();
                 // docs/architecture.md §84: the committed span between
                 // `fromSequence` and the latest sequence at subscribe
                 // time, delivered first, in order; live events at or
@@ -343,6 +348,12 @@ pub fn events_by_type_field(n: &Naming) -> SubscriptionField {
         SubscriptionFieldFuture::new(async move {
             let state = ctx.data::<GraphqlState>()?.clone();
             let bounded_context_name = ctx.args.try_get("boundedContext")?.string()?.to_string();
+            // Subscribed before `require_read_mapping` (mirroring
+            // `websocket.rs` and drift audit finding #7's ordering for
+            // `event_broadcaster`): a revocation committed after the access
+            // check reads `Active` must already have a live receiver so a
+            // quiet subscription cannot miss it and hang indefinitely.
+            let mut revocation_rx = state.revocation_broadcaster.subscribe();
             let access_mapping =
                 require_read_mapping(&ctx, &state.pool, &bounded_context_name).await?;
             let event_type_name = ctx.args.try_get("eventType")?.string()?.to_string();
@@ -411,7 +422,6 @@ pub fn events_by_type_field(n: &Naming) -> SubscriptionField {
             Ok(crate::stream_gen::try_stream_fn(move |yielder| async move {
                 let _slot = slot;
                 let mut current = Subscription::EventTypeSubscription(Box::new(initial));
-                let mut revocation_rx = state.revocation_broadcaster.subscribe();
                 // docs/architecture.md §84: the committed span between
                 // `fromSequence` and the latest sequence at subscribe
                 // time, delivered first, in order; live events at or

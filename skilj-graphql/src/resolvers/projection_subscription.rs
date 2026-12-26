@@ -61,6 +61,13 @@ pub fn projection_updates_field(n: &Naming) -> SubscriptionField {
                 let state = ctx.data::<GraphqlState>()?.clone();
                 let bounded_context_name =
                     ctx.args.try_get("boundedContext")?.string()?.to_string();
+                // Subscribed before `require_read_mapping` (mirroring
+                // `websocket.rs` and drift audit finding #7's ordering in
+                // `event_subscription.rs`): a revocation committed after the
+                // access check reads `Active` must already have a live
+                // receiver so a quiet subscription cannot miss it and hang
+                // indefinitely.
+                let mut revocation_rx = state.revocation_broadcaster.subscribe();
                 let access_mapping =
                     require_read_mapping(&ctx, &state.pool, &bounded_context_name).await?;
                 let name = ctx.args.try_get("name")?.string()?.to_string();
@@ -124,7 +131,6 @@ pub fn projection_updates_field(n: &Naming) -> SubscriptionField {
                         .yield_ok(FieldValue::owned_any(initial_value).with_type(type_name.clone()))
                         .await;
 
-                    let mut revocation_rx = state.revocation_broadcaster.subscribe();
                     loop {
                         let event = tokio::select! {
                             revoked = revocation_rx.recv() => {

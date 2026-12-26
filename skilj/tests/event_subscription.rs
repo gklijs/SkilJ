@@ -2404,6 +2404,21 @@ fn revoking_a_mapping_closes_subscription_with_grant_not_active_while_keeping_so
         };
         skilj_core::db::insert_role(&pool, &sa_role).await.unwrap();
 
+        let admin_subject = unique_name("admin");
+        let admin_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: admin_subject.clone(),
+            name: "Admin".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &admin_role)
+            .await
+            .unwrap();
+
         let reader_subject = unique_name("reader");
         let reader_role = Role {
             identity_subject_key: None,
@@ -2433,6 +2448,23 @@ fn revoking_a_mapping_closes_subscription_with_grant_not_active_while_keeping_so
         skilj_core::db::insert_role_access_mapping(
             &pool,
             &RoleAccessMapping {
+                role: admin_role.clone(),
+                bounded_context: bc.clone(),
+                level: AccessLevel::Admin,
+                can_read_sensitive: false,
+                scope: None,
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
                 role: reader_role.clone(),
                 bounded_context: bc,
                 level: AccessLevel::Read,
@@ -2448,7 +2480,7 @@ fn revoking_a_mapping_closes_subscription_with_grant_not_active_while_keeping_so
         .await
         .unwrap();
 
-        let (skilj, _) = Skilj::builder(database_url)
+        let (skilj, report) = Skilj::builder(database_url)
             .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(4))
             .identity_provider(IdpConfig::new(
                 jwks_url.parse().unwrap(),
@@ -2456,9 +2488,14 @@ fn revoking_a_mapping_closes_subscription_with_grant_not_active_while_keeping_so
                 TEST_AUDIENCE,
                 SigningAlgorithm::Rs256,
             ))
+            .bounded_context(bc_name.clone())
+            .event_type::<MoneyDeposited>()
+            .command_type::<DepositMoney>()
+            .reconciliation_role(admin_subject.clone())
             .build()
             .await
             .unwrap();
+        assert_eq!(report.skipped_no_access, Vec::<String>::new());
         let router = skilj.graphql_router().await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2467,8 +2504,54 @@ fn revoking_a_mapping_closes_subscription_with_grant_not_active_while_keeping_so
             axum::serve(listener, serve_router).await.unwrap();
         });
 
+        let admin_jwt = sign_jwt(&admin_subject);
+        for amount in [10, 20] {
+            let response = graphql_request(
+                &router,
+                Some(&admin_jwt),
+                DEPOSIT_MONEY_MUTATION,
+                json!({ "bc": bc_name, "payload": format!(r#"{{"amount":{amount}}}"#) }),
+            )
+            .await;
+            assert!(
+                response.get("errors").is_none(),
+                "unexpected errors: {response:?}"
+            );
+            assert_eq!(response["data"]["submitCommand"]["accepted"], true);
+        }
+
         let mut ws = ws_connect(&format!("ws://{addr}/graphql")).await;
-        init_and_subscribe(&mut ws, &sign_jwt(&reader_subject), &bc_name).await;
+        ws_send_json(
+            &mut ws,
+            json!({
+                "type": "connection_init",
+                "payload": { "Authorization": format!("Bearer {}", sign_jwt(&reader_subject)) },
+            }),
+        )
+        .await;
+        assert_eq!(ws_recv_json(&mut ws).await["type"], "connection_ack");
+        // Replay sequence 1 from fromSequence: 0 so receiving it proves the
+        // subscription schema build, access check, and stream loop are active
+        // before revoking the mapping with no further events submitted.
+        ws_send_json(
+            &mut ws,
+            json!({
+                "id": "1",
+                "type": "subscribe",
+                "payload": {
+                    "query": "subscription($bc: String!) { allEvents(boundedContext: $bc, fromSequence: 0) { sequence } }",
+                    "variables": { "bc": bc_name },
+                },
+            }),
+        )
+        .await;
+        let baseline = ws_recv_json(&mut ws).await;
+        assert_eq!(baseline["id"], "1", "{baseline}");
+        assert_eq!(baseline["type"], "next", "{baseline}");
+        assert_eq!(
+            baseline["payload"]["data"]["allEvents"]["sequence"], 1,
+            "{baseline}"
+        );
         assert_eq!(
             ws_try_recv_json(&mut ws, Duration::from_millis(200)).await,
             None
@@ -2511,5 +2594,264 @@ fn revoking_a_mapping_closes_subscription_with_grant_not_active_while_keeping_so
         assert_eq!(alive["id"], "2", "{alive}");
         assert!(alive["payload"].get("errors").is_none(), "{alive}");
         assert_eq!(ws_recv_json(&mut ws).await["type"], "complete");
+
+        drop(ws);
+        skilj.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
+async fn wait_for_lock_waiter(pool: &skilj_core::db::Pool, table_ref: &str, query_marker: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pg_stat_activity \
+                 WHERE pid <> pg_backend_pid() \
+                   AND datname = current_database() \
+                   AND state = 'active' \
+                   AND wait_event_type = 'Lock' \
+                   AND strpos(query, $1) > 0 \
+                   AND strpos(query, $2) > 0 \
+             )",
+        )
+        .bind(table_ref)
+        .bind(query_marker)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {table_ref} lock waiter matching {query_marker}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Regression test for subscribing to `revocation_broadcaster` before
+/// `require_read_mapping`: holding an `ACCESS EXCLUSIVE` lock on the bounded
+/// context's `events` table pauses both `allEvents` and `eventsByType` inside
+/// `resolve_start` — strictly after `require_read_mapping` saw `Active` and
+/// before `try_stream_fn` is polled. A revocation committed in that window
+/// must still close the quiet subscription with `grant_not_active`.
+#[test]
+fn revoking_a_mapping_after_access_check_before_stream_starts_closes_subscription() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let sa_subject = unique_name("superadmin");
+        let sa_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: sa_subject.clone(),
+            name: "Superadmin".to_string(),
+            superadmin: true,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &sa_role).await.unwrap();
+
+        let admin_subject = unique_name("admin");
+        let admin_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: admin_subject.clone(),
+            name: "Admin".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &admin_role)
+            .await
+            .unwrap();
+
+        let bc_name = unique_name("banking");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: admin_role.clone(),
+                bounded_context: bc.clone(),
+                level: AccessLevel::Admin,
+                can_read_sensitive: false,
+                scope: None,
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut readers = Vec::new();
+        for label in ["all_events", "events_by_type"] {
+            let subject = unique_name(label);
+            let role = Role {
+                identity_subject_key: None,
+                id: generate_token_id(),
+                external_subject: subject,
+                name: format!("Reader {label}"),
+                superadmin: false,
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            };
+            skilj_core::db::insert_role(&pool, &role).await.unwrap();
+            skilj_core::db::insert_role_access_mapping(
+                &pool,
+                &RoleAccessMapping {
+                    role: role.clone(),
+                    bounded_context: bc.clone(),
+                    level: AccessLevel::Read,
+                    can_read_sensitive: false,
+                    scope: None,
+                    capabilities: Default::default(),
+                    delegable: Default::default(),
+                    status: RoleStatus::Active,
+                    created_at: test_now(),
+                    revoked_at: None,
+                },
+            )
+            .await
+            .unwrap();
+            readers.push(role);
+        }
+
+        let (skilj, report) = Skilj::builder(database_url)
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(4))
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(bc_name.clone())
+            .event_type::<MoneyDeposited>()
+            .command_type::<DepositMoney>()
+            .reconciliation_role(admin_subject)
+            .build()
+            .await
+            .unwrap();
+        assert_eq!(report.skipped_no_access, Vec::<String>::new());
+        let router = skilj.graphql_router().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve_router = router.clone();
+        tokio::spawn(async move {
+            axum::serve(listener, serve_router).await.unwrap();
+        });
+
+        let table_ref = format!("\"bc_{bc_name}\".events");
+        let lock_sql = format!("LOCK TABLE {table_ref} IN ACCESS EXCLUSIVE MODE");
+        let cases = [
+            (
+                "allEvents",
+                &readers[0],
+                "subscription($bc: String!) { allEvents(boundedContext: $bc) { sequence } }",
+            ),
+            (
+                "eventsByType",
+                &readers[1],
+                "subscription($bc: String!) { eventsByType(boundedContext: $bc, eventType: \"MoneyDeposited\") { sequence } }",
+            ),
+        ];
+
+        for (label, reader_role, query) in cases {
+            let mut lock_tx = pool.begin().await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(lock_sql.clone()))
+                .execute(&mut *lock_tx)
+                .await
+                .unwrap();
+
+            let mut ws = ws_connect(&format!("ws://{addr}/graphql")).await;
+            ws_send_json(
+                &mut ws,
+                json!({
+                    "type": "connection_init",
+                    "payload": { "Authorization": format!("Bearer {}", sign_jwt(&reader_role.external_subject)) },
+                }),
+            )
+            .await;
+            assert_eq!(ws_recv_json(&mut ws).await["type"], "connection_ack");
+            ws_send_json(
+                &mut ws,
+                json!({
+                    "id": "1",
+                    "type": "subscribe",
+                    "payload": {
+                        "query": query,
+                        "variables": { "bc": bc_name },
+                    },
+                }),
+            )
+            .await;
+
+            wait_for_lock_waiter(&pool, &table_ref, "MAX(sequence)").await;
+
+            let response = graphql_request(
+                &router,
+                Some(&sign_jwt(&sa_subject)),
+                REVOKE_ROLE_ACCESS_MAPPING_MUTATION,
+                json!({ "roleId": reader_role.id, "bc": bc_name }),
+            )
+            .await;
+            assert!(
+                response.get("errors").is_none(),
+                "{label}: unexpected errors: {response:?}"
+            );
+            assert_eq!(
+                response["data"]["revokeRoleAccessMapping"]["status"], "REVOKED",
+                "{label}: {response:?}"
+            );
+
+            lock_tx.rollback().await.unwrap();
+
+            let closing = ws_recv_json(&mut ws).await;
+            assert_eq!(closing["id"], "1", "{label}: {closing}");
+            assert_eq!(closing["type"], "next", "{label}: {closing}");
+            assert_eq!(
+                closing["payload"]["errors"][0]["extensions"]["code"], "grant_not_active",
+                "{label}: {closing}"
+            );
+            let complete = ws_recv_json(&mut ws).await;
+            assert_eq!(complete["id"], "1", "{label}: {complete}");
+            assert_eq!(complete["type"], "complete", "{label}: {complete}");
+
+            ws_send_json(
+                &mut ws,
+                json!({
+                    "id": "2",
+                    "type": "subscribe",
+                    "payload": { "query": "{ epoch }" },
+                }),
+            )
+            .await;
+            let alive = ws_recv_json(&mut ws).await;
+            assert_eq!(alive["id"], "2", "{label}: {alive}");
+            assert!(alive["payload"].get("errors").is_none(), "{label}: {alive}");
+            assert_eq!(ws_recv_json(&mut ws).await["type"], "complete", "{label}");
+            drop(ws);
+        }
+
+        skilj.shutdown(Duration::from_secs(5)).await;
     });
 }

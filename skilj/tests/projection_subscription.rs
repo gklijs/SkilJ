@@ -1239,3 +1239,158 @@ fn a_websocket_operation_outside_the_callers_tier_fails_validation() {
         unknown(&ws_recv_json(&mut ws).await, "capabilityOverview");
     });
 }
+
+/// Regression test for subscribing to `revocation_broadcaster` before
+/// `require_read_mapping` in `projectionUpdates`: holding an `ACCESS EXCLUSIVE`
+/// lock on the bounded context's `projection_state` table pauses the
+/// subscription inside `fetch_projection_result` — strictly after
+/// `require_read_mapping` saw `Active` and before the stream loop starts —
+/// without blocking other tests' `for_caller` schema builds (which read
+/// `projections`, not `projection_state`). A revocation committed in that
+/// window must still close the quiet subscription with `grant_not_active`.
+#[test]
+fn revoking_a_mapping_after_access_check_before_stream_loop_closes_projection_updates() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+        let fixture = setup(pool.clone(), unique_name("banking")).await;
+        grant_reader(&fixture).await;
+
+        let sa_subject = unique_name("superadmin");
+        let sa_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: sa_subject.clone(),
+            name: "Superadmin".to_string(),
+            superadmin: true,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &sa_role).await.unwrap();
+
+        let (skilj, report) = Skilj::builder(database_url)
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(4))
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(fixture.bc_name.clone())
+            .event_type::<MoneyDeposited>()
+            .command_type::<DepositMoney>()
+            .projection::<AccountBalance>()
+            .reconciliation_role(fixture.admin_subject.clone())
+            .build()
+            .await
+            .unwrap();
+        assert_eq!(report.skipped_no_access, Vec::<String>::new());
+
+        let router = skilj.graphql_router().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve_router = router.clone();
+        tokio::spawn(async move {
+            axum::serve(listener, serve_router).await.unwrap();
+        });
+
+        let table_ref = format!("\"bc_{}\".projection_state", fixture.bc_name);
+        let mut lock_tx = pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {table_ref} IN ACCESS EXCLUSIVE MODE"
+        )))
+        .execute(&mut *lock_tx)
+        .await
+        .unwrap();
+
+        let type_name =
+            skilj_graphql::projection_types::graphql_type_name(&fixture.bc_name, "AccountBalance");
+        let subscription_query = format!(
+            "subscription($bc: String!) {{ \
+                projectionUpdates(boundedContext: $bc, name: \"AccountBalance\") {{ \
+                    ... on {type_name} {{ total }} \
+                }} \
+            }}"
+        );
+        let mut ws = subscribe(
+            addr,
+            &sign_jwt(&fixture.reader_role.external_subject),
+            &subscription_query,
+            json!({ "bc": fixture.bc_name }),
+        )
+        .await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pg_stat_activity \
+                     WHERE pid <> pg_backend_pid() \
+                       AND datname = current_database() \
+                       AND state = 'active' \
+                       AND wait_event_type = 'Lock' \
+                       AND strpos(query, $1) > 0 \
+                       AND strpos(query, 'as_of_sequence') > 0 \
+                 )",
+            )
+            .bind(&table_ref)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {table_ref} lock waiter"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let response = graphql_request(
+            &router,
+            Some(&sign_jwt(&sa_subject)),
+            "mutation($roleId: ID!, $bc: String!) { \
+                revokeRoleAccessMapping(roleId: $roleId, boundedContext: $bc) { status } \
+            }",
+            json!({ "roleId": fixture.reader_role.id, "bc": fixture.bc_name }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors: {response:?}"
+        );
+        assert_eq!(
+            response["data"]["revokeRoleAccessMapping"]["status"],
+            "REVOKED"
+        );
+
+        lock_tx.rollback().await.unwrap();
+
+        let initial = ws_recv_json(&mut ws).await;
+        assert_eq!(initial["id"], "1", "{initial}");
+        assert_eq!(initial["type"], "next", "{initial}");
+        assert_eq!(
+            initial["payload"]["data"]["projectionUpdates"]["total"], 0,
+            "{initial}"
+        );
+
+        let closing = ws_recv_json(&mut ws).await;
+        assert_eq!(closing["id"], "1", "{closing}");
+        assert_eq!(closing["type"], "next", "{closing}");
+        assert_eq!(
+            closing["payload"]["errors"][0]["extensions"]["code"], "grant_not_active",
+            "{closing}"
+        );
+        let complete = ws_recv_json(&mut ws).await;
+        assert_eq!(complete["id"], "1", "{complete}");
+        assert_eq!(complete["type"], "complete", "{complete}");
+
+        drop(ws);
+        skilj.shutdown(Duration::from_secs(5)).await;
+    });
+}
