@@ -734,6 +734,26 @@ fn commit(consumer: &StreamConsumer, msg: &OwnedMessage) {
     }
 }
 
+/// Returns the last message in the leading contiguous `Handled::Commit`
+/// prefix of `handled`, stopping at the first `Handled::Stopped`.
+/// Returns `None` when `handled` is empty or starts with `Handled::Stopped`.
+fn highest_contiguous_commit(handled: &[(OwnedMessage, Handled)]) -> Option<&OwnedMessage> {
+    handled
+        .iter()
+        .take_while(|(_, outcome)| matches!(outcome, Handled::Commit))
+        .map(|(msg, _)| msg)
+        .last()
+}
+
+/// Commits at most one offset for a completed batch returned by
+/// [`handle_inbound_messages`]: the highest contiguous `Handled::Commit`
+/// message from the start of the batch, never past a `Handled::Stopped`.
+fn commit_handled(consumer: &StreamConsumer, handled: &[(OwnedMessage, Handled)]) {
+    if let Some(msg) = highest_contiguous_commit(handled) {
+        commit(consumer, msg);
+    }
+}
+
 /// Resolves once `stop` has been set - [`run_inbound_until`]'s signal to
 /// a message's retry backoff that the loop is stopping.
 async fn stopping(mut stop: tokio::sync::watch::Receiver<bool>) {
@@ -776,8 +796,9 @@ fn batch_item(
 /// first that the batch didn't get done goes through
 /// [`dispatch_with_retry`] alone, retried and finally parked as before,
 /// and the rest are batched again after it. Returns the messages it
-/// handled, in order, so the caller can commit them; once one is
-/// `Stopped`, the rest are left out, uncommitted.
+/// handled, in order, so the caller can commit the highest contiguous
+/// `Handled::Commit` offset once for the batch; once one is `Stopped`,
+/// the rest are left out, uncommitted.
 async fn handle_inbound_messages(
     http: &reqwest::Client,
     skilj_base_url: &str,
@@ -1005,10 +1026,10 @@ async fn dispatch_with_retry(
 /// Runs forever: for every message this `consumer` receives (already
 /// subscribed to whatever topics its own caller configured), looks up
 /// the [`InboundMapping`] for that message's own topic and dispatches it
-/// via [`dispatch_inbound_message`], committing the offset
-/// (`CommitMode::Async` - the caller's own `ClientConfig` must set
-/// `enable.auto.commit = false` for this to be the only thing that ever
-/// advances it) once that call succeeds.
+/// via [`dispatch_inbound_message`], committing the highest contiguous
+/// handled offset once per completed batch (`CommitMode::Async` - the
+/// caller's own `ClientConfig` must set `enable.auto.commit = false` for
+/// this to be the only thing that ever advances it).
 ///
 /// Messages of one partition are dispatched in offset order, one call in
 /// flight - one message, or the ones that waited behind the previous
@@ -1102,6 +1123,10 @@ pub async fn run_inbound_until(
 /// message arrives for more to join it. [`run_inbound`] and
 /// [`run_inbound_until`] use [`InboundBatching::default`];
 /// [`InboundBatching::off`] sends one message a call, as before batching.
+/// Once a partition's batch finishes (including while draining in-flight
+/// work after `stop` resolves), the loop commits at most once - the
+/// highest contiguous handled offset from the start of the batch, never
+/// past a message left uncommitted because `stop` resolved.
 pub async fn run_inbound_until_with(
     consumer: &StreamConsumer,
     http: &reqwest::Client,
@@ -1154,11 +1179,7 @@ pub async fn run_inbound_until_with(
                 else {
                     continue;
                 };
-                for (msg, handled) in &handled {
-                    if let Handled::Commit = handled {
-                        commit(consumer, msg);
-                    }
-                }
+                commit_handled(consumer, &handled);
                 let Some(state) = partitions.get_mut(&key) else {
                     continue;
                 };
@@ -1260,11 +1281,7 @@ pub async fn run_inbound_until_with(
     }
     let _ = stopping_tx.send(true);
     while let Some(handled) = in_flight.next().await {
-        for (msg, handled) in &handled {
-            if let Handled::Commit = handled {
-                commit(consumer, msg);
-            }
-        }
+        commit_handled(consumer, &handled);
     }
 }
 
@@ -1294,5 +1311,61 @@ mod tests {
             body: r#"{"code":"unrecognised_credential"}"#.to_string(),
         }
         .is_permanent_park_refusal());
+    }
+
+    fn dummy_message(offset: i64) -> OwnedMessage {
+        OwnedMessage::new(
+            None,
+            None,
+            "orders".to_string(),
+            rdkafka::Timestamp::NotAvailable,
+            0,
+            offset,
+            None,
+        )
+    }
+
+    #[test]
+    fn highest_contiguous_commit_handles_empty_leading_stopped_mixed_and_all_commit() {
+        assert!(highest_contiguous_commit(&[]).is_none());
+
+        let leading_stopped = vec![(dummy_message(0), Handled::Stopped)];
+        assert!(highest_contiguous_commit(&leading_stopped).is_none());
+
+        let stopped_then_commit = vec![
+            (dummy_message(0), Handled::Stopped),
+            (dummy_message(1), Handled::Commit),
+        ];
+        assert!(highest_contiguous_commit(&stopped_then_commit).is_none());
+
+        let prefix_then_stopped = vec![
+            (dummy_message(0), Handled::Commit),
+            (dummy_message(1), Handled::Commit),
+            (dummy_message(2), Handled::Stopped),
+        ];
+        assert_eq!(
+            highest_contiguous_commit(&prefix_then_stopped).map(Message::offset),
+            Some(1)
+        );
+
+        let gap_stopped = vec![
+            (dummy_message(0), Handled::Commit),
+            (dummy_message(1), Handled::Stopped),
+            (dummy_message(2), Handled::Commit),
+        ];
+        assert_eq!(
+            highest_contiguous_commit(&gap_stopped).map(Message::offset),
+            Some(0)
+        );
+
+        let all_commit = vec![
+            (dummy_message(0), Handled::Commit),
+            (dummy_message(1), Handled::Commit),
+            (dummy_message(2), Handled::Commit),
+        ];
+        assert_eq!(
+            highest_contiguous_commit(&all_commit).map(Message::offset),
+            Some(2)
+        );
     }
 }

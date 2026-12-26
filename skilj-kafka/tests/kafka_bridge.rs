@@ -24,9 +24,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
-use rdkafka::consumer::{Consumer, StreamConsumer};
+use rdkafka::consumer::{BaseConsumer, Consumer, StreamConsumer};
+use rdkafka::error::KafkaError;
 use rdkafka::producer::{FutureProducer, FutureRecord};
-use rdkafka::{ClientConfig, Message};
+use rdkafka::{ClientConfig, Message, Offset, TopicPartitionList};
 use serde_json::{json, Value};
 use skilj_kafka::{
     dispatch_inbound_message, header_str, produce_once, run_inbound, run_inbound_until,
@@ -34,6 +35,7 @@ use skilj_kafka::{
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use testcontainers_modules::kafka::apache;
@@ -232,6 +234,8 @@ struct MockSkiljState {
     fail_order_ids: Arc<Mutex<std::collections::HashSet<String>>>,
     /// How many requests `fail_order_ids` refused.
     refused_order_requests: Arc<Mutex<usize>>,
+    /// Notified whenever `fail_order_ids` refuses a request.
+    order_refused: Arc<tokio::sync::Notify>,
     /// Every `POST /v1/parked-deliveries` body this mock ever received.
     parked_deliveries: Arc<Mutex<Vec<Value>>>,
     /// Permanent park refusal responses returned for `"o-unparkable"`.
@@ -326,6 +330,7 @@ async fn post_events_external(
         .is_some_and(|id| state.fail_order_ids.lock().unwrap().contains(id))
     {
         *state.refused_order_requests.lock().unwrap() += 1;
+        state.order_refused.notify_waiters();
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(Value::Null));
     }
     state.external_requests.lock().unwrap().push(body);
@@ -595,13 +600,282 @@ async fn create_topic_with_partitions(bootstrap_servers: &str, topic: &str, part
 }
 
 fn unique_topic(prefix: &str) -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     format!(
-        "{prefix}-{}",
+        "{prefix}-{}-{seq}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
     )
+}
+
+/// Decodes a Kafka `__consumer_offsets` `OffsetCommitKey` (version 0 or 1).
+/// Returns `(group_id, topic, partition)`, or `None` for `GroupMetadataKey`
+/// (version 2) and any other key format.
+fn decode_offset_commit_key(key: &[u8]) -> Option<(&str, &str, i32)> {
+    if key.len() < 2 {
+        return None;
+    }
+    let version = i16::from_be_bytes([key[0], key[1]]);
+    if version != 0 && version != 1 {
+        return None;
+    }
+    let mut pos = 2;
+    let read_string = |pos: &mut usize| -> Option<&str> {
+        let len_bytes = key.get(*pos..pos.checked_add(2)?)?;
+        let len = i16::from_be_bytes([len_bytes[0], len_bytes[1]]);
+        if len < 0 {
+            return None;
+        }
+        *pos += 2;
+        let end = pos.checked_add(len as usize)?;
+        let value = std::str::from_utf8(key.get(*pos..end)?).ok()?;
+        *pos = end;
+        Some(value)
+    };
+    let group = read_string(&mut pos)?;
+    let topic = read_string(&mut pos)?;
+    let partition_bytes = key.get(pos..pos.checked_add(4)?)?;
+    let partition = i32::from_be_bytes([
+        partition_bytes[0],
+        partition_bytes[1],
+        partition_bytes[2],
+        partition_bytes[3],
+    ]);
+    pos += 4;
+    if pos != key.len() {
+        return None;
+    }
+    Some((group, topic, partition))
+}
+
+/// Captures the current high watermark of every `__consumer_offsets` partition.
+/// Returns an empty map if the internal topic does not exist yet.
+async fn snapshot_consumer_offsets_watermarks(bootstrap_servers: &str) -> HashMap<i32, i64> {
+    let bootstrap = bootstrap_servers.to_string();
+    tokio::task::spawn_blocking(move || {
+        let consumer: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", &bootstrap)
+            .set("group.id", unique_topic("offset-watermark-inspector"))
+            .set("enable.auto.commit", "false")
+            .set("allow.auto.create.topics", "false")
+            .create()
+            .expect("creating __consumer_offsets metadata inspector failed");
+        let timeout = Duration::from_secs(10);
+        let metadata = match consumer.fetch_metadata(Some("__consumer_offsets"), timeout) {
+            Ok(m) => m,
+            Err(_) => return HashMap::new(),
+        };
+        let Some(topic) = metadata
+            .topics()
+            .iter()
+            .find(|t| t.name() == "__consumer_offsets")
+        else {
+            return HashMap::new();
+        };
+        if topic.error().is_some() || topic.partitions().is_empty() {
+            return HashMap::new();
+        }
+        let mut watermarks = HashMap::new();
+        for partition in topic.partitions() {
+            let id = partition.id();
+            if let Ok((_, high)) = consumer.fetch_watermarks("__consumer_offsets", id, timeout) {
+                watermarks.insert(id, high);
+            }
+        }
+        watermarks
+    })
+    .await
+    .expect("snapshotting __consumer_offsets watermarks panicked")
+}
+
+/// Counts new non-tombstone `OffsetCommitKey` records for `(group_id, topic)`
+/// written to `__consumer_offsets` after the `before` watermark snapshot.
+async fn read_consumer_offsets_commit_count(
+    bootstrap_servers: &str,
+    group_id: &str,
+    topic: &str,
+    before: &HashMap<i32, i64>,
+) -> usize {
+    let bootstrap = bootstrap_servers.to_string();
+    let before = before.clone();
+    let ranges: Vec<(i32, i64, i64)> = tokio::task::spawn_blocking(move || {
+        let inspector: BaseConsumer = ClientConfig::new()
+            .set("bootstrap.servers", &bootstrap)
+            .set("group.id", unique_topic("offset-range-inspector"))
+            .set("enable.auto.commit", "false")
+            .set("allow.auto.create.topics", "false")
+            .create()
+            .expect("creating __consumer_offsets range inspector failed");
+        let timeout = Duration::from_secs(10);
+        let metadata = match inspector.fetch_metadata(Some("__consumer_offsets"), timeout) {
+            Ok(m) => m,
+            Err(_) => return Vec::new(),
+        };
+        let Some(meta_topic) = metadata
+            .topics()
+            .iter()
+            .find(|t| t.name() == "__consumer_offsets")
+        else {
+            return Vec::new();
+        };
+        if meta_topic.error().is_some() {
+            return Vec::new();
+        }
+        let mut ranges = Vec::new();
+        for partition in meta_topic.partitions() {
+            let id = partition.id();
+            let before_high = before.get(&id).copied().unwrap_or(0);
+            if let Ok((low, high)) = inspector.fetch_watermarks("__consumer_offsets", id, timeout) {
+                if high > before_high {
+                    ranges.push((id, before_high.max(low), high));
+                }
+            }
+        }
+        ranges
+    })
+    .await
+    .expect("inspecting __consumer_offsets ranges panicked");
+
+    if ranges.is_empty() {
+        return 0;
+    }
+
+    let reader: StreamConsumer = ClientConfig::new()
+        .set("bootstrap.servers", bootstrap_servers)
+        .set("group.id", unique_topic("offset-record-reader"))
+        .set("enable.auto.commit", "false")
+        .set("enable.partition.eof", "true")
+        .set("allow.auto.create.topics", "false")
+        .create()
+        .expect("creating __consumer_offsets record reader failed");
+    let mut tpl = TopicPartitionList::new();
+    let mut remaining = HashMap::new();
+    for (partition, start, high) in ranges {
+        tpl.add_partition_offset("__consumer_offsets", partition, Offset::Offset(start))
+            .unwrap();
+        remaining.insert(partition, high);
+    }
+    reader.assign(&tpl).unwrap();
+
+    let mut count = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !remaining.is_empty() {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            left > Duration::ZERO,
+            "timed out scanning __consumer_offsets partitions: {remaining:?}"
+        );
+        match tokio::time::timeout(left, reader.recv()).await {
+            Ok(Ok(msg)) => {
+                let partition = msg.partition();
+                let Some(&target_high) = remaining.get(&partition) else {
+                    continue;
+                };
+                if msg.offset() < target_high
+                    && msg.payload().is_some()
+                    && msg.key().and_then(decode_offset_commit_key).is_some_and(
+                        |(record_group, record_topic, _)| {
+                            record_group == group_id && record_topic == topic
+                        },
+                    )
+                {
+                    count += 1;
+                }
+                if msg.offset() + 1 >= target_high {
+                    remaining.remove(&partition);
+                }
+            }
+            Ok(Err(KafkaError::PartitionEOF(partition))) => {
+                remaining.remove(&partition);
+            }
+            Ok(Err(e)) => {
+                eprintln!("transient __consumer_offsets read error, retrying: {e}");
+            }
+            Err(_) => {
+                panic!("timed out scanning __consumer_offsets partitions: {remaining:?}");
+            }
+        }
+    }
+    count
+}
+
+/// Polls the broker-confirmed committed offsets for `expected` `(partition, offset)`
+/// pairs until each reaches at least its expected offset, then asserts equality.
+async fn wait_for_broker_committed_offsets(
+    consumer: Arc<StreamConsumer>,
+    topic: &str,
+    expected: &[(i32, i64)],
+    timeout: Duration,
+) -> HashMap<i32, Offset> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let expected_map: HashMap<i32, i64> = expected.iter().copied().collect();
+    let mut last_seen = HashMap::new();
+    loop {
+        let mut tpl = TopicPartitionList::new();
+        for (partition, _) in expected {
+            tpl.add_partition(topic, *partition);
+        }
+        let consumer_ref = consumer.clone();
+        let fetched = tokio::task::spawn_blocking(move || {
+            consumer_ref.committed_offsets(tpl, Duration::from_secs(2))
+        })
+        .await
+        .expect("committed_offsets task panicked");
+        if let Ok(list) = fetched {
+            last_seen.clear();
+            for elem in list.elements() {
+                last_seen.insert(elem.partition(), elem.offset());
+            }
+            let ready = expected_map.iter().all(|(partition, target)| {
+                matches!(last_seen.get(partition), Some(Offset::Offset(current)) if current >= target)
+            });
+            if ready {
+                for (partition, target) in &expected_map {
+                    assert_eq!(
+                        last_seen.get(partition),
+                        Some(&Offset::Offset(*target)),
+                        "unexpected committed offset on {topic}:{partition}"
+                    );
+                }
+                return last_seen;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for broker committed offsets {expected_map:?} on {topic}; last seen {last_seen:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Waits until `fail_order_ids` has refused at least one request without missing a wakeup.
+async fn wait_for_order_refusal(state: &MockSkiljState, timeout: Duration) {
+    tokio::time::timeout(timeout, async {
+        loop {
+            let notified = state.order_refused.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if *state.refused_order_requests.lock().unwrap() > 0 {
+                return;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("timed out waiting for mock skilj to refuse a failing order");
+}
+
+fn delivered_order_ids(state: &MockSkiljState) -> Vec<String> {
+    state
+        .external_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r["payload"]["orderId"].as_str().unwrap().to_string())
+        .collect()
 }
 
 /// The outbound scenario: a skilj `OrderPlaced` event, tagged with a
@@ -2392,5 +2666,432 @@ fn an_unparkable_inbound_message_is_moved_past_without_wedging_the_partition() {
         );
         assert_eq!(mock_state.unparkable_reports.lock().unwrap().len(), 1);
         assert!(mock_state.parked_deliveries.lock().unwrap().is_empty());
+    });
+}
+
+/// Issue #276 part 3: when the active `in_flight.next()` branch finishes a
+/// 32-message single-partition batch, it must write one `__consumer_offsets`
+/// commit record for offset 32 rather than one per message.
+#[test]
+fn a_completed_inbound_batch_writes_at_most_one_consumer_offsets_record() {
+    runtime().block_on(async {
+        let Some(bootstrap_servers) = test_kafka().await else {
+            return;
+        };
+        let topic = unique_topic("orders-in-commit-once");
+        let group_id = unique_topic("test-group-commit-once");
+        create_topic(bootstrap_servers, &topic).await;
+
+        let mock_state = MockSkiljState::default();
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+
+        let producer: FutureProducer = ClientConfig::new()
+            .set("bootstrap.servers", bootstrap_servers)
+            .set("message.timeout.ms", "10000")
+            .set("linger.ms", "0")
+            .create()
+            .unwrap();
+        let expected: Vec<String> = (0..32).map(|i| format!("o-{i}")).collect();
+        for order in &expected {
+            producer
+                .send(
+                    FutureRecord::to(&topic)
+                        .payload(&json!({ "orderId": order }).to_string())
+                        .key("k"),
+                    Duration::from_secs(10),
+                )
+                .await
+                .map_err(|(e, _)| e)
+                .unwrap();
+        }
+
+        let before = snapshot_consumer_offsets_watermarks(bootstrap_servers).await;
+
+        let consumer: Arc<StreamConsumer> = Arc::new(
+            ClientConfig::new()
+                .set("group.id", &group_id)
+                .set("bootstrap.servers", bootstrap_servers)
+                .set("session.timeout.ms", "6000")
+                .set("enable.auto.commit", "false")
+                .set("auto.offset.reset", "earliest")
+                .create()
+                .unwrap(),
+        );
+        consumer.subscribe(&[topic.as_str()]).unwrap();
+
+        let mut mappings = HashMap::new();
+        mappings.insert(
+            topic.clone(),
+            InboundMapping {
+                blobs: None,
+                credential: "external-token".to_string(),
+                action: InboundAction::Record {
+                    event_type: "OrderPlaced".to_string(),
+                },
+            },
+        );
+        let http = skilj_kafka::http_client();
+        let retry_policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_millis(20),
+            1.0,
+            Duration::from_millis(20),
+            10,
+        );
+        let batching = skilj_kafka::InboundBatching {
+            max_items: 32,
+            linger: Duration::from_millis(500),
+        };
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let consumer = consumer.clone();
+            async move {
+                skilj_kafka::run_inbound_until_with(
+                    &consumer,
+                    &http,
+                    &skilj_base_url,
+                    &mappings,
+                    &retry_policy,
+                    batching,
+                    async {
+                        let _ = stop_rx.await;
+                    },
+                )
+                .await;
+            }
+        });
+
+        // Wait for broker-confirmed offset 32 while the loop is still active so
+        // this exercises the active `in_flight.next()` branch rather than shutdown.
+        wait_for_broker_committed_offsets(
+            consumer.clone(),
+            &topic,
+            &[(0, 32)],
+            Duration::from_secs(20),
+        )
+        .await;
+
+        stop_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("run_inbound_until_with must stop promptly")
+            .unwrap();
+
+        assert_eq!(delivered_order_ids(&mock_state), expected);
+        assert_eq!(*mock_state.batch_calls.lock().unwrap(), 1);
+        let commit_records =
+            read_consumer_offsets_commit_count(bootstrap_servers, &group_id, &topic, &before).await;
+        assert_eq!(
+            commit_records, 1,
+            "completed 32-message batch must write exactly one __consumer_offsets record"
+        );
+    });
+}
+
+/// Issue #276 part 3: when shutdown interrupts a batch with
+/// `[Commit(0..7), Stopped(8)]`, the post-stop drain loop must write one
+/// `__consumer_offsets` record at offset 8, never commit past `o-8`, and a
+/// restarted consumer in the same group must replay exactly `[o-8..o-11]`.
+#[test]
+fn a_post_stop_drain_commits_highest_contiguous_offset_once_and_replays_stopped() {
+    runtime().block_on(async {
+        let Some(bootstrap_servers) = test_kafka().await else {
+            return;
+        };
+        let topic = unique_topic("orders-in-drain-commit-once");
+        let group_id = unique_topic("test-group-drain-commit-once");
+        create_topic(bootstrap_servers, &topic).await;
+
+        let mock_state = MockSkiljState::default();
+        mock_state
+            .fail_order_ids
+            .lock()
+            .unwrap()
+            .insert("o-8".to_string());
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+
+        let producer: FutureProducer = ClientConfig::new()
+            .set("bootstrap.servers", bootstrap_servers)
+            .set("message.timeout.ms", "10000")
+            .set("linger.ms", "0")
+            .create()
+            .unwrap();
+        let expected: Vec<String> = (0..12).map(|i| format!("o-{i}")).collect();
+        for order in &expected {
+            producer
+                .send(
+                    FutureRecord::to(&topic)
+                        .payload(&json!({ "orderId": order }).to_string())
+                        .key("k"),
+                    Duration::from_secs(10),
+                )
+                .await
+                .map_err(|(e, _)| e)
+                .unwrap();
+        }
+
+        let before = snapshot_consumer_offsets_watermarks(bootstrap_servers).await;
+
+        let consumer1: Arc<StreamConsumer> = Arc::new(
+            ClientConfig::new()
+                .set("group.id", &group_id)
+                .set("bootstrap.servers", bootstrap_servers)
+                .set("session.timeout.ms", "6000")
+                .set("enable.auto.commit", "false")
+                .set("auto.offset.reset", "earliest")
+                .create()
+                .unwrap(),
+        );
+        consumer1.subscribe(&[topic.as_str()]).unwrap();
+
+        let make_mappings = || {
+            let mut mappings = HashMap::new();
+            mappings.insert(
+                topic.clone(),
+                InboundMapping {
+                    blobs: None,
+                    credential: "external-token".to_string(),
+                    action: InboundAction::Record {
+                        event_type: "OrderPlaced".to_string(),
+                    },
+                },
+            );
+            mappings
+        };
+        let http = skilj_kafka::http_client();
+        let retry_policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_secs(5),
+            1.0,
+            Duration::from_secs(5),
+            10,
+        );
+        let batching = skilj_kafka::InboundBatching {
+            max_items: 12,
+            linger: Duration::from_millis(500),
+        };
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let task1 = tokio::spawn({
+            let consumer = consumer1.clone();
+            let skilj_base_url = skilj_base_url.clone();
+            let mappings = make_mappings();
+            let http = http.clone();
+            async move {
+                skilj_kafka::run_inbound_until_with(
+                    &consumer,
+                    &http,
+                    &skilj_base_url,
+                    &mappings,
+                    &retry_policy,
+                    batching,
+                    async {
+                        let _ = stop_rx.await;
+                    },
+                )
+                .await;
+            }
+        });
+
+        wait_for_order_refusal(&mock_state, Duration::from_secs(20)).await;
+        stop_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task1)
+            .await
+            .expect("run_inbound_until_with must finish draining once stopped")
+            .unwrap();
+
+        wait_for_broker_committed_offsets(
+            consumer1.clone(),
+            &topic,
+            &[(0, 8)],
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(delivered_order_ids(&mock_state), expected[..8].to_vec());
+
+        // Capture the drain commit count before consumer 2 commits offset 12,
+        // and assert it last so the full replay check always runs on old code.
+        let drain_commit_records =
+            read_consumer_offsets_commit_count(bootstrap_servers, &group_id, &topic, &before).await;
+
+        drop(consumer1);
+        mock_state.fail_order_ids.lock().unwrap().clear();
+
+        let consumer2: Arc<StreamConsumer> = Arc::new(
+            ClientConfig::new()
+                .set("group.id", &group_id)
+                .set("bootstrap.servers", bootstrap_servers)
+                .set("session.timeout.ms", "6000")
+                .set("enable.auto.commit", "false")
+                .set("auto.offset.reset", "latest")
+                .create()
+                .unwrap(),
+        );
+        consumer2.subscribe(&[topic.as_str()]).unwrap();
+
+        let (stop2_tx, stop2_rx) = tokio::sync::oneshot::channel::<()>();
+        let task2 = tokio::spawn({
+            let consumer = consumer2.clone();
+            let mappings = make_mappings();
+            async move {
+                skilj_kafka::run_inbound_until_with(
+                    &consumer,
+                    &http,
+                    &skilj_base_url,
+                    &mappings,
+                    &retry_policy,
+                    batching,
+                    async {
+                        let _ = stop2_rx.await;
+                    },
+                )
+                .await;
+            }
+        });
+
+        wait_for_broker_committed_offsets(
+            consumer2.clone(),
+            &topic,
+            &[(0, 12)],
+            Duration::from_secs(20),
+        )
+        .await;
+        stop2_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task2)
+            .await
+            .expect("second consumer must stop promptly")
+            .unwrap();
+
+        assert_eq!(
+            delivered_order_ids(&mock_state),
+            expected,
+            "restarted consumer must replay exactly o-8..o-11 after commit at offset 8"
+        );
+        assert_eq!(
+            drain_commit_records, 1,
+            "post-stop drain of [Commit(0..7), Stopped(8)] must write exactly one __consumer_offsets record"
+        );
+    });
+}
+
+/// Issue #276 part 3: when shutdown interrupts a batch whose very first
+/// message (`o-0`) is `Handled::Stopped`, no offset commit may be written.
+#[test]
+fn a_post_stop_drain_with_first_message_stopped_writes_no_commit_record() {
+    runtime().block_on(async {
+        let Some(bootstrap_servers) = test_kafka().await else {
+            return;
+        };
+        let topic = unique_topic("orders-in-leading-stopped");
+        let group_id = unique_topic("test-group-leading-stopped");
+        create_topic(bootstrap_servers, &topic).await;
+
+        let mock_state = MockSkiljState::default();
+        mock_state
+            .fail_order_ids
+            .lock()
+            .unwrap()
+            .insert("o-0".to_string());
+        let skilj_base_url = serve_mock_skilj(mock_state.clone()).await;
+
+        let producer: FutureProducer = ClientConfig::new()
+            .set("bootstrap.servers", bootstrap_servers)
+            .set("message.timeout.ms", "10000")
+            .set("linger.ms", "0")
+            .create()
+            .unwrap();
+        for i in 0..4 {
+            producer
+                .send(
+                    FutureRecord::to(&topic)
+                        .payload(&json!({ "orderId": format!("o-{i}") }).to_string())
+                        .key("k"),
+                    Duration::from_secs(10),
+                )
+                .await
+                .map_err(|(e, _)| e)
+                .unwrap();
+        }
+
+        let before = snapshot_consumer_offsets_watermarks(bootstrap_servers).await;
+
+        let consumer: Arc<StreamConsumer> = Arc::new(
+            ClientConfig::new()
+                .set("group.id", &group_id)
+                .set("bootstrap.servers", bootstrap_servers)
+                .set("session.timeout.ms", "6000")
+                .set("enable.auto.commit", "false")
+                .set("auto.offset.reset", "earliest")
+                .create()
+                .unwrap(),
+        );
+        consumer.subscribe(&[topic.as_str()]).unwrap();
+
+        let mut mappings = HashMap::new();
+        mappings.insert(
+            topic.clone(),
+            InboundMapping {
+                blobs: None,
+                credential: "external-token".to_string(),
+                action: InboundAction::Record {
+                    event_type: "OrderPlaced".to_string(),
+                },
+            },
+        );
+        let http = skilj_kafka::http_client();
+        let retry_policy = skilj_retry::RetryPolicy::bounded(
+            Duration::from_secs(5),
+            1.0,
+            Duration::from_secs(5),
+            10,
+        );
+        let batching = skilj_kafka::InboundBatching {
+            max_items: 4,
+            linger: Duration::from_millis(500),
+        };
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let consumer = consumer.clone();
+            async move {
+                skilj_kafka::run_inbound_until_with(
+                    &consumer,
+                    &http,
+                    &skilj_base_url,
+                    &mappings,
+                    &retry_policy,
+                    batching,
+                    async {
+                        let _ = stop_rx.await;
+                    },
+                )
+                .await;
+            }
+        });
+
+        wait_for_order_refusal(&mock_state, Duration::from_secs(20)).await;
+        stop_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("run_inbound_until_with must finish draining once stopped")
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let mut tpl = TopicPartitionList::new();
+        tpl.add_partition(&topic, 0);
+        let fetched = tokio::task::spawn_blocking({
+            let consumer = consumer.clone();
+            move || consumer.committed_offsets(tpl, Duration::from_secs(5))
+        })
+        .await
+        .expect("committed_offsets task panicked")
+        .expect("committed_offsets query failed");
+        let committed = fetched
+            .find_partition(&topic, 0)
+            .expect("partition 0 must appear in committed_offsets result")
+            .offset();
+        assert_eq!(committed, Offset::Invalid);
+        assert!(delivered_order_ids(&mock_state).is_empty());
+
+        let commit_records =
+            read_consumer_offsets_commit_count(bootstrap_servers, &group_id, &topic, &before).await;
+        assert_eq!(commit_records, 0);
     });
 }

@@ -292,3 +292,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§278](architecture.md#issue-275-performance-optimizations) Eliminating cross-instance, auth, write-path, and cache bottlenecks (issue #275)
 - [§279](architecture.md#issue-276-blob-storage-and-access) Uncompressed `blob_bytes` storage and batched blob access checks (issue #276, part 1)
 - [§280](architecture.md#issue-276-temporal-ack-coalescing) Coalesced acknowledgements in `skilj-temporal` (issue #276, part 2)
+- [§281](architecture.md#issue-276-kafka-batch-commits) Highest-contiguous-offset batch commits in `skilj-kafka` (issue #276, part 3)
