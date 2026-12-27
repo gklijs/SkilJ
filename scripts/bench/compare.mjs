@@ -53,6 +53,34 @@ export const BENCHMARKS = {
     env: { SKILJ_BENCH_WORKLOADS: 'spread,ind-hot,hot,hot-snap', SKILJ_BENCH_WORKERS: '8' },
     scenarios: ['spread/8w', 'ind-hot/8w', 'hot/8w', 'hot-snap/8w'],
   },
+  command_batch: {
+    package: 'skilj',
+    test: 'command_throughput',
+    env: { SKILJ_BENCH_WORKLOADS: 'spread,ind-hot,hot,hot-snap', SKILJ_BENCH_WORKERS: '0', SKILJ_BENCH_BATCH: '8' },
+    scenarios: [
+      'spread/1w/8c', 'spread/8w/8c',
+      'ind-hot/1w/8c', 'ind-hot/8w/8c',
+      'hot/1w/8c', 'hot/8w/8c',
+      'hot-snap/1w/8c', 'hot-snap/8w/8c',
+    ],
+  },
+  command_instances: {
+    package: 'skilj',
+    test: 'command_throughput',
+    env: {
+      SKILJ_BENCH_WORKLOADS: 'spread,ind-hot,hot,hot-snap',
+      SKILJ_BENCH_WORKERS: '8',
+      SKILJ_BENCH_INSTANCES: '2',
+      SKILJ_BENCH_LATENCY_MS: '1',
+    },
+    scenarios: ['spread/8w', 'ind-hot/8w', 'hot/8w', 'hot-snap/8w'],
+  },
+  command_multi: {
+    package: 'skilj',
+    test: 'command_throughput',
+    env: { SKILJ_BENCH_WORKLOADS: 'multi' },
+    scenarios: ['multi/8bc/1w', 'multi/8bc/8w'],
+  },
   inbound_throughput: {
     package: 'skilj',
     test: 'inbound_throughput',
@@ -100,9 +128,12 @@ export const BENCHMARKS = {
   },
 };
 // The test binary is named after its file; the projection benchmark's test
-// function is not.
-const BINARY = {
+// function is not, and opt-in presets reuse `command_throughput`.
+export const BINARY = {
   command_throughput: 'command_throughput',
+  command_batch: 'command_throughput',
+  command_instances: 'command_throughput',
+  command_multi: 'command_throughput',
   inbound_throughput: 'inbound_throughput',
   projection_catch_up_throughput: 'projection_catch_up_throughput',
   tag_read_bench: 'tag_read_bench',
@@ -310,27 +341,28 @@ function run(command, args, opts = {}) {
  * Builds the benchmark binaries of `tree` (a worktree, or the checkout
  * itself) with `--release` and copies them into `bin`.
  */
-function buildBinaries(tree, label, options, bin) {
+export function buildBinaries(tree, label, options, bin, runner = run) {
   mkdirSync(bin, { recursive: true });
   const targets = options.benchmarks.map(b => BENCHMARKS[b]);
   for (const pkg of new Set(targets.map(t => t.package))) {
     const tests = options.benchmarks.filter(b => BENCHMARKS[b].package === pkg);
-    const out = run('cargo', ['test', '--release', '-p', pkg,
-      ...tests.flatMap(b => ['--test', BINARY[b]]), '--no-run', '--message-format=json-render-diagnostics'], {
+    const binaries = [...new Set(tests.map(b => BINARY[b]))];
+    const out = runner('cargo', ['test', '--release', '-p', pkg,
+      ...binaries.flatMap(name => ['--test', name]), '--no-run', '--message-format=json-render-diagnostics'], {
       cwd: tree, env: { ...process.env, CARGO_TARGET_DIR: options.targetDir }, stdio: ['ignore', 'pipe', 'inherit'],
     });
     for (const line of out.split('\n')) {
       if (!line.startsWith('{')) continue;
       const message = JSON.parse(line);
       const name = message.target?.name;
-      if (message.reason === 'compiler-artifact' && message.executable && tests.some(b => BINARY[b] === name)) {
+      if (message.reason === 'compiler-artifact' && message.executable && binaries.includes(name)) {
         // Copied out at once: the next commit's build may reuse the path.
         copyFileSync(message.executable, join(bin, name));
       }
     }
   }
-  for (const b of options.benchmarks) {
-    if (!existsSync(join(bin, BINARY[b]))) throw new Error(`${label}: the build produced no ${BINARY[b]} binary`);
+  for (const binary of new Set(options.benchmarks.map(b => BINARY[b]))) {
+    if (!existsSync(join(bin, binary))) throw new Error(`${label}: the build produced no ${binary} binary`);
   }
 }
 
@@ -616,7 +648,12 @@ async function runOnce({ side, benchmark, trial, prepared, options, work, lockPa
     throw new Error(`${label}: the benchmark test did not run (see logs/${label}.log)`);
   }
   const records = existsSync(record) ? parseRecords(readFileSync(record, 'utf8')) : [];
-  const problems = validateRun(records, { benchmark, scenarios: spec.scenarios, rounds });
+  const problems = validateRun(records, {
+    benchmark,
+    recordBenchmark: BINARY[benchmark],
+    scenarios: spec.scenarios,
+    rounds,
+  });
   const postgres = records.find(r => r.kind === 'complete')?.environment?.postgres ?? {};
   if (servers) {
     problems.push(...checkServerSettings(side, postgres, seen, options).map(p => `${benchmark}: ${p}`));

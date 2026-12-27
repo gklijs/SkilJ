@@ -418,10 +418,16 @@ Other options: `--rounds`, `--commands`, `--benchmarks`, `--baseline-env`,
 `DEFAULT_BENCHMARKS.commits` (`command_throughput`, `inbound_throughput`,
 `projection_catch_up_throughput`) and `DEFAULT_BENCHMARKS.servers` (those
 three plus `tag_read_bench`) stay unchanged by default. Pass `--benchmarks`
-to opt into the four #276 recorder benchmarks as well:
+to opt into the four #276 recorder benchmarks or the opt-in
+`command_throughput` presets (`command_batch`, `command_instances`,
+`command_multi`, which share the `command_throughput` binary with
+preconfigured environment variables) as well:
 
 | opt-in benchmark | scenarios | notes |
 |---|---|---|
+| `command_batch` | `spread/1w/8c`, `spread/8w/8c`, `ind-hot/1w/8c`, `ind-hot/8w/8c`, `hot/1w/8c`, `hot/8w/8c`, `hot-snap/1w/8c`, `hot-snap/8w/8c` | `POST /v1/commands/trigger/batch` via `command_throughput` (`SKILJ_BENCH_WORKLOADS=spread,ind-hot,hot,hot-snap`, `SKILJ_BENCH_WORKERS=0`, `SKILJ_BENCH_BATCH=8`) |
+| `command_instances` | `spread/8w`, `ind-hot/8w`, `hot/8w`, `hot-snap/8w` | 2 instances with +1 ms simulated Postgres round-trip latency via `command_throughput` (`SKILJ_BENCH_WORKLOADS=spread,ind-hot,hot,hot-snap`, `SKILJ_BENCH_WORKERS=8`, `SKILJ_BENCH_INSTANCES=2`, `SKILJ_BENCH_LATENCY_MS=1`) |
+| `command_multi` | `multi/8bc/1w`, `multi/8bc/8w` | 8 concurrent bounded contexts sharing database-wide `NOTIFY` via `command_throughput` (`SKILJ_BENCH_WORKLOADS=multi`) |
 | `blob_storage_bench` | `get-32mib`, `put-32mib` | 32 MiB compressible `PostgresBlobStore` reads and writes |
 | `cross_context_route_bench` | `single-200`, `concurrent-4x200`, `single-event-tick` | `db::catch_up_cross_context_route` single-route, 4-route concurrent, and single-event tick guard |
 | `temporal_ack_bench` | `page-50`, `page-1` | `skilj_temporal::poll_once` against `temporal-test-server` (non-Postgres) |

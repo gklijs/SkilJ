@@ -39,7 +39,7 @@ export function parseRecords(text) {
  * crashed before finishing, lost a scenario or completed fewer operations
  * than it meant to is not one a comparison may use.
  */
-export function validateRun(records, { benchmark, scenarios, rounds }) {
+export function validateRun(records, { benchmark, recordBenchmark = benchmark, scenarios, rounds }) {
   const problems = [];
   if (records.length === 0) return [`${benchmark}: no records (did the benchmark skip or crash?)`];
   for (const record of records) {
@@ -47,8 +47,8 @@ export function validateRun(records, { benchmark, scenarios, rounds }) {
       problems.push(`${benchmark}: record format ${record.format}, this report reads ${FORMAT}`);
       return problems;
     }
-    if (record.benchmark !== benchmark) {
-      problems.push(`${benchmark}: a record of ${record.benchmark}`);
+    if (record.benchmark !== recordBenchmark) {
+      problems.push(`${benchmark}: a record of ${record.benchmark}, expected ${recordBenchmark}`);
     }
   }
   const versions = new Set(records.map(r => r.benchmark_version));
@@ -399,7 +399,10 @@ function serverSections(report, lines) {
     for (const row of report.sequence_statement) {
       const pair = key => `${side(row.baseline, key)} → ${side(row.candidate, key)}`;
       const v = row.verdict === 'longer' || row.verdict === 'shorter' ? `**${row.verdict}**` : row.verdict;
-      lines.push(`| ${row.scenario} | ${pair('sum_us_per_command')} | ${pair('p50_us')} | ${pair('p99_us')} | ` +
+      const scenarioLabel = row.benchmark && row.benchmark !== 'command_throughput'
+        ? `${row.benchmark} ${row.scenario}`
+        : row.scenario;
+      lines.push(`| ${scenarioLabel} | ${pair('sum_us_per_command')} | ${pair('p50_us')} | ${pair('p99_us')} | ` +
         `${pair('batches')} | ${pair('leader_acquire_us_per_command')} | ${v} |`);
     }
   }

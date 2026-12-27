@@ -14578,6 +14578,28 @@ Issue #277 tracks remaining benchmark coverage gaps across batch ingestion, comm
    - In `servers` mode (`--baseline-image`/`--candidate-image` or `SKILJ_BENCH_BASELINE_URL`/`SKILJ_BENCH_CANDIDATE_URL`), `parseArgs` rejects any benchmark whose `postgres === false`. In `commits` mode, `main` skips the `DATABASE_URL` requirement when no selected benchmark uses Postgres, and `runOnce` skips `SKILJ_BENCH_REQUIRE_DURABLE` and `--require-durable` checks for non-Postgres benchmarks while continuing to enforce both on Postgres-backed benchmarks such as `blob_storage_bench` and `cross_context_route_bench`.
    - `scripts/bench/compare.test.mjs` keeps pure-Node tests for registration, pinned defaults, and non-Postgres guards in the default CI run, and adds `SKILJ_TEST_LIVE_BENCH=1`-gated live Cargo smoke tests verifying `validateRun`, `SKILJ_BENCH_SLOWDOWN_US`, `ServerStats`, extra fields, and `Recorder::skip` panics. Historical [§279](#issue-276-blob-storage-and-access)–[§282](#issue-276-cross-context-route-batching) remain intact.
 
+<a id="issue-277-command-throughput-knobs"></a>
+## 284. Opt-in `command_throughput` presets in `compare.mjs` (issue #277, part 2)
+
+Part 2 of issue #277 ([§283](#issue-277-recorder-benchmarks)) exposes the existing environment-driven modes of `skilj/tests/command_throughput.rs` as opt-in entries in `scripts/bench/compare.mjs` without modifying the Rust benchmark binary itself, preserving two-commit comparability against earlier commits and leaving `DEFAULT_BENCHMARKS.commits` and `DEFAULT_BENCHMARKS.servers` unchanged.
+
+1. **Opt-in `BENCHMARKS` entries sharing `BINARY.command_throughput`.**
+   - `scripts/bench/compare.mjs` exports `BINARY` and maps `command_batch`, `command_instances`, and `command_multi` alongside `command_throughput` to `'command_throughput'`.
+   - `BENCHMARKS.command_batch` runs with `{ SKILJ_BENCH_WORKLOADS: 'spread,ind-hot,hot,hot-snap', SKILJ_BENCH_WORKERS: '0', SKILJ_BENCH_BATCH: '8' }` and expects `spread/1w/8c`, `spread/8w/8c`, `ind-hot/1w/8c`, `ind-hot/8w/8c`, `hot/1w/8c`, `hot/8w/8c`, `hot-snap/1w/8c`, and `hot-snap/8w/8c`.
+   - `BENCHMARKS.command_instances` runs with `{ SKILJ_BENCH_WORKLOADS: 'spread,ind-hot,hot,hot-snap', SKILJ_BENCH_WORKERS: '8', SKILJ_BENCH_INSTANCES: '2', SKILJ_BENCH_LATENCY_MS: '1' }` and expects `spread/8w`, `ind-hot/8w`, `hot/8w`, and `hot-snap/8w`.
+   - `BENCHMARKS.command_multi` runs with `{ SKILJ_BENCH_WORKLOADS: 'multi' }` and expects `multi/8bc/1w` and `multi/8bc/8w`.
+
+2. **Deduplicated binary builds and alias validation.**
+   - `scripts/bench/compare.mjs` exports `buildBinaries(tree, label, options, bin, runner = run)` and deduplicates `--test` binary names per package (`const binaries = [...new Set(tests.map(b => BINARY[b]))]`) before invoking `cargo test --release ... --no-run`, copying each matching executable once into `bin` and verifying each unique binary exists on disk (no alias files such as `command_batch` are written).
+   - `runOnce` executes `BINARY[benchmark]` with `BENCHMARKS[benchmark].env` and calls `validateRun(records, { benchmark, recordBenchmark: BINARY[benchmark], scenarios: spec.scenarios, rounds })`, while `runTrials` and the output report remain keyed by the selected alias `benchmark`.
+
+3. **`validateRun` `recordBenchmark` mapping and `sequence_statement` disambiguation.**
+   - `scripts/bench/report.mjs` updates `validateRun(records, { benchmark, recordBenchmark = benchmark, scenarios, rounds })` to check `record.benchmark !== recordBenchmark` while keeping the alias `benchmark` prefix in diagnostic messages (`${benchmark}: a record of ${record.benchmark}, expected ${recordBenchmark}`).
+   - In `serverSections`, the `Sequence-row statement time` table renders `row.scenario` unchanged when `row.benchmark === 'command_throughput'` and prefixes non-default keys as `${row.benchmark} ${row.scenario}` so combined server comparisons avoid duplicate scenario labels.
+
+4. **Tests.**
+   - `scripts/bench/compare.test.mjs` models `skilj/tests/command_throughput.rs`'s environment-driven scenario selection and format-1 `benchmark: 'command_throughput'` record envelope in `fakeBinaries`/`FAKE`, verifies `BINARY`, `BENCHMARKS`, pinned `DEFAULT_BENCHMARKS`, `buildBinaries` `--test` deduplication, `validateRun` `recordBenchmark` behavior, individual and combined `commits`/`servers` runs, `sequence_statement` markdown disambiguation, and a `SKILJ_TEST_LIVE_BENCH=1` smoke check running the real `command_throughput` binary for all three configurations. Historical [§283](#issue-277-recorder-benchmarks) remains intact.
+
 
 
 

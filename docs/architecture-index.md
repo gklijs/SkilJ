@@ -295,3 +295,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§281](architecture.md#issue-276-kafka-batch-commits) Highest-contiguous-offset batch commits in `skilj-kafka` (issue #276, part 3)
 - [§282](architecture.md#issue-276-cross-context-route-batching) Non-blocking lock and chunked commits in `catch_up_cross_context_route` (issue #276, part 4)
 - [§283](architecture.md#issue-277-recorder-benchmarks) Recorder-backed #276 benchmarks and opt-in `compare.mjs` support (issue #277, part 1)
+- [§284](architecture.md#issue-277-command-throughput-knobs) Opt-in `command_throughput` presets in `compare.mjs` (issue #277, part 2)
