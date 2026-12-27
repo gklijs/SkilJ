@@ -415,6 +415,25 @@ Other options: `--rounds`, `--commands`, `--benchmarks`, `--baseline-env`,
 `--out` and `--binaries` (prebuilt binaries, which `compare.test.mjs` uses);
 `node scripts/bench/compare.mjs --help` lists them.
 
+`DEFAULT_BENCHMARKS.commits` (`command_throughput`, `inbound_throughput`,
+`projection_catch_up_throughput`) and `DEFAULT_BENCHMARKS.servers` (those
+three plus `tag_read_bench`) stay unchanged by default. Pass `--benchmarks`
+to opt into the four #276 recorder benchmarks as well:
+
+| opt-in benchmark | scenarios | notes |
+|---|---|---|
+| `blob_storage_bench` | `get-32mib`, `put-32mib` | 32 MiB compressible `PostgresBlobStore` reads and writes |
+| `cross_context_route_bench` | `single-200`, `concurrent-4x200`, `single-event-tick` | `db::catch_up_cross_context_route` single-route, 4-route concurrent, and single-event tick guard |
+| `temporal_ack_bench` | `page-50`, `page-1` | `skilj_temporal::poll_once` against `temporal-test-server` (non-Postgres) |
+| `kafka_commit_bench` | `batched-4p`, `single-off` | `skilj_kafka::run_inbound_until_with` against KRaft Kafka in Docker (non-Postgres) |
+
+`temporal_ack_bench` and `kafka_commit_bench` do not use Postgres: in
+`commits` mode `compare.mjs` skips the `DATABASE_URL` requirement when no
+selected benchmark uses Postgres and omits durability checks on their runs,
+while in `servers` mode selecting either non-Postgres benchmark is rejected.
+`blob_storage_bench` and `cross_context_route_bench` use Postgres and remain
+eligible in both modes.
+
 ## Comparing two Postgres servers
 
 The same script compares the current checkout on two Postgres servers

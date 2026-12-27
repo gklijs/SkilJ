@@ -5686,6 +5686,7 @@ dependencies = [
  "serde_json",
  "skilj-bridge",
  "skilj-retry",
+ "skilj-test-support",
  "tar",
  "temporalio-client",
  "temporalio-common",

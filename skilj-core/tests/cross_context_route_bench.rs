@@ -2,9 +2,12 @@
 //! throughput between the baseline and candidate binaries (issue #276 part 4).
 //!
 //! Run explicitly with:
-//! `cargo test --release -p skilj-core --test cross_context_route_bench bench_single_route_200_event_backlog --exact --ignored --nocapture`
-//! `cargo test --release -p skilj-core --test cross_context_route_bench bench_concurrent_4_routes_200_events --exact --ignored --nocapture`
-//! `cargo test --release -p skilj-core --test cross_context_route_bench bench_single_event_per_tick_guard --exact --ignored --nocapture`
+//! `cargo test --release -p skilj-core --test cross_context_route_bench -- --ignored --nocapture`
+//!
+//! `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS`, `SKILJ_BENCH_SLOWDOWN_US`,
+//! and `SKILJ_BENCH_SERVER_STATS` are `skilj_test_support::bench`'s
+//! (docs/performance.md, "Comparing two commits" and "Comparing two
+//! Postgres servers").
 
 use std::time::{Duration, Instant};
 
@@ -23,12 +26,13 @@ use skilj_core::plugin::{
 use skilj_core::shared::{
     generate_token_id, CommandDecision, EventSpec, Metadata, QueryItemMapping, Tag, TagMapping,
 };
+use skilj_test_support::bench;
 
+const BENCH_VERSION: u32 = 1;
 const ROUTE_NAME: &str = "ShipToReserve";
 const BACKLOG_EVENTS: usize = 200;
 const CONCURRENT_PAIRS: usize = 4;
 const WARMUP_ROUNDS: usize = 2;
-const TIMED_ROUNDS: usize = 7;
 const GUARD_WARMUP_TICKS: usize = 10;
 const GUARD_TICKS_PER_ROUND: usize = 50;
 
@@ -102,7 +106,11 @@ impl CrossContextRouteDispatcher for PassthroughRouteDispatcher {
         route_name: &str,
         source_payload_json: &str,
     ) -> Option<Result<Option<String>, serde_json::Error>> {
-        (route_name == self.info.name).then(|| Ok(Some(source_payload_json.to_string())))
+        if route_name != self.info.name {
+            return None;
+        }
+        bench::slowdown_blocking();
+        Some(Ok(Some(source_payload_json.to_string())))
     }
 }
 
@@ -170,12 +178,6 @@ fn now_micros() -> Timestamp {
                 .mode(jiff::RoundMode::Trunc),
         )
         .expect("timestamp rounds to microseconds")
-}
-
-fn median_duration(mut samples: Vec<Duration>) -> Duration {
-    assert!(!samples.is_empty());
-    samples.sort();
-    samples[samples.len() / 2]
 }
 
 fn events_per_sec(event_count: usize, elapsed: Duration) -> f64 {
@@ -365,220 +367,90 @@ async fn count_commands(pool: &Pool, target_bc: &BoundedContext) -> i64 {
     .expect("counting target commands succeeds")
 }
 
-#[test]
-#[ignore = "benchmark run explicitly by skilj-proof comparing baseline vs candidate"]
-fn bench_single_route_200_event_backlog() {
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime builds");
-    rt.block_on(async {
-        let Some(pool) = setup_pool("skilj_core_route_bench_single", 8).await else {
-            return;
-        };
-        let (source_bc, source_et) = seed_source_context(&pool).await;
-        for i in 0..BACKLOG_EVENTS {
-            insert_order_shipped(&pool, &source_bc, &source_et, &format!("order-{i}")).await;
-        }
-        let retry_policy = skilj_retry::RetryPolicy::default();
-
-        for _ in 0..WARMUP_ROUNDS {
-            let target_bc = seed_target_context(&pool).await;
-            seed_cursor_minus_one(&pool, &source_bc).await;
-            let route_info = route_info_for(&source_bc, &target_bc);
-            let route_dispatcher = PassthroughRouteDispatcher { info: route_info };
-            db::catch_up_cross_context_route(
-                &pool,
-                &route_info,
-                &route_dispatcher,
-                &BenchCommandDispatcher,
-                &NoopProjectionDispatcher,
-                &NoopSnapshotDispatcher,
-                &EventBroadcaster::new(BACKLOG_EVENTS),
-                &EventCache::new(1000),
-                None,
-                &retry_policy,
+async fn run_single_round(
+    pool: &Pool,
+    source_bc: &BoundedContext,
+    server: Option<&bench::ServerStats>,
+) -> (Duration, Option<String>) {
+    let target_bc = seed_target_context(pool).await;
+    seed_cursor_minus_one(pool, source_bc).await;
+    let route_info = route_info_for(source_bc, &target_bc);
+    let route_dispatcher = PassthroughRouteDispatcher { info: route_info };
+    let broadcaster = EventBroadcaster::new(BACKLOG_EVENTS);
+    let event_cache = EventCache::new(1000);
+    let retry_policy = skilj_retry::RetryPolicy::default();
+    let server_begin = match server {
+        Some(s) => {
+            s.settle().await;
+            Some(
+                s.begin(vec![
+                    format!("bc_{}", source_bc.name),
+                    format!("bc_{}", target_bc.name),
+                ])
+                .await,
             )
-            .await
-            .expect("warmup catch-up succeeds");
-            assert_eq!(
-                count_commands(&pool, &target_bc).await,
-                BACKLOG_EVENTS as i64
-            );
         }
-
-        let mut samples = Vec::with_capacity(TIMED_ROUNDS);
-        for _ in 0..TIMED_ROUNDS {
-            let target_bc = seed_target_context(&pool).await;
-            seed_cursor_minus_one(&pool, &source_bc).await;
-            let route_info = route_info_for(&source_bc, &target_bc);
-            let route_dispatcher = PassthroughRouteDispatcher { info: route_info };
-            let broadcaster = EventBroadcaster::new(BACKLOG_EVENTS);
-            let event_cache = EventCache::new(1000);
-            let start = Instant::now();
-            db::catch_up_cross_context_route(
-                &pool,
-                &route_info,
-                &route_dispatcher,
-                &BenchCommandDispatcher,
-                &NoopProjectionDispatcher,
-                &NoopSnapshotDispatcher,
-                &broadcaster,
-                &event_cache,
-                None,
-                &retry_policy,
-            )
-            .await
-            .expect("timed catch-up succeeds");
-            let elapsed = start.elapsed();
-            assert_eq!(
-                count_commands(&pool, &target_bc).await,
-                BACKLOG_EVENTS as i64
-            );
-            samples.push(elapsed);
-        }
-
-        let median = median_duration(samples);
-        let rate = events_per_sec(BACKLOG_EVENTS, median);
-        println!("BENCH single_route_200_events_per_s={rate:.3}");
-    });
+        None => None,
+    };
+    let start = Instant::now();
+    db::catch_up_cross_context_route(
+        pool,
+        &route_info,
+        &route_dispatcher,
+        &BenchCommandDispatcher,
+        &NoopProjectionDispatcher,
+        &NoopSnapshotDispatcher,
+        &broadcaster,
+        &event_cache,
+        None,
+        &retry_policy,
+    )
+    .await
+    .expect("single-route catch-up succeeds");
+    let elapsed = start.elapsed();
+    let server_json = match (server, server_begin) {
+        (Some(s), Some(b)) => Some(s.end(b, BACKLOG_EVENTS).await),
+        _ => None,
+    };
+    assert_eq!(
+        count_commands(pool, &target_bc).await,
+        BACKLOG_EVENTS as i64
+    );
+    (elapsed, server_json)
 }
 
-#[test]
-#[ignore = "benchmark run explicitly by skilj-proof comparing baseline vs candidate"]
-fn bench_concurrent_4_routes_200_events() {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(CONCURRENT_PAIRS)
-        .enable_all()
-        .build()
-        .expect("multi-thread tokio runtime builds");
-    rt.block_on(async {
-        let Some(pool) = setup_pool("skilj_core_route_bench_concurrent_4", 8).await else {
-            return;
-        };
-        let mut sources = Vec::with_capacity(CONCURRENT_PAIRS);
-        for _ in 0..CONCURRENT_PAIRS {
-            let (source_bc, source_et) = seed_source_context(&pool).await;
-            for i in 0..BACKLOG_EVENTS {
-                insert_order_shipped(&pool, &source_bc, &source_et, &format!("order-{i}")).await;
-            }
-            sources.push(source_bc);
-        }
-
-        let total_events = CONCURRENT_PAIRS * BACKLOG_EVENTS;
-        let run_round = |pool: Pool, sources: Vec<BoundedContext>| async move {
-            let mut pairs = Vec::with_capacity(CONCURRENT_PAIRS);
-            for source_bc in &sources {
-                let target_bc = seed_target_context(&pool).await;
-                seed_cursor_minus_one(&pool, source_bc).await;
-                let route_info = route_info_for(source_bc, &target_bc);
-                pairs.push((target_bc, route_info));
-            }
-            let start = Instant::now();
-            let handles: Vec<_> = pairs
+async fn run_concurrent_round(
+    pool: &Pool,
+    sources: &[BoundedContext],
+    server: Option<&bench::ServerStats>,
+) -> (Duration, Option<String>) {
+    let mut pairs = Vec::with_capacity(CONCURRENT_PAIRS);
+    for source_bc in sources {
+        let target_bc = seed_target_context(pool).await;
+        seed_cursor_minus_one(pool, source_bc).await;
+        let route_info = route_info_for(source_bc, &target_bc);
+        pairs.push((target_bc, route_info));
+    }
+    let server_begin = match server {
+        Some(s) => {
+            s.settle().await;
+            let schemas = sources
                 .iter()
-                .map(|(_, route_info)| {
-                    let pool = pool.clone();
-                    let route_info = *route_info;
-                    tokio::spawn(async move {
-                        let route_dispatcher = PassthroughRouteDispatcher { info: route_info };
-                        db::catch_up_cross_context_route(
-                            &pool,
-                            &route_info,
-                            &route_dispatcher,
-                            &BenchCommandDispatcher,
-                            &NoopProjectionDispatcher,
-                            &NoopSnapshotDispatcher,
-                            &EventBroadcaster::new(BACKLOG_EVENTS),
-                            &EventCache::new(1000),
-                            None,
-                            &skilj_retry::RetryPolicy::default(),
-                        )
-                        .await
-                        .expect("concurrent route catch-up succeeds");
-                    })
-                })
+                .chain(pairs.iter().map(|(target_bc, _)| target_bc))
+                .map(|bc| format!("bc_{}", bc.name))
                 .collect();
-            for handle in handles {
-                handle.await.expect("concurrent route task joins cleanly");
-            }
-            let elapsed = start.elapsed();
-            for (target_bc, _) in &pairs {
-                assert_eq!(
-                    count_commands(&pool, target_bc).await,
-                    BACKLOG_EVENTS as i64
-                );
-            }
-            elapsed
-        };
-
-        for _ in 0..WARMUP_ROUNDS {
-            let _ = run_round(pool.clone(), sources.clone()).await;
+            Some(s.begin(schemas).await)
         }
-        let mut samples = Vec::with_capacity(TIMED_ROUNDS);
-        for _ in 0..TIMED_ROUNDS {
-            samples.push(run_round(pool.clone(), sources.clone()).await);
-        }
-
-        let median = median_duration(samples);
-        let rate = events_per_sec(total_events, median);
-        println!("BENCH concurrent_4_routes_events_per_s={rate:.3}");
-    });
-}
-
-#[test]
-#[ignore = "guard benchmark run explicitly by skilj-proof comparing baseline vs candidate"]
-fn bench_single_event_per_tick_guard() {
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime builds");
-    rt.block_on(async {
-        let Some(pool) = setup_pool("skilj_core_route_bench_single_event_guard", 8).await else {
-            return;
-        };
-        let (source_bc, source_et) = seed_source_context(&pool).await;
-        let target_bc = seed_target_context(&pool).await;
-        seed_cursor_minus_one(&pool, &source_bc).await;
-        let route_info = route_info_for(&source_bc, &target_bc);
-        let route_dispatcher = PassthroughRouteDispatcher { info: route_info };
-        let broadcaster = EventBroadcaster::new(64);
-        let event_cache = EventCache::new(1000);
-        let retry_policy = skilj_retry::RetryPolicy::default();
-
-        let mut next_order = 0usize;
-        for _ in 0..GUARD_WARMUP_TICKS {
-            insert_order_shipped(
-                &pool,
-                &source_bc,
-                &source_et,
-                &format!("order-{next_order}"),
-            )
-            .await;
-            next_order += 1;
-            db::catch_up_cross_context_route(
-                &pool,
-                &route_info,
-                &route_dispatcher,
-                &BenchCommandDispatcher,
-                &NoopProjectionDispatcher,
-                &NoopSnapshotDispatcher,
-                &broadcaster,
-                &event_cache,
-                None,
-                &retry_policy,
-            )
-            .await
-            .expect("warmup single-event tick succeeds");
-        }
-
-        let mut samples = Vec::with_capacity(TIMED_ROUNDS);
-        for _ in 0..TIMED_ROUNDS {
-            let mut round_elapsed = Duration::ZERO;
-            for _ in 0..GUARD_TICKS_PER_ROUND {
-                insert_order_shipped(
-                    &pool,
-                    &source_bc,
-                    &source_et,
-                    &format!("order-{next_order}"),
-                )
-                .await;
-                next_order += 1;
-                let start = Instant::now();
+        None => None,
+    };
+    let start = Instant::now();
+    let handles: Vec<_> = pairs
+        .iter()
+        .map(|(_, route_info)| {
+            let pool = pool.clone();
+            let route_info = *route_info;
+            tokio::spawn(async move {
+                let route_dispatcher = PassthroughRouteDispatcher { info: route_info };
                 db::catch_up_cross_context_route(
                     &pool,
                     &route_info,
@@ -586,21 +458,241 @@ fn bench_single_event_per_tick_guard() {
                     &BenchCommandDispatcher,
                     &NoopProjectionDispatcher,
                     &NoopSnapshotDispatcher,
-                    &broadcaster,
-                    &event_cache,
+                    &EventBroadcaster::new(BACKLOG_EVENTS),
+                    &EventCache::new(1000),
                     None,
-                    &retry_policy,
+                    &skilj_retry::RetryPolicy::default(),
+                )
+                .await
+                .expect("concurrent route catch-up succeeds");
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.await.expect("concurrent route task joins cleanly");
+    }
+    let elapsed = start.elapsed();
+    let total_events = CONCURRENT_PAIRS * BACKLOG_EVENTS;
+    let server_json = match (server, server_begin) {
+        (Some(s), Some(b)) => Some(s.end(b, total_events).await),
+        _ => None,
+    };
+    for (target_bc, _) in &pairs {
+        assert_eq!(count_commands(pool, target_bc).await, BACKLOG_EVENTS as i64);
+    }
+    (elapsed, server_json)
+}
+
+#[test]
+#[ignore = "benchmark run explicitly via scripts/bench/compare.mjs or cargo test -- --ignored"]
+fn cross_context_route_bench() {
+    let recorder = bench::Recorder::from_env("cross_context_route_bench", BENCH_VERSION);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(CONCURRENT_PAIRS)
+        .enable_all()
+        .build()
+        .expect("multi-thread tokio runtime builds");
+    rt.block_on(async {
+        let Some(pool) = setup_pool("skilj_core_cross_context_route_bench", 8).await else {
+            recorder.skip("no Postgres available");
+            return;
+        };
+        let rounds = bench::rounds(2);
+        let server = bench::ServerStats::from_env(&pool).await;
+        let server = server.as_ref();
+
+        // Seed source contexts once per scenario family.
+        let (single_source_bc, single_source_et) = seed_source_context(&pool).await;
+        for i in 0..BACKLOG_EVENTS {
+            insert_order_shipped(
+                &pool,
+                &single_source_bc,
+                &single_source_et,
+                &format!("order-{i}"),
+            )
+            .await;
+        }
+
+        let mut concurrent_sources = Vec::with_capacity(CONCURRENT_PAIRS);
+        for _ in 0..CONCURRENT_PAIRS {
+            let (source_bc, source_et) = seed_source_context(&pool).await;
+            for i in 0..BACKLOG_EVENTS {
+                insert_order_shipped(&pool, &source_bc, &source_et, &format!("order-{i}")).await;
+            }
+            concurrent_sources.push(source_bc);
+        }
+
+        let (tick_source_bc, tick_source_et) = seed_source_context(&pool).await;
+        let tick_target_bc = seed_target_context(&pool).await;
+        seed_cursor_minus_one(&pool, &tick_source_bc).await;
+        let tick_route_info = route_info_for(&tick_source_bc, &tick_target_bc);
+        let tick_route_dispatcher = PassthroughRouteDispatcher {
+            info: tick_route_info,
+        };
+        let tick_broadcaster = EventBroadcaster::new(64);
+        let tick_event_cache = EventCache::new(1000);
+        let tick_retry_policy = skilj_retry::RetryPolicy::default();
+
+        // Warm up all three scenarios before timed rounds.
+        for _ in 0..WARMUP_ROUNDS {
+            let _ = run_single_round(&pool, &single_source_bc, None).await;
+            let _ = run_concurrent_round(&pool, &concurrent_sources, None).await;
+        }
+        let mut next_order = 0usize;
+        for _ in 0..GUARD_WARMUP_TICKS {
+            insert_order_shipped(
+                &pool,
+                &tick_source_bc,
+                &tick_source_et,
+                &format!("order-{next_order}"),
+            )
+            .await;
+            next_order += 1;
+            db::catch_up_cross_context_route(
+                &pool,
+                &tick_route_info,
+                &tick_route_dispatcher,
+                &BenchCommandDispatcher,
+                &NoopProjectionDispatcher,
+                &NoopSnapshotDispatcher,
+                &tick_broadcaster,
+                &tick_event_cache,
+                None,
+                &tick_retry_policy,
+            )
+            .await
+            .expect("warmup single-event tick succeeds");
+        }
+
+        let total_concurrent_events = CONCURRENT_PAIRS * BACKLOG_EVENTS;
+        for round in 1..=rounds {
+            let (single_elapsed, single_server) =
+                run_single_round(&pool, &single_source_bc, server).await;
+            println!(
+                "INFO cross_context_route_bench round={round}/{rounds} scenario=single-200 \
+                 events_per_s={:.3}",
+                events_per_sec(BACKLOG_EVENTS, single_elapsed)
+            );
+            recorder.scenario(bench::Scenario {
+                name: "single-200".to_string(),
+                round,
+                unit: "event",
+                operations: BACKLOG_EVENTS,
+                expected_operations: BACKLOG_EVENTS,
+                elapsed: single_elapsed,
+                samples: &[single_elapsed],
+                settings: serde_json::json!({
+                    "events": BACKLOG_EVENTS,
+                    "routes": 1,
+                })
+                .to_string(),
+                extra: single_server.map(|s| ("server", s)).into_iter().collect(),
+            });
+
+            let (concurrent_elapsed, concurrent_server) =
+                run_concurrent_round(&pool, &concurrent_sources, server).await;
+            println!(
+                "INFO cross_context_route_bench round={round}/{rounds} scenario=concurrent-4x200 \
+                 events_per_s={:.3}",
+                events_per_sec(total_concurrent_events, concurrent_elapsed)
+            );
+            recorder.scenario(bench::Scenario {
+                name: "concurrent-4x200".to_string(),
+                round,
+                unit: "event",
+                operations: total_concurrent_events,
+                expected_operations: total_concurrent_events,
+                elapsed: concurrent_elapsed,
+                samples: &[concurrent_elapsed],
+                settings: serde_json::json!({
+                    "events_per_route": BACKLOG_EVENTS,
+                    "routes": CONCURRENT_PAIRS,
+                })
+                .to_string(),
+                extra: concurrent_server
+                    .map(|s| ("server", s))
+                    .into_iter()
+                    .collect(),
+            });
+
+            let tick_server_begin = match server {
+                Some(s) => {
+                    s.settle().await;
+                    Some(
+                        s.begin(vec![
+                            format!("bc_{}", tick_source_bc.name),
+                            format!("bc_{}", tick_target_bc.name),
+                        ])
+                        .await,
+                    )
+                }
+                None => None,
+            };
+            let mut tick_latencies = Vec::with_capacity(GUARD_TICKS_PER_ROUND);
+            for _ in 0..GUARD_TICKS_PER_ROUND {
+                insert_order_shipped(
+                    &pool,
+                    &tick_source_bc,
+                    &tick_source_et,
+                    &format!("order-{next_order}"),
+                )
+                .await;
+                next_order += 1;
+                let start = Instant::now();
+                db::catch_up_cross_context_route(
+                    &pool,
+                    &tick_route_info,
+                    &tick_route_dispatcher,
+                    &BenchCommandDispatcher,
+                    &NoopProjectionDispatcher,
+                    &NoopSnapshotDispatcher,
+                    &tick_broadcaster,
+                    &tick_event_cache,
+                    None,
+                    &tick_retry_policy,
                 )
                 .await
                 .expect("timed single-event tick succeeds");
-                round_elapsed += start.elapsed();
+                tick_latencies.push(start.elapsed());
             }
-            samples.push(round_elapsed);
+            let tick_elapsed: Duration = tick_latencies.iter().sum();
+            let tick_server = match (server, tick_server_begin) {
+                (Some(s), Some(b)) => Some(s.end(b, GUARD_TICKS_PER_ROUND).await),
+                _ => None,
+            };
+            assert_eq!(
+                count_commands(&pool, &tick_target_bc).await,
+                next_order as i64
+            );
+            println!(
+                "INFO cross_context_route_bench round={round}/{rounds} scenario=single-event-tick \
+                 events_per_s={:.3}",
+                events_per_sec(GUARD_TICKS_PER_ROUND, tick_elapsed)
+            );
+            recorder.scenario(bench::Scenario {
+                name: "single-event-tick".to_string(),
+                round,
+                unit: "event",
+                operations: GUARD_TICKS_PER_ROUND,
+                expected_operations: GUARD_TICKS_PER_ROUND,
+                elapsed: tick_elapsed,
+                samples: &tick_latencies,
+                settings: serde_json::json!({
+                    "ticks": GUARD_TICKS_PER_ROUND,
+                })
+                .to_string(),
+                extra: tick_server.map(|s| ("server", s)).into_iter().collect(),
+            });
         }
-        assert_eq!(count_commands(&pool, &target_bc).await, next_order as i64);
 
-        let median = median_duration(samples);
-        let rate = events_per_sec(GUARD_TICKS_PER_ROUND, median);
-        println!("BENCH single_event_tick_guard_events_per_s={rate:.3}");
+        recorder.complete(
+            serde_json::json!({
+                "postgres": serde_json::from_str::<serde_json::Value>(&bench::postgres_settings(&pool).await).unwrap(),
+                "rounds": rounds,
+                "warmup": "2 rounds each of single-200 and concurrent-4x200, plus 10 ticks of single-event-tick",
+                "boundary": "db::catch_up_cross_context_route over PassthroughRouteDispatcher and BenchCommandDispatcher",
+            })
+            .to_string(),
+        );
     });
 }

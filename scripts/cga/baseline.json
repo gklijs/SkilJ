@@ -7,7 +7,7 @@
     "package": "skilj-core",
     "patch_sha256": "a2a9a69a0a0866757f9ced557e1219c508eedf8e4087a10ef5755fc7acd34645",
     "config_sha256": "7267bd5509507f1fe263118c0f32535c62dec160edc37040119646219f90e469",
-    "lock_sha256": "24876dca98ff6eb71f8830f3f5051ccf7d07f40c9b035255ef322c4108d2bb73"
+    "lock_sha256": "99a56d578b7c5f81a7adf67324419a9d4a116740ec861619fc7a25567e05a2c1"
   },
   "analysis_gaps": {
     "generic-impl: bytes::buf::buf_mut::BufMut::advance_mut": 4,

@@ -40,6 +40,7 @@ path = "src/lib.rs"
 # advisories, Oct 2026) and no fixed 8.x exists. See
 # `tests/temporal_bridge.rs`'s own `start_temporal`.
 axum = { workspace = true }
+skilj-test-support = { path = "../skilj-test-support" }
 
 [target.'cfg(unix)'.dev-dependencies]
 # The Unix test-server archive is a `.tar.gz`.

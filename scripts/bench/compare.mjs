@@ -72,6 +72,32 @@ export const BENCHMARKS = {
     scenarios: ['tags/short', 'tags/short-2-customers', 'tags/hot', 'tags/hot-after', 'tags/short-after',
       'items/short', 'items/hot-latest', 'items/hot-latest-all', 'items/hot-after'],
   },
+  blob_storage_bench: {
+    package: 'skilj-core',
+    test: 'blob_storage_bench',
+    env: {},
+    scenarios: ['get-32mib', 'put-32mib'],
+  },
+  cross_context_route_bench: {
+    package: 'skilj-core',
+    test: 'cross_context_route_bench',
+    env: {},
+    scenarios: ['single-200', 'concurrent-4x200', 'single-event-tick'],
+  },
+  temporal_ack_bench: {
+    package: 'skilj-temporal',
+    test: 'temporal_ack_bench',
+    env: {},
+    scenarios: ['page-50', 'page-1'],
+    postgres: false,
+  },
+  kafka_commit_bench: {
+    package: 'skilj-kafka',
+    test: 'kafka_commit_bench',
+    env: {},
+    scenarios: ['batched-4p', 'single-off'],
+    postgres: false,
+  },
 };
 // The test binary is named after its file; the projection benchmark's test
 // function is not.
@@ -80,16 +106,23 @@ const BINARY = {
   inbound_throughput: 'inbound_throughput',
   projection_catch_up_throughput: 'projection_catch_up_throughput',
   tag_read_bench: 'tag_read_bench',
+  blob_storage_bench: 'blob_storage_bench',
+  cross_context_route_bench: 'cross_context_route_bench',
+  temporal_ack_bench: 'temporal_ack_bench',
+  kafka_commit_bench: 'kafka_commit_bench',
 };
+
+const usesPostgres = benchmark => BENCHMARKS[benchmark]?.postgres !== false;
 
 /**
  * What each mode runs unless --benchmarks says otherwise. The two-commit
  * default stays the set it always was, so a baseline from before
- * tag_read_bench recorded anything still compares.
+ * tag_read_bench recorded anything still compares, and server comparisons
+ * stay on the four PostgreSQL-focused benchmarks by default.
  */
 export const DEFAULT_BENCHMARKS = {
   commits: ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput'],
-  servers: Object.keys(BENCHMARKS),
+  servers: ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench'],
 };
 
 /** The application_name every benchmark connection carries (bench::APPLICATION_NAME). */
@@ -119,7 +152,8 @@ const USAGE = `usage: node scripts/bench/compare.mjs --baseline <rev> --candidat
   --rounds <n>              measured rounds per run (SKILJ_BENCH_ROUNDS, default 2)
   --commands <n>            commands per command_throughput scenario (default 800)
   --benchmarks <a,b>        subset of: ${Object.keys(BENCHMARKS).join(', ')}
-                            (default: ${DEFAULT_BENCHMARKS.commits.join(', ')} for commits, all for servers)
+                            (default: ${DEFAULT_BENCHMARKS.commits.join(', ')} for commits,
+                            ${DEFAULT_BENCHMARKS.servers.join(', ')} for servers)
   --baseline-env K=V        extra environment for the baseline's runs (repeatable)
   --candidate-env K=V       extra environment for the candidate's runs (repeatable),
                             e.g. SKILJ_BENCH_SLOWDOWN_US=1000 for a known slowdown
@@ -226,6 +260,10 @@ export function parseArgs(argv, env = process.env) {
   options.benchmarks ??= servers ? DEFAULT_BENCHMARKS.servers : DEFAULT_BENCHMARKS.commits;
   options.runTimeout ??= servers ? 60 : 20;
   if (servers) {
+    const nonPostgres = options.benchmarks.filter(b => !usesPostgres(b));
+    if (nonPostgres.length) {
+      throw new Error(`benchmark(s) ${nonPostgres.join(', ')} do not use Postgres and cannot run when comparing servers\n\n${USAGE}`);
+    }
     // Every server run must be durable; the comparison checks the settings itself.
     options.requireDurable = true;
     for (const side of ['baseline', 'candidate']) {
@@ -551,7 +589,7 @@ async function runOnce({ side, benchmark, trial, prepared, options, work, lockPa
     // The benchmark's sessions name themselves, so ServerStats can tell
     // its own connections in other databases from anyone else's.
     PGAPPNAME: APPLICATION_NAME,
-    ...(options.requireDurable ? { SKILJ_BENCH_REQUIRE_DURABLE: '1' } : {}),
+    ...(options.requireDurable && spec.postgres !== false ? { SKILJ_BENCH_REQUIRE_DURABLE: '1' } : {}),
     ...(servers ? {
       DATABASE_URL: prepared.url,
       SKILJ_BENCH_SERVER_STATS: '1',
@@ -585,7 +623,7 @@ async function runOnce({ side, benchmark, trial, prepared, options, work, lockPa
     if (lockPass && postgres.deadlock_timeout !== '1') {
       problems.push(`${benchmark}: deadlock_timeout=${postgres.deadlock_timeout}ms, the lock pass needs 1ms (did PGOPTIONS reach the benchmark?)`);
     }
-  } else if (options.requireDurable) {
+  } else if (options.requireDurable && spec.postgres !== false) {
     for (const name of DURABLE) {
       if (postgres[name] !== 'on') problems.push(`${benchmark}: ${name}=${postgres[name]}, --require-durable needs on`);
     }
@@ -608,6 +646,7 @@ function environment(options) {
     os: `${platform()} ${release()}`,
     node: process.version,
     database: options.mode !== 'commits' ? 'two servers, below'
+      : !options.benchmarks.some(usesPostgres) ? 'none'
       : process.env.DATABASE_URL ? redact(process.env.DATABASE_URL) : 'embedded',
     database_memory: 'not measured',
   };
@@ -661,7 +700,8 @@ export async function main(argv = process.argv.slice(2), runner = run) {
     return 0;
   }
   const servers = options.mode !== 'commits';
-  if (!servers && !process.env.DATABASE_URL && !options.allowEmbedded && !options.binaries) {
+  if (!servers && options.benchmarks.some(usesPostgres)
+    && !process.env.DATABASE_URL && !options.allowEmbedded && !options.binaries) {
     throw new Error('DATABASE_URL is not set: compare on a dedicated Postgres, or pass --allow-embedded');
   }
   if (options.mode === 'urls') checkUrls(options.urls);
@@ -741,12 +781,18 @@ export async function main(argv = process.argv.slice(2), runner = run) {
         };
       }
     } else {
+      const commits = options.binaries ? null : Object.fromEntries(
+        ['baseline', 'candidate'].map(side => [
+          side,
+          run('git', ['-C', ROOT, 'rev-parse', '--verify', `${options[side]}^{commit}`]),
+        ]),
+      );
       for (const side of ['baseline', 'candidate']) {
         const rev = options[side];
         if (options.binaries) {
           sides[side] = { commit: rev, bin: join(options.binaries, side), tree: null };
         } else {
-          const commit = run('git', ['-C', ROOT, 'rev-parse', '--verify', `${rev}^{commit}`]);
+          const commit = commits[side];
           const same = side === 'candidate' && commit === sides.baseline.commit;
           console.log(`${side}: ${rev} = ${commit}${same ? ' (same commit as the baseline: reusing its build)' : ''}`);
           sides[side] = { commit, ...(same ? { ...sides.baseline } : build(side, commit, options, work)) };

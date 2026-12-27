@@ -4,6 +4,10 @@
 //! `UPDATE read_cursors` commit cost (issue #276, part 2).
 //!
 //! Run with `--release --ignored --nocapture`.
+//!
+//! `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS`, and `SKILJ_BENCH_SLOWDOWN_US`
+//! are `skilj_test_support::bench`'s (docs/performance.md, "Comparing two
+//! commits").
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -11,6 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use skilj_temporal::{http_client, poll_once, EventTypeMapping, MappingAction};
+use skilj_test_support::bench;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -20,6 +25,7 @@ use temporalio_client::{
 use temporalio_common::data_converters::{PayloadConverter, RawValue};
 use temporalio_common::UntypedWorkflow;
 
+const BENCH_VERSION: u32 = 1;
 const BENCH_EPOCH: &str = "bench-epoch";
 const BENCH_ACK_LATENCY: Duration = Duration::from_millis(2);
 const BENCH_TOKEN: &str = "bench-signal-token";
@@ -38,52 +44,36 @@ struct TemporalServer {
     _child: tokio::process::Child,
 }
 
-async fn start_temporal() -> Option<TemporalServer> {
+async fn start_temporal() -> Result<TemporalServer, String> {
     let exe = match std::env::var("SKILJ_TEMPORAL_TEST_SERVER") {
         Ok(path) => {
             let path = std::path::PathBuf::from(path);
             if !path.exists() {
-                eprintln!(
-                    "skipping: SKILJ_TEMPORAL_TEST_SERVER={} does not exist",
+                return Err(format!(
+                    "SKILJ_TEMPORAL_TEST_SERVER={} does not exist",
                     path.display()
-                );
-                return None;
+                ));
             }
             path
         }
-        Err(_) => match cached_test_server().await {
-            Ok(path) => path,
-            Err(e) => {
-                eprintln!(
-                    "skipping: downloading the ephemeral Temporal test server failed \
-                     (no network egress to temporal.download, most likely): {e}"
-                );
-                return None;
-            }
-        },
+        Err(_) => cached_test_server().await.map_err(|e| {
+            format!(
+                "downloading the ephemeral Temporal test server failed \
+                 (no network egress to temporal.download, most likely): {e}"
+            )
+        })?,
     };
 
-    let port = match free_port() {
-        Ok(port) => port,
-        Err(e) => {
-            eprintln!("skipping: no free TCP port for the ephemeral Temporal test server: {e}");
-            return None;
-        }
-    };
-    let mut child = match tokio::process::Command::new(&exe)
+    let port = free_port()
+        .map_err(|e| format!("no free TCP port for the ephemeral Temporal test server: {e}"))?;
+    let mut child = tokio::process::Command::new(&exe)
         .arg(port.to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
         .spawn()
-    {
-        Ok(child) => child,
-        Err(e) => {
-            eprintln!("skipping: starting {} failed: {e}", exe.display());
-            return None;
-        }
-    };
+        .map_err(|e| format!("starting {} failed: {e}", exe.display()))?;
 
     let target = format!("127.0.0.1:{port}");
     let options = ConnectionOptions::new(
@@ -95,15 +85,16 @@ async fn start_temporal() -> Option<TemporalServer> {
     for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if Connection::connect(options.clone()).await.is_ok() {
-            return Some(TemporalServer {
+            return Ok(TemporalServer {
                 target,
                 _child: child,
             });
         }
     }
     let _ = child.kill().await;
-    eprintln!("skipping: the ephemeral Temporal test server at {target} did not become ready");
-    None
+    Err(format!(
+        "the ephemeral Temporal test server at {target} did not become ready"
+    ))
 }
 
 fn cache_dir() -> std::path::PathBuf {
@@ -367,15 +358,24 @@ fn median(mut samples: Vec<f64>) -> f64 {
 
 #[test]
 #[ignore = "throughput benchmark; run with --release --ignored --nocapture"]
-fn bench_poll_once_50_events_per_page() {
-    const WARMUP_PAGES: usize = 1;
-    const TIMED_PAGES: usize = 7;
-    const EVENTS_PER_PAGE: usize = 50;
+fn temporal_ack_bench() {
+    const PAGE50_WARMUP_PAGES: usize = 1;
+    const PAGE50_TIMED_PAGES: usize = 7;
+    const PAGE50_EVENTS_PER_PAGE: usize = 50;
+    const PAGE1_WARMUP_PAGES: usize = 10;
+    const PAGE1_TIMED_BATCHES: usize = 9;
+    const PAGE1_PAGES_PER_BATCH: usize = 10;
 
+    let recorder = bench::Recorder::from_env("temporal_ack_bench", BENCH_VERSION);
     runtime().block_on(async {
-        let Some(temporal_server) = start_temporal().await else {
-            return;
+        let temporal_server = match start_temporal().await {
+            Ok(server) => server,
+            Err(reason) => {
+                recorder.skip(&reason);
+                return;
+            }
         };
+        let rounds = bench::rounds(2);
         let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
         let state = BenchState::default();
         let skilj_base_url = serve_bench_skilj(state.clone()).await;
@@ -383,11 +383,13 @@ fn bench_poll_once_50_events_per_page() {
         let mapping = signal_mapping();
 
         let mut next_sequence: i64 = 1;
-        let mut samples = Vec::with_capacity(TIMED_PAGES);
-        for page in 0..(WARMUP_PAGES + TIMED_PAGES) {
-            let order_id = format!("bench-50-p{page}");
+        let mut expected_acks: usize = 0;
+
+        // Warm up page-50 (1 page of 50 events) and page-1 (10 single-event pages).
+        for page in 0..PAGE50_WARMUP_PAGES {
+            let order_id = format!("bench-50-warmup-{page}");
             start_workflow(&temporal, &order_id).await;
-            let events: Vec<Value> = (0..EVENTS_PER_PAGE)
+            let events: Vec<Value> = (0..PAGE50_EVENTS_PER_PAGE)
                 .map(|_| {
                     let seq = next_sequence;
                     next_sequence += 1;
@@ -395,57 +397,16 @@ fn bench_poll_once_50_events_per_page() {
                 })
                 .collect();
             state.queue.lock().unwrap().extend(events);
-
-            let started = Instant::now();
             let served = poll_once(&http, &skilj_base_url, &temporal, BENCH_CONTEXT, &mapping)
                 .await
-                .expect("50-event benchmark page must succeed");
-            let elapsed = started.elapsed();
-            assert_eq!(served, EVENTS_PER_PAGE);
-
-            if page >= WARMUP_PAGES {
-                samples.push(EVENTS_PER_PAGE as f64 / elapsed.as_secs_f64());
-            }
+                .expect("warmup 50-event page must succeed");
+            assert_eq!(served, PAGE50_EVENTS_PER_PAGE);
+            expected_acks += 1;
         }
 
-        let last_sequence = next_sequence - 1;
-        let final_cursor = *state.cursor.lock().unwrap();
-        let ack_count = *state.ack_count.lock().unwrap();
-        assert_eq!(final_cursor, last_sequence);
-        assert!(ack_count > 0);
-
-        let throughput = median(samples);
-        println!(
-            "INFO bench_poll_once_50_events_per_page: pages={TIMED_PAGES} \
-             events_per_page={EVENTS_PER_PAGE} median_events_per_s={throughput:.2} \
-             ack_count={ack_count} final_cursor={final_cursor}"
-        );
-        println!("BENCH temporal_poll_50_events_per_s={throughput:.2}");
-        let _ = temporal_server;
-    });
-}
-
-#[test]
-#[ignore = "throughput guard benchmark; run with --release --ignored --nocapture"]
-fn bench_poll_once_single_event_page() {
-    const WARMUP_PAGES: usize = 10;
-    const TIMED_BATCHES: usize = 9;
-    const PAGES_PER_BATCH: usize = 10;
-
-    runtime().block_on(async {
-        let Some(temporal_server) = start_temporal().await else {
-            return;
-        };
-        let temporal = connect_temporal(&format!("http://{}", temporal_server.target)).await;
-        let state = BenchState::default();
-        let skilj_base_url = serve_bench_skilj(state.clone()).await;
-        let http = http_client();
-        let mapping = signal_mapping();
-
-        let mut next_sequence: i64 = 1;
         let warmup_order = "bench-1-warmup";
         start_workflow(&temporal, warmup_order).await;
-        for _ in 0..WARMUP_PAGES {
+        for _ in 0..PAGE1_WARMUP_PAGES {
             let seq = next_sequence;
             next_sequence += 1;
             state
@@ -457,44 +418,130 @@ fn bench_poll_once_single_event_page() {
                 .await
                 .expect("warmup single-event page must succeed");
             assert_eq!(served, 1);
+            expected_acks += 1;
         }
 
-        let mut samples = Vec::with_capacity(TIMED_BATCHES);
-        for batch in 0..TIMED_BATCHES {
-            let order_id = format!("bench-1-b{batch}");
-            start_workflow(&temporal, &order_id).await;
-            let mut batch_elapsed = Duration::ZERO;
-            for _ in 0..PAGES_PER_BATCH {
-                let seq = next_sequence;
-                next_sequence += 1;
-                state
-                    .queue
-                    .lock()
-                    .unwrap()
-                    .push_back(signal_event(seq, &order_id));
+        for round in 1..=rounds {
+            // Scenario: page-50 (7 pages x 50 = 350 events).
+            let mut page50_latencies = Vec::with_capacity(PAGE50_TIMED_PAGES);
+            let mut page50_rates = Vec::with_capacity(PAGE50_TIMED_PAGES);
+            for page in 0..PAGE50_TIMED_PAGES {
+                let order_id = format!("bench-50-r{round}-p{page}");
+                start_workflow(&temporal, &order_id).await;
+                let events: Vec<Value> = (0..PAGE50_EVENTS_PER_PAGE)
+                    .map(|_| {
+                        let seq = next_sequence;
+                        next_sequence += 1;
+                        signal_event(seq, &order_id)
+                    })
+                    .collect();
+                state.queue.lock().unwrap().extend(events);
+
                 let started = Instant::now();
+                bench::slowdown().await;
                 let served = poll_once(&http, &skilj_base_url, &temporal, BENCH_CONTEXT, &mapping)
                     .await
-                    .expect("single-event benchmark page must succeed");
-                batch_elapsed += started.elapsed();
-                assert_eq!(served, 1);
+                    .expect("50-event benchmark page must succeed");
+                let elapsed = started.elapsed();
+                assert_eq!(served, PAGE50_EVENTS_PER_PAGE);
+                expected_acks += 1;
+                page50_rates.push(PAGE50_EVENTS_PER_PAGE as f64 / elapsed.as_secs_f64());
+                page50_latencies.push(elapsed);
             }
-            samples.push(PAGES_PER_BATCH as f64 / batch_elapsed.as_secs_f64());
+            let page50_elapsed: Duration = page50_latencies.iter().sum();
+            let page50_ops = PAGE50_TIMED_PAGES * PAGE50_EVENTS_PER_PAGE;
+            println!(
+                "INFO temporal_ack_bench round={round}/{rounds} scenario=page-50 \
+                 pages={PAGE50_TIMED_PAGES} events_per_page={PAGE50_EVENTS_PER_PAGE} \
+                 median_events_per_s={:.2}",
+                median(page50_rates)
+            );
+            recorder.scenario(bench::Scenario {
+                name: "page-50".to_string(),
+                round,
+                unit: "event",
+                operations: page50_ops,
+                expected_operations: page50_ops,
+                elapsed: page50_elapsed,
+                samples: &page50_latencies,
+                settings: serde_json::json!({
+                    "pages": PAGE50_TIMED_PAGES,
+                    "events_per_page": PAGE50_EVENTS_PER_PAGE,
+                })
+                .to_string(),
+                extra: Vec::new(),
+            });
+
+            // Scenario: page-1 (9 batches x 10 = 90 single-event pages).
+            let mut page1_latencies =
+                Vec::with_capacity(PAGE1_TIMED_BATCHES * PAGE1_PAGES_PER_BATCH);
+            let mut page1_rates = Vec::with_capacity(PAGE1_TIMED_BATCHES);
+            for batch in 0..PAGE1_TIMED_BATCHES {
+                let order_id = format!("bench-1-r{round}-b{batch}");
+                start_workflow(&temporal, &order_id).await;
+                let mut batch_elapsed = Duration::ZERO;
+                for _ in 0..PAGE1_PAGES_PER_BATCH {
+                    let seq = next_sequence;
+                    next_sequence += 1;
+                    state
+                        .queue
+                        .lock()
+                        .unwrap()
+                        .push_back(signal_event(seq, &order_id));
+                    let started = Instant::now();
+                    bench::slowdown().await;
+                    let served =
+                        poll_once(&http, &skilj_base_url, &temporal, BENCH_CONTEXT, &mapping)
+                            .await
+                            .expect("single-event benchmark page must succeed");
+                    let page_elapsed = started.elapsed();
+                    assert_eq!(served, 1);
+                    expected_acks += 1;
+                    batch_elapsed += page_elapsed;
+                    page1_latencies.push(page_elapsed);
+                }
+                page1_rates.push(PAGE1_PAGES_PER_BATCH as f64 / batch_elapsed.as_secs_f64());
+            }
+            let page1_elapsed: Duration = page1_latencies.iter().sum();
+            let page1_ops = PAGE1_TIMED_BATCHES * PAGE1_PAGES_PER_BATCH;
+            println!(
+                "INFO temporal_ack_bench round={round}/{rounds} scenario=page-1 \
+                 batches={PAGE1_TIMED_BATCHES} pages_per_batch={PAGE1_PAGES_PER_BATCH} \
+                 median_events_per_s={:.2}",
+                median(page1_rates)
+            );
+            recorder.scenario(bench::Scenario {
+                name: "page-1".to_string(),
+                round,
+                unit: "event",
+                operations: page1_ops,
+                expected_operations: page1_ops,
+                elapsed: page1_elapsed,
+                samples: &page1_latencies,
+                settings: serde_json::json!({
+                    "batches": PAGE1_TIMED_BATCHES,
+                    "pages_per_batch": PAGE1_PAGES_PER_BATCH,
+                })
+                .to_string(),
+                extra: Vec::new(),
+            });
         }
 
         let last_sequence = next_sequence - 1;
         let final_cursor = *state.cursor.lock().unwrap();
         let ack_count = *state.ack_count.lock().unwrap();
         assert_eq!(final_cursor, last_sequence);
-        assert_eq!(ack_count, WARMUP_PAGES + TIMED_BATCHES * PAGES_PER_BATCH);
+        assert_eq!(ack_count, expected_acks);
 
-        let throughput = median(samples);
-        println!(
-            "INFO bench_poll_once_single_event_page: batches={TIMED_BATCHES} \
-             pages_per_batch={PAGES_PER_BATCH} median_events_per_s={throughput:.2} \
-             ack_count={ack_count} final_cursor={final_cursor}"
+        recorder.complete(
+            serde_json::json!({
+                "rounds": rounds,
+                "ack_latency_ms": BENCH_ACK_LATENCY.as_millis(),
+                "warmup": "1 page of 50 events and 10 single-event pages",
+                "boundary": "skilj_temporal::poll_once against ephemeral temporal-test-server and mock consume/ack HTTP server",
+            })
+            .to_string(),
         );
-        println!("BENCH temporal_poll_1_event_per_s={throughput:.2}");
         let _ = temporal_server;
     });
 }

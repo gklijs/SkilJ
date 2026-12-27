@@ -3,13 +3,13 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { BENCHMARKS, checkServerSettings, checkUrls, DEFAULT_BENCHMARKS, main, parseArgs, redactLog, serverFlags,
   startServers } from './compare.mjs';
-import { coefficientOfVariation, compare, compareServers, median, percentile, toMarkdown, validateRun, valueVerdict,
-  verdict } from './report.mjs';
+import { coefficientOfVariation, compare, compareServers, median, parseRecords, percentile, toMarkdown, validateRun,
+  valueVerdict, verdict } from './report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -81,7 +81,10 @@ if (env.FAKE_INCOMPLETE !== benchmark) {
       wal_keep_size: '4096',
       deadlock_timeout: /deadlock_timeout=1ms/.test(env.PGOPTIONS ?? '') && env.FAKE_IGNORE_PGOPTIONS !== '1' ? '1' : '1000',
       application_name: env.PGAPPNAME ?? '' };
-  write({ kind: 'complete', scenarios: count, peak_rss_kb: 51200, environment: { postgres, cwd: process.cwd() } });
+  const environment = env.FAKE_POSTGRES === 'false'
+    ? { cwd: process.cwd() }
+    : { postgres, cwd: process.cwd() };
+  write({ kind: 'complete', scenarios: count, peak_rss_kb: 51200, environment });
 }
 console.log('test result: ok. 1 passed; 0 failed');
 `;
@@ -90,15 +93,14 @@ function fakeBinaries(t) {
   const dir = mkdtempSync(join(tmpdir(), 'skilj-bench-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'fake-bench.mjs'), FAKE);
-  const binaries = { command_throughput: 'command_throughput', inbound_throughput: 'inbound_throughput',
-    projection_catch_up_throughput: 'projection_catch_up_throughput', tag_read_bench: 'tag_read_bench' };
   // <side>/ for two commits, the directory itself for two servers.
   for (const side of ['baseline', 'candidate', '.']) {
     mkdirSync(join(dir, 'bin', side), { recursive: true });
-    for (const [benchmark, binary] of Object.entries(binaries)) {
-      const path = join(dir, 'bin', side, binary);
+    for (const benchmark of Object.keys(BENCHMARKS)) {
+      const spec = BENCHMARKS[benchmark];
+      const path = join(dir, 'bin', side, benchmark);
       writeFileSync(path, `#!/usr/bin/env bash
-FAKE_BENCHMARK=${benchmark} FAKE_SCENARIOS=${BENCHMARKS[benchmark].scenarios.join(',')} exec node ${join(dir, 'fake-bench.mjs')} "$@"
+FAKE_BENCHMARK=${benchmark} FAKE_SCENARIOS=${spec.scenarios.join(',')} FAKE_POSTGRES=${spec.postgres !== false} exec node ${join(dir, 'fake-bench.mjs')} "$@"
 `);
       chmodSync(path, 0o755);
     }
@@ -611,3 +613,273 @@ test('verdicts on a time per command', () => {
   assert.equal(valueVerdict([], [50]), 'not measured');
   assert.deepEqual(compareServers({ baseline: {}, candidate: {} }, null, { b: { scenarios: ['s'] } }), {});
 });
+
+// Issue #277 part 1: opt-in #276 recorder benchmarks and non-Postgres guards.
+
+test('opt-in #276 benchmarks: registers all four #276 benchmarks in BENCHMARKS', () => {
+  assert.equal(BENCHMARKS.blob_storage_bench?.package, 'skilj-core');
+  assert.equal(BENCHMARKS.blob_storage_bench?.test, 'blob_storage_bench');
+  assert.deepEqual(BENCHMARKS.blob_storage_bench?.scenarios, ['get-32mib', 'put-32mib']);
+  assert.notEqual(BENCHMARKS.blob_storage_bench?.postgres, false);
+
+  assert.equal(BENCHMARKS.cross_context_route_bench?.package, 'skilj-core');
+  assert.equal(BENCHMARKS.cross_context_route_bench?.test, 'cross_context_route_bench');
+  assert.deepEqual(BENCHMARKS.cross_context_route_bench?.scenarios,
+    ['single-200', 'concurrent-4x200', 'single-event-tick']);
+  assert.notEqual(BENCHMARKS.cross_context_route_bench?.postgres, false);
+
+  assert.equal(BENCHMARKS.temporal_ack_bench?.package, 'skilj-temporal');
+  assert.equal(BENCHMARKS.temporal_ack_bench?.test, 'temporal_ack_bench');
+  assert.deepEqual(BENCHMARKS.temporal_ack_bench?.scenarios, ['page-50', 'page-1']);
+  assert.equal(BENCHMARKS.temporal_ack_bench?.postgres, false);
+
+  assert.equal(BENCHMARKS.kafka_commit_bench?.package, 'skilj-kafka');
+  assert.equal(BENCHMARKS.kafka_commit_bench?.test, 'kafka_commit_bench');
+  assert.deepEqual(BENCHMARKS.kafka_commit_bench?.scenarios, ['batched-4p', 'single-off']);
+  assert.equal(BENCHMARKS.kafka_commit_bench?.postgres, false);
+});
+
+test('opt-in #276 benchmarks: keeps DEFAULT_BENCHMARKS.commits and DEFAULT_BENCHMARKS.servers pinned', () => {
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.servers,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
+});
+
+test('opt-in #276 benchmarks: servers mode rejects non-Postgres benchmarks and runs Postgres #276 benchmarks', t => {
+  for (const bench of ['temporal_ack_bench', 'kafka_commit_bench', 'command_throughput,temporal_ack_bench']) {
+    assert.throws(
+      () => parseArgs(['--baseline-image', 'postgres:18.6-alpine', '--candidate-image', 'postgres:19-alpine',
+        '--benchmarks', bench], {}),
+      err => /postgres|server/i.test(err.message) && !/unknown benchmark/i.test(err.message),
+    );
+    assert.throws(
+      () => parseArgs(['--benchmarks', bench], URLS),
+      err => /postgres|server/i.test(err.message) && !/unknown benchmark/i.test(err.message),
+    );
+  }
+
+  const dir = fakeBinaries(t);
+  const result = serverRun(dir, ['--trials', '1', '--rounds', '1',
+    '--benchmarks', 'blob_storage_bench,cross_context_route_bench']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.summary.status, 'ok');
+  assert.deepEqual(result.summary.benchmarks.map(b => b.benchmark),
+    ['blob_storage_bench', 'cross_context_route_bench']);
+});
+
+test('opt-in #276 benchmarks: commits mode skips DATABASE_URL and --require-durable for non-Postgres benchmarks only', async t => {
+  const dir = fakeBinaries(t);
+  const nonPg = compareRun(dir, ['--trials', '1', '--require-durable',
+    '--benchmarks', 'temporal_ack_bench,kafka_commit_bench']);
+  assert.equal(nonPg.status, 0, nonPg.stderr);
+  assert.equal(nonPg.summary.status, 'ok');
+  assert.deepEqual(nonPg.summary.benchmarks.map(b => b.benchmark), ['temporal_ack_bench', 'kafka_commit_bench']);
+  for (const bench of ['temporal_ack_bench', 'kafka_commit_bench']) {
+    const raw = parseLines(readFileSync(join(nonPg.out, 'raw', `baseline-${bench}-t1.jsonl`), 'utf8'));
+    assert.equal(raw.find(r => r.kind === 'complete').environment.postgres, undefined);
+  }
+
+  const pgNonDurable = compareRun(dir, ['--trials', '1', '--require-durable', '--benchmarks', 'blob_storage_bench'],
+    { FAKE_FSYNC: 'off' });
+  assert.equal(pgNonDurable.status, 1);
+  assert.match(pgNonDurable.stderr, /fsync=off, --require-durable needs on/);
+
+  const saved = {
+    DATABASE_URL: process.env.DATABASE_URL,
+    SKILJ_BENCH_BASELINE_URL: process.env.SKILJ_BENCH_BASELINE_URL,
+    SKILJ_BENCH_CANDIDATE_URL: process.env.SKILJ_BENCH_CANDIDATE_URL,
+    GITHUB_STEP_SUMMARY: process.env.GITHUB_STEP_SUMMARY,
+  };
+  delete process.env.DATABASE_URL;
+  delete process.env.SKILJ_BENCH_BASELINE_URL;
+  delete process.env.SKILJ_BENCH_CANDIDATE_URL;
+  delete process.env.GITHUB_STEP_SUMMARY;
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const outDir = mkdtempSync(join(tmpdir(), 'skilj-bench-main-'));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+  await assert.rejects(
+    () => main(['--baseline', 'HEAD', '--candidate', 'not-a-rev', '--benchmarks', 'temporal_ack_bench',
+      '--out', join(outDir, 'non-pg')]),
+    err => !/DATABASE_URL is not set/i.test(err.message) && !/unknown benchmark/i.test(err.message)
+      && /not-a-rev/.test(err.message),
+  );
+  await assert.rejects(
+    () => main(['--baseline', 'HEAD', '--candidate', 'not-a-rev', '--benchmarks', 'blob_storage_bench',
+      '--out', join(outDir, 'pg')]),
+    /DATABASE_URL is not set/,
+  );
+});
+
+if (process.env.SKILJ_TEST_LIVE_BENCH === '1') {
+  const REPO_ROOT = resolve(HERE, '..', '..');
+
+  const runLiveBench = (pkg, binary, env) => spawnSync(
+    'cargo',
+    ['test', '--release', '-p', pkg, '--test', binary, '--', '--ignored', '--exact', binary,
+      '--nocapture', '--test-threads=1'],
+    { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, ...env } },
+  );
+
+  const assertRecordedOk = (res, label) => {
+    assert.equal(res.status, 0, `${label} failed (status ${res.status}):\n${res.stdout}\n${res.stderr}`);
+    assert.match(res.stdout, /^test result: ok\. 1 passed;/m, `${label} did not run:\n${res.stdout}`);
+    assert.doesNotMatch(`${res.stdout}\n${res.stderr}`, /^skipping:/m, `${label} skipped:\n${res.stderr}`);
+  };
+
+  test('live recorder AC1: blob_storage_bench and cross_context_route_bench record format-1 JSONL, ServerStats, slowdown, and skip panics', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'skilj-live-ac1-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const blobRecord = join(dir, 'blob_storage_bench.jsonl');
+    const blobRes = runLiveBench('skilj-core', 'blob_storage_bench', {
+      SKILJ_BENCH_RECORD: blobRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SERVER_STATS: '1',
+      SKILJ_BENCH_STATS_SETTLE_MS: '10',
+      SKILJ_BENCH_SLOWDOWN_US: '150000',
+    });
+    assertRecordedOk(blobRes, 'blob_storage_bench');
+    const blobRecords = parseRecords(readFileSync(blobRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(blobRecords, { benchmark: 'blob_storage_bench', scenarios: ['get-32mib', 'put-32mib'], rounds: 1 }),
+      [],
+    );
+    for (const r of blobRecords.filter(rec => rec.kind === 'scenario')) {
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.slowdown_us, 150000);
+      assert.equal(r.samples_us.length, 9);
+      for (const s of r.samples_us) assert.ok(s >= 140000, `${r.scenario} sample ${s} < 140000`);
+      assert.ok(r.elapsed_us >= 9 * 140000, `${r.scenario} elapsed_us ${r.elapsed_us} < ${9 * 140000}`);
+      assert.ok(r.server && typeof r.server === 'object', `${r.scenario} missing server stats`);
+    }
+    const blobComplete = blobRecords.find(r => r.kind === 'complete');
+    assert.equal(blobComplete.benchmark_version, 1);
+    assert.ok(blobComplete.environment?.postgres && typeof blobComplete.environment.postgres === 'object');
+
+    const blobPanic = runLiveBench('skilj-core', 'blob_storage_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'blob_panic.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(blobPanic.status, 0, 'blob_storage_bench must panic on skip when SKILJ_BENCH_RECORD is set');
+
+    const routeRecord = join(dir, 'cross_context_route_bench.jsonl');
+    const routeRes = runLiveBench('skilj-core', 'cross_context_route_bench', {
+      SKILJ_BENCH_RECORD: routeRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SERVER_STATS: '1',
+      SKILJ_BENCH_STATS_SETTLE_MS: '10',
+      SKILJ_BENCH_SLOWDOWN_US: '2000',
+    });
+    assertRecordedOk(routeRes, 'cross_context_route_bench');
+    const routeRecords = parseRecords(readFileSync(routeRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(routeRecords, {
+        benchmark: 'cross_context_route_bench',
+        scenarios: ['single-200', 'concurrent-4x200', 'single-event-tick'],
+        rounds: 1,
+      }),
+      [],
+    );
+    for (const r of routeRecords.filter(rec => rec.kind === 'scenario')) {
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.slowdown_us, 2000);
+      assert.ok(r.server && typeof r.server === 'object', `${r.scenario} missing server stats`);
+      if (r.scenario === 'single-event-tick') {
+        assert.equal(r.samples_us.length, 50);
+        for (const s of r.samples_us) assert.ok(s >= 1800, `${r.scenario} sample ${s} < 1800`);
+        assert.ok(r.elapsed_us >= 50 * 1800, `${r.scenario} elapsed_us ${r.elapsed_us} < ${50 * 1800}`);
+      } else {
+        assert.ok(r.elapsed_us >= 200 * 1800, `${r.scenario} elapsed_us ${r.elapsed_us} < ${200 * 1800}`);
+      }
+    }
+    const routeComplete = routeRecords.find(r => r.kind === 'complete');
+    assert.equal(routeComplete.benchmark_version, 1);
+    assert.ok(routeComplete.environment?.postgres && typeof routeComplete.environment.postgres === 'object');
+
+    const routePanic = runLiveBench('skilj-core', 'cross_context_route_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'route_panic.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(routePanic.status, 0,
+      'cross_context_route_bench must panic on skip when SKILJ_BENCH_RECORD is set');
+  });
+
+  test('live recorder AC2: temporal_ack_bench and kafka_commit_bench record format-1 JSONL, extra fields, slowdown, and skip panics', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'skilj-live-ac2-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const temporalRecord = join(dir, 'temporal_ack_bench.jsonl');
+    const temporalRes = runLiveBench('skilj-temporal', 'temporal_ack_bench', {
+      SKILJ_BENCH_RECORD: temporalRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SLOWDOWN_US: '25000',
+    });
+    assertRecordedOk(temporalRes, 'temporal_ack_bench');
+    const temporalRecords = parseRecords(readFileSync(temporalRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(temporalRecords, { benchmark: 'temporal_ack_bench', scenarios: ['page-50', 'page-1'], rounds: 1 }),
+      [],
+    );
+    for (const r of temporalRecords.filter(rec => rec.kind === 'scenario')) {
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.slowdown_us, 25000);
+      for (const s of r.samples_us) assert.ok(s >= 23000, `${r.scenario} sample ${s} < 23000`);
+      assert.ok(r.elapsed_us >= r.samples_us.length * 23000,
+        `${r.scenario} elapsed_us ${r.elapsed_us} < ${r.samples_us.length * 23000}`);
+    }
+    const temporalComplete = temporalRecords.find(r => r.kind === 'complete');
+    assert.equal(temporalComplete.benchmark_version, 1);
+    assert.equal(temporalComplete.environment?.postgres, undefined);
+
+    const temporalPanic = runLiveBench('skilj-temporal', 'temporal_ack_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'temporal_panic.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_TEMPORAL_TEST_SERVER: '/nonexistent/temporal-test-server',
+    });
+    assert.notEqual(temporalPanic.status, 0, 'temporal_ack_bench must panic on skip when SKILJ_BENCH_RECORD is set');
+
+    const kafkaRecord = join(dir, 'kafka_commit_bench.jsonl');
+    const kafkaRes = runLiveBench('skilj-kafka', 'kafka_commit_bench', {
+      SKILJ_BENCH_RECORD: kafkaRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SLOWDOWN_US: '8000',
+    });
+    assertRecordedOk(kafkaRes, 'kafka_commit_bench');
+    const kafkaRecords = parseRecords(readFileSync(kafkaRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(kafkaRecords, { benchmark: 'kafka_commit_bench', scenarios: ['batched-4p', 'single-off'], rounds: 1 }),
+      [],
+    );
+    for (const r of kafkaRecords.filter(rec => rec.kind === 'scenario')) {
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.slowdown_us, 8000);
+      assert.ok(r.elapsed_us >= 256 * 7500, `${r.scenario} elapsed_us ${r.elapsed_us} < ${256 * 7500}`);
+      assert.ok(r.commit_writes > 0, `${r.scenario} commit_writes must be > 0`);
+      if (r.scenario === 'batched-4p') {
+        assert.ok(r.batch_calls > 0, 'batched-4p batch_calls must be > 0');
+      } else {
+        assert.equal(r.batch_calls, 0);
+      }
+    }
+    const kafkaComplete = kafkaRecords.find(r => r.kind === 'complete');
+    assert.equal(kafkaComplete.benchmark_version, 1);
+    assert.equal(kafkaComplete.environment?.postgres, undefined);
+
+    const kafkaPanic = runLiveBench('skilj-kafka', 'kafka_commit_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'kafka_panic.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      DOCKER_HOST: 'tcp://127.0.0.1:1',
+    });
+    assert.notEqual(kafkaPanic.status, 0, 'kafka_commit_bench must panic on skip when SKILJ_BENCH_RECORD is set');
+  });
+}

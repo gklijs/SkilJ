@@ -3,6 +3,10 @@
 //! broker and an in-process mock skilj HTTP server (issue #276, part 3).
 //!
 //! Run with `--release --ignored --nocapture`.
+//!
+//! `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS`, and `SKILJ_BENCH_SLOWDOWN_US`
+//! are `skilj_test_support::bench`'s (docs/performance.md, "Comparing two
+//! commits").
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -18,6 +22,7 @@ use serde_json::{json, Value};
 use skilj_kafka::{
     http_client, run_inbound_until_with, InboundAction, InboundBatching, InboundMapping,
 };
+use skilj_test_support::bench;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +33,7 @@ use testcontainers_modules::testcontainers::core::{ContainerPort, ExecCommand, W
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
 use testcontainers_modules::testcontainers::Image;
 
+const BENCH_VERSION: u32 = 1;
 const PARTITIONS: i32 = 4;
 const MSGS_PER_PARTITION: usize = 256;
 const TOTAL_MSGS: usize = PARTITIONS as usize * MSGS_PER_PARTITION;
@@ -236,6 +242,7 @@ async fn post_events_external(
     State(state): State<BenchState>,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
+    bench::slowdown().await;
     tokio::time::sleep(BENCH_HTTP_LATENCY).await;
     let outcome = record_delivery(&state, &body);
     (StatusCode::CREATED, Json(outcome))
@@ -247,8 +254,11 @@ async fn post_events_external_batch(
 ) -> Json<Value> {
     assert_eq!(body["stopAtFirstFailure"], true);
     *state.batch_calls.lock().unwrap() += 1;
-    tokio::time::sleep(BENCH_HTTP_LATENCY).await;
     let events = body["events"].as_array().cloned().unwrap_or_default();
+    for _ in 0..events.len() {
+        bench::slowdown().await;
+    }
+    tokio::time::sleep(BENCH_HTTP_LATENCY).await;
     let outcomes: Vec<Value> = events
         .iter()
         .map(|item| record_delivery(&state, item))
@@ -707,83 +717,121 @@ async fn run_bench_round(bootstrap_servers: &str, batching: InboundBatching) -> 
 
 #[test]
 #[ignore = "throughput and commit-write benchmark; run with --release --ignored --nocapture"]
-fn bench_inbound_batched_4p_commit_writes() {
-    const WARMUP_ROUNDS: usize = 1;
-    const TIMED_ROUNDS: usize = 7;
-
+fn kafka_commit_bench() {
+    let recorder = bench::Recorder::from_env("kafka_commit_bench", BENCH_VERSION);
     runtime().block_on(async {
         let Some(bootstrap_servers) = test_kafka().await else {
+            recorder.skip("no reachable Docker Kafka broker");
             return;
         };
+        let rounds = bench::rounds(2);
         let batching = InboundBatching {
             max_items: 64,
             linger: Duration::from_millis(50),
         };
-        for round in 0..(WARMUP_ROUNDS + TIMED_ROUNDS) {
-            let result = run_bench_round(bootstrap_servers, batching).await;
-            assert!(result.batch_calls > 0, "expected batched HTTP calls");
+
+        // Warm up once per mode before timed rounds.
+        let warmup_batched = run_bench_round(bootstrap_servers, batching).await;
+        assert!(warmup_batched.batch_calls > 0, "expected batched HTTP calls");
+        assert!(
+            warmup_batched.commit_writes > 0,
+            "expected __consumer_offsets writes"
+        );
+        let warmup_single = run_bench_round(bootstrap_servers, InboundBatching::off()).await;
+        assert_eq!(
+            warmup_single.batch_calls, 0,
+            "InboundBatching::off must not call batch route"
+        );
+        assert!(
+            warmup_single.commit_writes > 0,
+            "expected __consumer_offsets writes"
+        );
+
+        for round in 1..=rounds {
+            let batched = run_bench_round(bootstrap_servers, batching).await;
+            assert!(batched.batch_calls > 0, "expected batched HTTP calls");
             assert!(
-                result.commit_writes > 0,
+                batched.commit_writes > 0,
                 "expected __consumer_offsets writes"
             );
-            if round >= WARMUP_ROUNDS {
-                let timed_idx = round - WARMUP_ROUNDS + 1;
-                println!(
-                    "INFO bench_inbound_batched_4p_commit_writes round={timed_idx}/{TIMED_ROUNDS} \
-                     elapsed_ms={:.2} msgs_per_s={:.2} batch_calls={} commit_writes={}",
-                    result.elapsed.as_secs_f64() * 1000.0,
-                    result.msgs_per_s,
-                    result.batch_calls,
-                    result.commit_writes
-                );
-                println!(
-                    "BENCH kafka_inbound_batched_commit_writes={}",
-                    result.commit_writes
-                );
-                println!(
-                    "BENCH kafka_inbound_batched_msgs_per_s={:.2}",
-                    result.msgs_per_s
-                );
-            }
-        }
-    });
-}
+            println!(
+                "INFO kafka_commit_bench round={round}/{rounds} scenario=batched-4p \
+                 elapsed_ms={:.2} msgs_per_s={:.2} batch_calls={} commit_writes={}",
+                batched.elapsed.as_secs_f64() * 1000.0,
+                batched.msgs_per_s,
+                batched.batch_calls,
+                batched.commit_writes
+            );
+            recorder.scenario(bench::Scenario {
+                name: "batched-4p".to_string(),
+                round,
+                unit: "message",
+                operations: TOTAL_MSGS,
+                expected_operations: TOTAL_MSGS,
+                elapsed: batched.elapsed,
+                samples: &[batched.elapsed],
+                settings: serde_json::json!({
+                    "partitions": PARTITIONS,
+                    "messages_per_partition": MSGS_PER_PARTITION,
+                    "max_items": batching.max_items,
+                    "linger_ms": batching.linger.as_millis(),
+                })
+                .to_string(),
+                extra: vec![
+                    ("commit_writes", batched.commit_writes.to_string()),
+                    ("batch_calls", batched.batch_calls.to_string()),
+                ],
+            });
 
-#[test]
-#[ignore = "throughput guard benchmark; run with --release --ignored --nocapture"]
-fn bench_inbound_single_off_guard() {
-    const WARMUP_ROUNDS: usize = 1;
-    const TIMED_ROUNDS: usize = 5;
-
-    runtime().block_on(async {
-        let Some(bootstrap_servers) = test_kafka().await else {
-            return;
-        };
-        for round in 0..(WARMUP_ROUNDS + TIMED_ROUNDS) {
-            let result = run_bench_round(bootstrap_servers, InboundBatching::off()).await;
+            let single = run_bench_round(bootstrap_servers, InboundBatching::off()).await;
             assert_eq!(
-                result.batch_calls, 0,
+                single.batch_calls, 0,
                 "InboundBatching::off must not call batch route"
             );
             assert!(
-                result.commit_writes > 0,
+                single.commit_writes > 0,
                 "expected __consumer_offsets writes"
             );
-            if round >= WARMUP_ROUNDS {
-                let timed_idx = round - WARMUP_ROUNDS + 1;
-                println!(
-                    "INFO bench_inbound_single_off_guard round={timed_idx}/{TIMED_ROUNDS} \
-                     elapsed_ms={:.2} msgs_per_s={:.2} batch_calls={} commit_writes={}",
-                    result.elapsed.as_secs_f64() * 1000.0,
-                    result.msgs_per_s,
-                    result.batch_calls,
-                    result.commit_writes
-                );
-                println!(
-                    "BENCH kafka_inbound_off_msgs_per_s={:.2}",
-                    result.msgs_per_s
-                );
-            }
+            println!(
+                "INFO kafka_commit_bench round={round}/{rounds} scenario=single-off \
+                 elapsed_ms={:.2} msgs_per_s={:.2} batch_calls={} commit_writes={}",
+                single.elapsed.as_secs_f64() * 1000.0,
+                single.msgs_per_s,
+                single.batch_calls,
+                single.commit_writes
+            );
+            recorder.scenario(bench::Scenario {
+                name: "single-off".to_string(),
+                round,
+                unit: "message",
+                operations: TOTAL_MSGS,
+                expected_operations: TOTAL_MSGS,
+                elapsed: single.elapsed,
+                samples: &[single.elapsed],
+                settings: serde_json::json!({
+                    "partitions": PARTITIONS,
+                    "messages_per_partition": MSGS_PER_PARTITION,
+                    "max_items": 1,
+                    "linger_ms": 0,
+                })
+                .to_string(),
+                extra: vec![
+                    ("commit_writes", single.commit_writes.to_string()),
+                    ("batch_calls", single.batch_calls.to_string()),
+                ],
+            });
         }
+
+        recorder.complete(
+            serde_json::json!({
+                "rounds": rounds,
+                "http_latency_ms": BENCH_HTTP_LATENCY.as_millis(),
+                "partitions": PARTITIONS,
+                "messages_per_partition": MSGS_PER_PARTITION,
+                "warmup": "1 batched-4p round and 1 single-off round",
+                "boundary": "skilj_kafka::run_inbound_until_with against ephemeral KRaft Kafka broker and mock skilj HTTP endpoints",
+            })
+            .to_string(),
+        );
     });
 }

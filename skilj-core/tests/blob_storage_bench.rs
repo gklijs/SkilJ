@@ -8,8 +8,12 @@
 //! candidate binary creates it with `STORAGE EXTERNAL`.
 //!
 //! Run explicitly with:
-//! `cargo test --release -p skilj-core --test blob_storage_bench -- --ignored --nocapture bench_get_32mib_compressible_blob`
-//! `cargo test --release -p skilj-core --test blob_storage_bench -- --ignored --nocapture bench_put_32mib_compressible_blob`
+//! `cargo test --release -p skilj-core --test blob_storage_bench -- --ignored --nocapture`
+//!
+//! `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS`, `SKILJ_BENCH_SLOWDOWN_US`,
+//! and `SKILJ_BENCH_SERVER_STATS` are `skilj_test_support::bench`'s
+//! (docs/performance.md, "Comparing two commits" and "Comparing two
+//! Postgres servers").
 
 use std::io;
 use std::time::{Duration, Instant};
@@ -21,7 +25,9 @@ use skilj_core::bootstrap::ContextCreator;
 use skilj_core::db::{self, Pool, PostgresBlobStore};
 use skilj_core::event_store::{BoundedContext, BoundedContextStatus};
 use skilj_core::shared::generate_token_id;
+use skilj_test_support::bench;
 
+const BENCH_VERSION: u32 = 1;
 const BLOB_BYTES: usize = 32 * 1024 * 1024;
 const BLOB_MIB: f64 = (BLOB_BYTES as f64) / (1024.0 * 1024.0);
 const TIMED_ITERATIONS: usize = 9;
@@ -100,6 +106,7 @@ async fn read_and_verify(
     expected: &[u8],
 ) -> Duration {
     let start = Instant::now();
+    bench::slowdown().await;
     let mut stream = store
         .get(bc_name, storage_key)
         .await
@@ -148,21 +155,27 @@ async fn read_and_verify(
 }
 
 #[test]
-#[ignore = "benchmark run explicitly by skilj-proof comparing baseline vs candidate"]
-fn bench_get_32mib_compressible_blob() {
+#[ignore = "benchmark run explicitly via scripts/bench/compare.mjs or cargo test -- --ignored"]
+fn blob_storage_bench() {
+    let recorder = bench::Recorder::from_env("blob_storage_bench", BENCH_VERSION);
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime builds");
     rt.block_on(async {
-        let Some((pool, bc_name)) = setup_bench_context("skilj_core_blob_storage_bench_get").await
+        let Some((pool, bc_name)) = setup_bench_context("skilj_core_blob_storage_bench").await
         else {
+            recorder.skip("no Postgres available");
             return;
         };
-        let store = PostgresBlobStore::new(pool);
+        let rounds = bench::rounds(2);
+        let server = bench::ServerStats::from_env(&pool).await;
+        let schema = format!("bc_{bc_name}");
+        let store = PostgresBlobStore::new(pool.clone());
         let payload = compressible_payload(BLOB_BYTES);
-        let storage_key = format!("bench-get-{}", generate_token_id());
+
+        let get_key = format!("bench-get-{}", generate_token_id());
         let stored = store
             .put(
                 &bc_name,
-                &storage_key,
+                &get_key,
                 byte_stream(payload.clone()),
                 BLOB_BYTES as u64,
             )
@@ -170,37 +183,8 @@ fn bench_get_32mib_compressible_blob() {
             .expect("initial blob put succeeds");
         assert_eq!(stored.size, BLOB_BYTES as u64);
 
-        // Warm up the connection and shared buffers once before timing.
-        let _ = read_and_verify(&store, &bc_name, &storage_key, &payload).await;
-
-        let mut samples = Vec::with_capacity(TIMED_ITERATIONS);
-        for _ in 0..TIMED_ITERATIONS {
-            samples.push(read_and_verify(&store, &bc_name, &storage_key, &payload).await);
-        }
-        store
-            .delete(&bc_name, &storage_key)
-            .await
-            .expect("benchmark cleanup delete succeeds");
-
-        let median = median_duration(samples);
-        let mib_s = mib_per_sec(median);
-        println!("BENCH blob_get_32mib_mib_s={mib_s:.3}");
-    });
-}
-
-#[test]
-#[ignore = "guard benchmark run explicitly by skilj-proof comparing baseline vs candidate"]
-fn bench_put_32mib_compressible_blob() {
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime builds");
-    rt.block_on(async {
-        let Some((pool, bc_name)) = setup_bench_context("skilj_core_blob_storage_bench_put").await
-        else {
-            return;
-        };
-        let store = PostgresBlobStore::new(pool);
-        let payload = compressible_payload(BLOB_BYTES);
-
-        // Warm up once before timing.
+        // Warm up connection, shared buffers, and insert/delete paths once before timing.
+        let _ = read_and_verify(&store, &bc_name, &get_key, &payload).await;
         let warmup_key = format!("bench-put-warmup-{}", generate_token_id());
         let stored = store
             .put(
@@ -217,26 +201,118 @@ fn bench_put_32mib_compressible_blob() {
             .await
             .expect("warmup blob delete succeeds");
 
-        let mut samples = Vec::with_capacity(TIMED_ITERATIONS);
-        for i in 0..TIMED_ITERATIONS {
-            let key = format!("bench-put-{i}-{}", generate_token_id());
-            let stream = byte_stream(payload.clone());
-            let start = Instant::now();
-            let stored = store
-                .put(&bc_name, &key, stream, BLOB_BYTES as u64)
-                .await
-                .expect("timed blob put succeeds");
-            let elapsed = start.elapsed();
-            assert_eq!(stored.size, BLOB_BYTES as u64);
-            store
-                .delete(&bc_name, &key)
-                .await
-                .expect("timed blob delete succeeds");
-            samples.push(elapsed);
+        if let Some(s) = server.as_ref() {
+            s.settle().await;
         }
 
-        let median = median_duration(samples);
-        let mib_s = mib_per_sec(median);
-        println!("BENCH blob_put_32mib_mib_s={mib_s:.3}");
+        for round in 1..=rounds {
+            let server_begin = match server.as_ref() {
+                Some(s) => Some(s.begin(vec![schema.clone()]).await),
+                None => None,
+            };
+            let mut get_latencies = Vec::with_capacity(TIMED_ITERATIONS);
+            for _ in 0..TIMED_ITERATIONS {
+                get_latencies.push(read_and_verify(&store, &bc_name, &get_key, &payload).await);
+            }
+            let get_elapsed: Duration = get_latencies.iter().sum();
+            let get_server_json = match (server.as_ref(), server_begin) {
+                (Some(s), Some(b)) => Some(s.end(b, TIMED_ITERATIONS).await),
+                _ => None,
+            };
+            let get_median = median_duration(get_latencies.clone());
+            println!(
+                "INFO blob_storage_bench round={round}/{rounds} scenario=get-32mib \
+                 median_mib_s={:.3}",
+                mib_per_sec(get_median)
+            );
+            recorder.scenario(bench::Scenario {
+                name: "get-32mib".to_string(),
+                round,
+                unit: "blob",
+                operations: TIMED_ITERATIONS,
+                expected_operations: TIMED_ITERATIONS,
+                elapsed: get_elapsed,
+                samples: &get_latencies,
+                settings: serde_json::json!({
+                    "blob_bytes": BLOB_BYTES,
+                    "iterations": TIMED_ITERATIONS,
+                })
+                .to_string(),
+                extra: get_server_json.map(|s| ("server", s)).into_iter().collect(),
+            });
+
+            let server_begin = match server.as_ref() {
+                Some(s) => Some(s.begin(vec![schema.clone()]).await),
+                None => None,
+            };
+            let mut put_latencies = Vec::with_capacity(TIMED_ITERATIONS);
+            let mut round_keys = Vec::with_capacity(TIMED_ITERATIONS);
+            for i in 0..TIMED_ITERATIONS {
+                let key = format!("bench-put-{round}-{i}-{}", generate_token_id());
+                let stream = byte_stream(payload.clone());
+                let iter_start = Instant::now();
+                bench::slowdown().await;
+                let stored = store
+                    .put(&bc_name, &key, stream, BLOB_BYTES as u64)
+                    .await
+                    .expect("timed blob put succeeds");
+                let iter_elapsed = iter_start.elapsed();
+                assert_eq!(stored.size, BLOB_BYTES as u64);
+                put_latencies.push(iter_elapsed);
+                round_keys.push(key);
+            }
+            let put_elapsed: Duration = put_latencies.iter().sum();
+            let put_server_json = match (server.as_ref(), server_begin) {
+                (Some(s), Some(b)) => Some(s.end(b, TIMED_ITERATIONS).await),
+                _ => None,
+            };
+            for key in round_keys {
+                store
+                    .delete(&bc_name, &key)
+                    .await
+                    .expect("timed blob delete succeeds");
+            }
+            if round < rounds {
+                if let Some(s) = server.as_ref() {
+                    s.settle().await;
+                }
+            }
+            let put_median = median_duration(put_latencies.clone());
+            println!(
+                "INFO blob_storage_bench round={round}/{rounds} scenario=put-32mib \
+                 median_mib_s={:.3}",
+                mib_per_sec(put_median)
+            );
+            recorder.scenario(bench::Scenario {
+                name: "put-32mib".to_string(),
+                round,
+                unit: "blob",
+                operations: TIMED_ITERATIONS,
+                expected_operations: TIMED_ITERATIONS,
+                elapsed: put_elapsed,
+                samples: &put_latencies,
+                settings: serde_json::json!({
+                    "blob_bytes": BLOB_BYTES,
+                    "iterations": TIMED_ITERATIONS,
+                })
+                .to_string(),
+                extra: put_server_json.map(|s| ("server", s)).into_iter().collect(),
+            });
+        }
+
+        store
+            .delete(&bc_name, &get_key)
+            .await
+            .expect("benchmark cleanup delete succeeds");
+
+        recorder.complete(
+            serde_json::json!({
+                "postgres": serde_json::from_str::<serde_json::Value>(&bench::postgres_settings(&pool).await).unwrap(),
+                "rounds": rounds,
+                "warmup": "one 32 MiB get and one 32 MiB put (deleted before timing)",
+                "boundary": "PostgresBlobStore::get and PostgresBlobStore::put with 32 MiB compressible payload",
+            })
+            .to_string(),
+        );
     });
 }
