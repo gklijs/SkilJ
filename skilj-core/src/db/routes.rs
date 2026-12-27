@@ -2,40 +2,54 @@
 
 use super::*;
 
-/// `cross_context_route_cursors`'s own read - `None` when no row exists
-/// at all, which means this route has never had a single catch-up tick
-/// run for it since it was registered (a row, once written, is never
-/// deleted - see `update_cross_context_route_cursor`). Distinct from a
-/// row genuinely holding `-1` (a `CrossContextRouteStartFrom::Latest`
-/// route whose very first tick found no `Source` occurrences at all yet
-/// to seed past - see `catch_up_cross_context_route`'s own doc comment):
-/// that case has already had its one-time seeding tick, so it must never
-/// be seeded again, which is exactly why this returns `Option<i64>`
-/// rather than collapsing both into the same `-1` sentinel
-/// `sequence`/`caught_up_to` use elsewhere.
-pub(super) async fn get_cross_context_route_cursor(
+/// Combined cursor and retry backoff state read from
+/// `cross_context_route_cursors` in one query. `None` means no row exists
+/// yet (this route has never had a catch-up tick run since registration),
+/// distinct from a row holding `last_dispatched_sequence = -1` after a
+/// `CrossContextRouteStartFrom::Latest` seed found no source events.
+struct CrossContextRouteState {
+    last_dispatched_sequence: i64,
+    retry_attempt_count: i32,
+    retry_first_failed_at: Option<Timestamp>,
+    retry_next_attempt_at: Option<Timestamp>,
+}
+
+async fn get_cross_context_route_state(
     pool: &Pool,
     source_bounded_context: &str,
     route_name: &str,
-) -> crate::error::Result<Option<i64>> {
+) -> crate::error::Result<Option<CrossContextRouteState>> {
     let schema = schema_ident(source_bounded_context);
-    let row: Option<(i64,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT last_dispatched_sequence FROM {schema}.cross_context_route_cursors \
-         WHERE route_name = $1"
-    )))
-    .bind(route_name)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.map(|(seq,)| seq))
+    let row: Option<(i64, i32, NullableTimestamp, NullableTimestamp)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT last_dispatched_sequence, retry_attempt_count, \
+             retry_first_failed_at, retry_next_attempt_at \
+             FROM {schema}.cross_context_route_cursors WHERE route_name = $1"
+        )))
+        .bind(route_name)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(
+        |(
+            last_dispatched_sequence,
+            retry_attempt_count,
+            retry_first_failed_at,
+            retry_next_attempt_at,
+        )| CrossContextRouteState {
+            last_dispatched_sequence,
+            retry_attempt_count,
+            retry_first_failed_at: retry_first_failed_at.into(),
+            retry_next_attempt_at: retry_next_attempt_at.into(),
+        },
+    ))
 }
 
 /// Also unconditionally clears any retry backoff state (issue
-/// #21) - every call site advances the cursor past an occurrence that is
-/// now *done* one way or another (skipped, rejected, accepted, or
-/// parked after retries were exhausted), so whatever retry state applied
-/// to it is stale for the next occurrence regardless of which of those
-/// outcomes this one was. See `catch_up_cross_context_route`'s own doc
-/// comment.
+/// #21) - every call site advances the cursor past an occurrence or
+/// completed chunk that is now *done* one way or another (skipped,
+/// rejected, accepted, or parked after retries were exhausted), so
+/// whatever retry state applied to it is stale for the next occurrence.
+/// See `catch_up_cross_context_route`'s own doc comment.
 pub(super) async fn update_cross_context_route_cursor(
     pool: &Pool,
     source_bounded_context: &str,
@@ -60,38 +74,6 @@ pub(super) async fn update_cross_context_route_cursor(
     .execute(pool)
     .await?;
     Ok(())
-}
-
-/// `(retry_attempt_count, retry_first_failed_at, retry_next_attempt_at)` -
-/// `get_cross_context_route_retry_state`'s own return shape, named only
-/// to keep that signature (and clippy) happy, not used anywhere else.
-pub(super) type CrossContextRouteRetryState = (i32, Option<Timestamp>, Option<Timestamp>);
-
-/// `catch_up_cross_context_route`'s own read of the retry backoff state
-/// `record_cross_context_route_retry_failure` writes - `(0, None, None)`
-/// when no row exists yet (this route has never ticked, or every prior
-/// occurrence succeeded outright), the same "no row = nothing recorded"
-/// convention `get_cross_context_route_cursor` already uses one level up.
-pub(super) async fn get_cross_context_route_retry_state(
-    pool: &Pool,
-    source_bounded_context: &str,
-    route_name: &str,
-) -> crate::error::Result<CrossContextRouteRetryState> {
-    let schema = schema_ident(source_bounded_context);
-    let row: Option<(i32, NullableTimestamp, NullableTimestamp)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT retry_attempt_count, retry_first_failed_at, retry_next_attempt_at \
-             FROM {schema}.cross_context_route_cursors WHERE route_name = $1"
-        )))
-        .bind(route_name)
-        .fetch_optional(pool)
-        .await?;
-    Ok(row.map_or(
-        (0, None, None),
-        |(attempts, first_failed_at, next_attempt_at)| {
-            (attempts, first_failed_at.into(), next_attempt_at.into())
-        },
-    ))
 }
 
 /// Persists one more failed attempt at the route's own blocked
@@ -1453,94 +1435,212 @@ pub async fn delete_parked_delivery(
     Ok(existing)
 }
 
+/// Pooled connection holding a session-level advisory lock outside any
+/// transaction (docs/architecture.md §250). Unless explicitly unlocked or
+/// known not to hold the lock, dropping it detaches and closes the
+/// connection so a locked session never returns to the pool.
+struct RouteAdvisoryLock(Option<sqlx::pool::PoolConnection<Postgres>>);
+
+impl RouteAdvisoryLock {
+    async fn try_acquire(pool: &Pool, lock_key: &str) -> crate::error::Result<Option<Self>> {
+        let mut lock = Self(Some(pool.acquire().await?));
+        let held: bool = match lock.0.as_deref_mut() {
+            Some(conn) => {
+                sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1)::bigint)")
+                    .bind(lock_key)
+                    .fetch_one(conn)
+                    .await?
+            }
+            None => false,
+        };
+        if !held {
+            lock.give_back();
+            return Ok(None);
+        }
+        Ok(Some(lock))
+    }
+
+    fn give_back(mut self) {
+        drop(self.0.take());
+    }
+
+    async fn release(mut self, lock_key: &str) {
+        let Some(conn) = self.0.as_deref_mut() else {
+            return;
+        };
+        let released: Result<bool, sqlx::Error> =
+            sqlx::query_scalar("SELECT pg_advisory_unlock(hashtext($1)::bigint)")
+                .bind(lock_key)
+                .fetch_one(conn)
+                .await;
+        if matches!(released, Ok(true)) {
+            self.give_back();
+        }
+    }
+}
+
+impl Drop for RouteAdvisoryLock {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0.take() {
+            drop(conn.detach());
+        }
+    }
+}
+
+struct RouteTickContext<'a> {
+    pool: &'a Pool,
+    route: &'a crate::plugin::CrossContextRouteInfo,
+    command_dispatcher: &'a dyn crate::plugin::CommandDispatcher,
+    projection_dispatcher: &'a dyn crate::plugin::ProjectionDispatcher,
+    snapshot_dispatcher: &'a dyn crate::plugin::SnapshotDispatcher,
+    broadcaster: &'a crate::event_store::EventBroadcaster,
+    event_cache: &'a crate::event_cache::EventCache,
+    key_service: Option<&'a KeyService>,
+    retry_policy: &'a skilj_retry::RetryPolicy,
+}
+
+struct RouteCursorProgress {
+    cursor: i64,
+    retry_attempt: i32,
+    retry_first_failed_at: Option<Timestamp>,
+    retry_next_attempt_at: Option<Timestamp>,
+}
+
+impl RouteCursorProgress {
+    async fn advance_to(
+        &mut self,
+        ctx: &RouteTickContext<'_>,
+        sequence: i64,
+        now: Timestamp,
+    ) -> crate::error::Result<()> {
+        if sequence <= self.cursor {
+            return Ok(());
+        }
+        update_cross_context_route_cursor(
+            ctx.pool,
+            ctx.route.source_bounded_context,
+            ctx.route.name,
+            sequence,
+            now,
+        )
+        .await?;
+        self.cursor = sequence;
+        self.retry_attempt = 0;
+        self.retry_first_failed_at = None;
+        self.retry_next_attempt_at = None;
+        Ok(())
+    }
+
+    async fn flush_if_advanced(
+        &mut self,
+        ctx: &RouteTickContext<'_>,
+        last_done_seq: Option<i64>,
+    ) -> crate::error::Result<()> {
+        if let Some(done) = last_done_seq.filter(|&seq| seq > self.cursor) {
+            self.advance_to(ctx, done, Timestamp::now()).await?;
+        }
+        Ok(())
+    }
+}
+
+struct RouteDispatchItem {
+    sequence: i64,
+    payload: String,
+    correlation_id: Option<String>,
+    causation_id: String,
+    idempotency_key: String,
+}
+
+enum RouteChunkEntry {
+    Skipped(i64),
+    Dispatch(RouteDispatchItem),
+}
+
+impl RouteChunkEntry {
+    fn sequence(&self) -> i64 {
+        match self {
+            Self::Skipped(seq) => *seq,
+            Self::Dispatch(item) => item.sequence,
+        }
+    }
+}
+
+enum FailureAction {
+    StopTick,
+    ParkedAndContinue,
+}
+
+enum ChunkOutcome {
+    Advance(usize),
+    StopTick,
+    PolicyAdded,
+}
+
+enum RouteBatchCommit {
+    Committed(Vec<BatchedCommandResult>),
+    PolicyAdded,
+}
+
 /// One catch-up tick for one registered [`crate::plugin::CrossContextRoute`] -
 /// called in a loop, on a timer, by the single shared background task
 /// `SkiljBuilder::build()` spawns (docs/architecture.md's own write-up
 /// of this pass), the same "one shared task, not one per route" register
 /// `catch_up_bounded_context`/`catch_up_snapshots` already use.
 ///
-/// Fetches every `Source` occurrence since this route's own cursor
-/// (`list_events_cached`, already filtered to `Source`'s own event type -
-/// the identical read path `EventReadToken`-based REST consumption
-/// already uses), and for each one, in sequence order: asks the
-/// type-erased dispatcher to translate the payload
-/// (`CrossContextRouteDispatcher::route`), submits `Target`'s own
-/// command through [`decide_and_submit_command`] when it produces one,
-/// then advances the cursor to that occurrence's own sequence
-/// regardless of the outcome - a skip, a rejection, and an accepted
-/// submission are all equally "this occurrence is done", only a real
-/// `Err` (a transient failure worth retrying next tick) leaves the
-/// cursor where it was, stopping this route's own catch-up for this
-/// tick without losing anything (the next tick re-fetches from the same
-/// cursor).
+/// An unlocked pre-check reads `cross_context_route_cursors` in one query
+/// and returns immediately without taking an advisory lock or issuing
+/// target queries when the route has an existing row that is in backoff,
+/// deferred, or has no pending source events. Active ticks serialize per
+/// `(source_bounded_context, route.name)` with a non-blocking session
+/// advisory lock (`pg_try_advisory_lock`) held outside any transaction on
+/// a detach-on-drop connection (docs/architecture.md §250, §282),
+/// returning `Ok(())` immediately if another caller already holds it.
+///
+/// Fetches up to `MAX_EVENTS_PER_CATCH_UP_TICK` `Source` occurrences from
+/// the route's cursor (reusing the pre-check's prefetched page when the
+/// cursor did not move under the lock), resolves the target `CommandType`
+/// lazily at most once per tick, checks `approval_routing` once per chunk,
+/// and commits ordinary target commands in-task in chunks of up to
+/// `DEFAULT_MAX_ITEMS_PER_BATCH` via `begin_command_batch_leader_tx`,
+/// `commit_command_batch_with`, and `publish_appended_batch`, coalescing
+/// `cross_context_route_cursors` writes to once per completed chunk. A
+/// failing or deferred head forces chunk size 1 on retry so subsequent
+/// occurrences are not over-prepared.
+///
+/// Each chunk checks `approval_routing` once using all dispatchable
+/// items' idempotency keys. Ordinary chunks preserve any open proposals
+/// left by a prior policy removal, sample `Timestamp::now()` per prepared
+/// item, and inside the `sequence FOR UPDATE` leader transaction acquire
+/// `pg_advisory_xact_lock_shared` keyed by `(target_bounded_context,
+/// command_type)` before rechecking `command_approval_policies` in a
+/// separate statement (so a fresh `READ COMMITTED` snapshot sees any
+/// policy committed by `set_command_approval_policy`'s exclusive
+/// `pg_advisory_xact_lock`, diverting the chunk to proposals instead of
+/// submitting directly). Because the advisory lock is keyed per
+/// `(bounded_context, command_type)` rather than `{schema}.sequence`,
+/// policy writes never contend with non-route `CommandBatcher` callers or
+/// unrelated command types, and wait only on an already-in-flight chunk
+/// commit (up to `DEFAULT_MAX_ITEMS_PER_BATCH`, 100 items) on that exact
+/// command type (`leader_tx`'s 30-second
+/// `idle_in_transaction_session_timeout` bounds only idle-in-transaction
+/// pauses, not active statement execution or lock waits).
 ///
 /// **First-ever tick, `CrossContextRoute::START_FROM != Beginning`**:
-/// when `get_cross_context_route_cursor` comes back `None` (no row -
-/// this route has never ticked before) and the route asks to start
-/// anywhere other than `Beginning`, this tick does no dispatching at
-/// all. It instead loads `Source`'s own occurrences once (the identical
-/// `list_events_cached` call the normal path below makes, from `-1`) -
-/// needed to compute `Latest`'s/`AtTime`'s own seed, paid unconditionally
-/// even for `AtSequence` (which doesn't need it) for one shared code
-/// path rather than a fourth special case - purely to find the seed
-/// sequence, writes the cursor row there (or leaves it at `-1`,
-/// unchanged, if there's nothing to seed past), and returns - so every
-/// occurrence that already existed at registration time is treated as
-/// "already seen" without a single `route()` call or `Target` submission
-/// for any of them:
-/// - `Latest`: the highest sequence among every loaded occurrence.
-/// - `AtSequence(n)`: `n` directly - no need to look at `events` at all,
-///   the same "opaque, unvalidated value" treatment
-///   `EventReadToken.start_at_sequence` gets.
-/// - `AtTime(unix_secs)`: the highest sequence among occurrences whose
-///   own `metadata.created_at` is at or before that moment - the
-///   identical `at_time_position` computation `event_store::consume_events`
-///   makes, minus the scope filter (`CrossContextRoute` has no scope
-///   concept to filter by).
+/// when no cursor row exists and the route asks to start anywhere other
+/// than `Beginning`, this tick seeds the cursor row without dispatching:
+/// `Latest` uses the highest sequence of `Source`, `AtSequence(n)` writes
+/// `n`, and `AtTime(unix_secs)` uses the highest sequence at or before
+/// that timestamp.
 ///
-/// This is the mechanism that stops a brand-new route like
-/// `UserRegistered -> SendWelcomeEmail` from emailing every user who has
-/// ever registered: exactly one full history load, exactly once, ever,
-/// for this route - every later tick reads the real cursor row this
-/// seeded and only ever sees genuinely new occurrences, the same as a
-/// `Beginning` route always has.
-///
-/// **issue #21**: `decide_and_submit_command`'s own `Err` used
-/// to propagate straight out of this function via a bare `?`, which
-/// stopped this tick immediately without advancing the cursor - correct
-/// as far as it went (a crash-safe "the next tick retries the identical
-/// occurrence"), but with no cap: a persistently-failing occurrence
-/// blocked this route's cursor forever, retried on every single poll
-/// tick, unthrottled. Replaced with `retry_policy` (`skilj_retry::
-/// RetryPolicy`): each failure grows the backoff before this route's
-/// blocked head-of-line occurrence is attempted again (the "not yet
-/// time" early return below, backed by `cross_context_route_cursors`'
-/// own new `retry_*` columns), and once the policy is exhausted, the
-/// occurrence is recorded as a [`ParkedDelivery`] (`source:
-/// "cross-context-route:{route.name}"`, `kind: CrossContextRoute`) and
-/// the cursor finally advances past it - the route un-blocks, and an
-/// operator gets a visible, retryable/discardable record instead of a
-/// route silently stuck forever.
-///
-/// **issue #25 review (docs/architecture.md §56)**: this whole
-/// tick - reading `retry_attempt_count`, deciding whether the policy is
-/// exhausted, and either recording another backoff or parking - is a
-/// plain read-then-write with no lock of its own, so two instances
-/// polling the same route concurrently could both read the same
-/// almost-exhausted retry state, both independently exhaust it, and both
-/// call `insert_parked_delivery` for the identical occurrence: two rows
-/// for one real failure. Closed by serializing the *entire* tick per
-/// `route_name` with a blocking `pg_advisory_xact_lock` - the identical
-/// primitive `lock_read_cursor_for_consume` already uses for its own
-/// claim race, just held on a dedicated lock-only transaction here
-/// rather than the transaction the protected work itself runs in: this
-/// function's own work already spans many independent pooled calls
-/// (`decide_and_submit_command` alone opens and commits its own nested
-/// transaction), so threading one shared transaction through all of it
-/// would be a far larger change than this fix calls for. A lock held on
-/// its own connection for the tick's whole duration serializes callers
-/// just as effectively, since what needs protecting is "only one
-/// instance runs this route's tick at a time," not any single row.
+/// **Retries, deferral, and parking (issue #21, docs/architecture.md §56,
+/// §161, §282)**: failures are retried with backoff per `retry_policy`
+/// and parked as [`ParkedDelivery`] rows once exhausted;
+/// `another_instance_can_do_it` errors defer without spending an attempt.
+/// Mid-chunk preparation failures commit their leading prefix and stop
+/// (or park) at the failing item; under-lock failures retry
+/// `back_to_the_read` errors once, flush only the contiguous completed
+/// prefix, and let idempotency keys deduplicate any committed tail on the
+/// next tick.
 #[allow(
     clippy::too_many_arguments,
     reason = "takes the engine's shared services (the pool, dispatchers and the like) as separate borrows, beside the call's own inputs"
@@ -1558,26 +1658,43 @@ pub async fn catch_up_cross_context_route(
     key_service: Option<&KeyService>,
     retry_policy: &skilj_retry::RetryPolicy,
 ) -> crate::error::Result<()> {
-    // Held for this whole call's duration on a dedicated transaction
-    // that carries no application writes of its own - `pg_advisory_xact_lock`
-    // releases automatically when it commits (the success path) or rolls
-    // back (dropped on an early `?` return), so there's no separate
-    // unlock call to forget on any exit path. See this function's own
-    // doc comment above for why the lock's connection is deliberately
-    // not the same one the tick's own reads/writes use.
-    let mut lock_tx = pool.begin().await?;
+    let pre_state =
+        get_cross_context_route_state(pool, route.source_bounded_context, route.name).await?;
+    let prefetched = match pre_state {
+        Some(state) => {
+            if state
+                .retry_next_attempt_at
+                .is_some_and(|next| Timestamp::now() < next)
+            {
+                return Ok(());
+            }
+            let events = list_events_cached_limited(
+                pool,
+                event_cache,
+                route.source_bounded_context,
+                route.source_event_type,
+                state.last_dispatched_sequence,
+                MAX_EVENTS_PER_CATCH_UP_TICK,
+            )
+            .await?;
+            if events.is_empty() {
+                return Ok(());
+            }
+            Some((state.last_dispatched_sequence, events))
+        }
+        None => None,
+    };
+
     let lock_key = format!(
         "cross_context_route:{}:{}",
         route.source_bounded_context, route.name
     );
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
-        .bind(&lock_key)
-        .execute(&mut *lock_tx)
-        .await?;
-    let result = catch_up_cross_context_route_locked(
+    let Some(lock) = RouteAdvisoryLock::try_acquire(pool, &lock_key).await? else {
+        return Ok(());
+    };
+    let ctx = RouteTickContext {
         pool,
         route,
-        route_dispatcher,
         command_dispatcher,
         projection_dispatcher,
         snapshot_dispatcher,
@@ -1585,368 +1702,727 @@ pub async fn catch_up_cross_context_route(
         event_cache,
         key_service,
         retry_policy,
-    )
-    .await;
-    crate::db::commit(lock_tx).await?;
+    };
+    let result = catch_up_cross_context_route_locked(&ctx, route_dispatcher, prefetched).await;
+    lock.release(&lock_key).await;
     result
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "takes the engine's shared services (the pool, dispatchers and the like) as separate borrows, beside the call's own inputs"
-)]
-pub(super) async fn catch_up_cross_context_route_locked(
-    pool: &Pool,
-    route: &crate::plugin::CrossContextRouteInfo,
+async fn seed_cross_context_route_cursor(ctx: &RouteTickContext<'_>) -> crate::error::Result<()> {
+    let seed = match ctx.route.start_from {
+        crate::plugin::CrossContextRouteStartFrom::Beginning => {
+            unreachable!("caller checks start_from != Beginning")
+        }
+        crate::plugin::CrossContextRouteStartFrom::Latest => {
+            highest_sequence_of_type(
+                ctx.pool,
+                ctx.route.source_bounded_context,
+                ctx.route.source_event_type,
+                None,
+            )
+            .await?
+        }
+        crate::plugin::CrossContextRouteStartFrom::AtSequence(n) => n,
+        crate::plugin::CrossContextRouteStartFrom::AtTime(unix_secs) => {
+            let threshold = Timestamp::new(unix_secs, 0).unwrap_or(Timestamp::now());
+            highest_sequence_of_type(
+                ctx.pool,
+                ctx.route.source_bounded_context,
+                ctx.route.source_event_type,
+                Some(threshold),
+            )
+            .await?
+        }
+    };
+    update_cross_context_route_cursor(
+        ctx.pool,
+        ctx.route.source_bounded_context,
+        ctx.route.name,
+        seed,
+        Timestamp::now(),
+    )
+    .await
+}
+
+async fn catch_up_cross_context_route_locked(
+    ctx: &RouteTickContext<'_>,
     route_dispatcher: &dyn crate::plugin::CrossContextRouteDispatcher,
-    command_dispatcher: &dyn crate::plugin::CommandDispatcher,
-    projection_dispatcher: &dyn crate::plugin::ProjectionDispatcher,
-    snapshot_dispatcher: &dyn crate::plugin::SnapshotDispatcher,
-    broadcaster: &crate::event_store::EventBroadcaster,
-    event_cache: &crate::event_cache::EventCache,
-    key_service: Option<&KeyService>,
-    retry_policy: &skilj_retry::RetryPolicy,
+    prefetched: Option<(i64, Vec<Event>)>,
 ) -> crate::error::Result<()> {
-    let existing_cursor =
-        get_cross_context_route_cursor(pool, route.source_bounded_context, route.name).await?;
-    let cursor = existing_cursor.unwrap_or(-1);
-    if existing_cursor.is_none()
-        && route.start_from != crate::plugin::CrossContextRouteStartFrom::Beginning
+    let locked_state =
+        get_cross_context_route_state(ctx.pool, ctx.route.source_bounded_context, ctx.route.name)
+            .await?;
+    if locked_state.is_none()
+        && ctx.route.start_from != crate::plugin::CrossContextRouteStartFrom::Beginning
     {
-        // First-ever tick: seed the cursor and dispatch nothing. The
-        // seed is one `MAX(sequence)`, not a scan of the loaded history.
-        let seed = match route.start_from {
-            crate::plugin::CrossContextRouteStartFrom::Beginning => {
-                unreachable!("excluded by this branch's own condition above")
-            }
-            crate::plugin::CrossContextRouteStartFrom::Latest => {
-                highest_sequence_of_type(
-                    pool,
-                    route.source_bounded_context,
-                    route.source_event_type,
-                    None,
-                )
-                .await?
-            }
-            crate::plugin::CrossContextRouteStartFrom::AtSequence(n) => n,
-            crate::plugin::CrossContextRouteStartFrom::AtTime(unix_secs) => {
-                let threshold = Timestamp::new(unix_secs, 0).unwrap_or(Timestamp::now());
-                highest_sequence_of_type(
-                    pool,
-                    route.source_bounded_context,
-                    route.source_event_type,
-                    Some(threshold),
-                )
-                .await?
-            }
-        };
-        update_cross_context_route_cursor(
-            pool,
-            route.source_bounded_context,
-            route.name,
-            seed,
-            Timestamp::now(),
-        )
-        .await?;
+        return seed_cross_context_route_cursor(ctx).await;
+    }
+
+    let mut progress = match locked_state {
+        Some(state) => RouteCursorProgress {
+            cursor: state.last_dispatched_sequence,
+            retry_attempt: state.retry_attempt_count,
+            retry_first_failed_at: state.retry_first_failed_at,
+            retry_next_attempt_at: state.retry_next_attempt_at,
+        },
+        None => RouteCursorProgress {
+            cursor: -1,
+            retry_attempt: 0,
+            retry_first_failed_at: None,
+            retry_next_attempt_at: None,
+        },
+    };
+    if progress
+        .retry_next_attempt_at
+        .is_some_and(|next| Timestamp::now() < next)
+    {
         return Ok(());
     }
 
-    // At most `MAX_EVENTS_PER_CATCH_UP_TICK` per tick - the cursor
-    // persists per processed event, so the next tick continues exactly
-    // where this one stopped, and a long backlog is never loaded whole.
-    let events = list_events_cached_limited(
-        pool,
-        event_cache,
-        route.source_bounded_context,
-        route.source_event_type,
-        cursor,
-        MAX_EVENTS_PER_CATCH_UP_TICK,
-    )
-    .await?;
-
-    // issue #21 - see this function's own doc comment. Read
-    // once per tick, ahead of the loop: only the loop's own first
-    // occurrence can ever be a retry of a previously-failed one, since
-    // the cursor never advances past a blocked occurrence - the same
-    // invariant `cross_context_route_cursors` needing only one row's
-    // worth of retry state (not one per occurrence) already relies on.
-    let (mut retry_attempt, mut retry_first_failed_at, retry_next_attempt_at) =
-        get_cross_context_route_retry_state(pool, route.source_bounded_context, route.name).await?;
-    // Not gated on `retry_attempt > 0`: a deferral to another instance
-    // (docs/architecture.md §161) sets a next attempt without spending
-    // one. Advancing the cursor clears it.
-    if let Some(next_attempt_at) = retry_next_attempt_at {
-        if Timestamp::now() < next_attempt_at {
-            // Not yet time - this route's own blocked occurrence is
-            // still in backoff. Skip this tick entirely rather than
-            // re-attempting the identical failing submission on
-            // every single poll.
-            return Ok(());
+    let events = match prefetched {
+        Some((seq, events)) if seq == progress.cursor => events,
+        _ => {
+            list_events_cached_limited(
+                ctx.pool,
+                ctx.event_cache,
+                ctx.route.source_bounded_context,
+                ctx.route.source_event_type,
+                progress.cursor,
+                MAX_EVENTS_PER_CATCH_UP_TICK,
+            )
+            .await?
         }
+    };
+    if events.is_empty() {
+        return Ok(());
     }
 
-    for event in &events {
-        match route_dispatcher.route(route.name, &event.payload) {
-            None => {
-                // Defensive only - `route.name` came from this same
-                // dispatcher's own `routes()` list, so this should never
-                // actually happen. Still advances the cursor below
-                // rather than looping on it forever.
-                tracing::warn!(
-                    sequence = event.sequence,
-                    "cross-context route not found in its own dispatcher - skipping"
-                );
+    let mut target_command_type: Option<CommandType> = None;
+    let mut remaining = events.as_slice();
+    while !remaining.is_empty() {
+        let chunk_size = if progress.retry_attempt > 0 || progress.retry_next_attempt_at.is_some() {
+            1
+        } else {
+            crate::command_batcher::DEFAULT_MAX_ITEMS_PER_BATCH
+        };
+        let take = chunk_size.min(remaining.len());
+        let Some((chunk, rest)) = remaining.split_at_checked(take) else {
+            break;
+        };
+        let entries = translate_route_chunk(ctx.route, route_dispatcher, chunk);
+        let has_dispatch = entries
+            .iter()
+            .any(|entry| matches!(entry, RouteChunkEntry::Dispatch(_)));
+        if !has_dispatch {
+            if let Some(last_seq) = entries.last().map(RouteChunkEntry::sequence) {
+                progress.advance_to(ctx, last_seq, Timestamp::now()).await?;
             }
-            Some(Err(e)) => {
-                // The stored payload didn't deserialize into `Source::
-                // Payload` - see `BoundedContextEvent::try_from_event`'s
-                // own doc comment on why this is reachable. Retrying can
-                // never fix a payload the event itself was stored with,
-                // so this is logged and skipped, not retried forever.
-                tracing::warn!(
-                    sequence = event.sequence,
-                    error = %e,
-                    "cross-context route: source payload did not deserialize - skipping"
-                );
+            remaining = rest;
+            continue;
+        }
+        let command_type = match target_command_type.as_ref() {
+            Some(ct) => ct,
+            None => match get_command_type(
+                ctx.pool,
+                ctx.route.target_bounded_context,
+                ctx.route.target_command_type,
+            )
+            .await?
+            {
+                Some(ct) => target_command_type.insert(ct),
+                None => {
+                    warn_unregistered_target_type(ctx.route, &entries);
+                    let tail = translate_route_chunk(ctx.route, route_dispatcher, rest);
+                    warn_unregistered_target_type(ctx.route, &tail);
+                    if let Some(last_seq) = events.last().map(|e| e.sequence) {
+                        progress.advance_to(ctx, last_seq, Timestamp::now()).await?;
+                    }
+                    return Ok(());
+                }
+            },
+        };
+        let key_refs: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                RouteChunkEntry::Dispatch(item) => Some(item.idempotency_key.as_str()),
+                RouteChunkEntry::Skipped(_) => None,
+            })
+            .collect();
+        let outcome =
+            dispatch_route_chunk(ctx, &mut progress, command_type, &entries, &key_refs, chunk)
+                .await?;
+        match outcome {
+            ChunkOutcome::StopTick => return Ok(()),
+            ChunkOutcome::Advance(consumed) => {
+                remaining = match remaining.split_at_checked(consumed) {
+                    Some((_, next)) => next,
+                    None => rest,
+                };
             }
-            Some(Ok(None)) => {
-                // `route()` itself decided this occurrence doesn't
-                // apply - a real, expected outcome, not an error.
-            }
-            Some(Ok(Some(target_payload))) => {
-                let Some(target_command_type) = get_command_type(
-                    pool,
-                    route.target_bounded_context,
-                    route.target_command_type,
-                )
+            ChunkOutcome::PolicyAdded => return Err(routing_changed_too_often()),
+        }
+    }
+    Ok(())
+}
+
+async fn dispatch_route_chunk(
+    ctx: &RouteTickContext<'_>,
+    progress: &mut RouteCursorProgress,
+    command_type: &CommandType,
+    entries: &[RouteChunkEntry],
+    key_refs: &[&str],
+    chunk: &[Event],
+) -> crate::error::Result<ChunkOutcome> {
+    for _ in 0..APPROVAL_ROUTING_ATTEMPTS {
+        let routing = approval_routing(
+            ctx.pool,
+            command_type,
+            CROSS_CONTEXT_ROUTE_CLIENT_ID,
+            key_refs,
+        )
+        .await?;
+        let outcome = if routing.has_policy() {
+            process_approval_route_chunk(ctx, progress, command_type, &routing, entries, chunk)
                 .await?
-                else {
+        } else {
+            process_ordinary_route_chunk(ctx, progress, command_type, &routing, entries, chunk)
+                .await?
+        };
+        if !matches!(outcome, ChunkOutcome::PolicyAdded) {
+            return Ok(outcome);
+        }
+    }
+    Err(routing_changed_too_often())
+}
+
+fn translate_route_chunk(
+    route: &crate::plugin::CrossContextRouteInfo,
+    route_dispatcher: &dyn crate::plugin::CrossContextRouteDispatcher,
+    chunk: &[Event],
+) -> Vec<RouteChunkEntry> {
+    chunk
+        .iter()
+        .map(
+            |event| match route_dispatcher.route(route.name, &event.payload) {
+                None => {
                     tracing::warn!(
                         sequence = event.sequence,
-                        target_bounded_context = route.target_bounded_context,
-                        target_command_type = route.target_command_type,
-                        "cross-context route's own target CommandType isn't registered - \
-                         skipping this occurrence, cursor still advances"
+                        "cross-context route not found in its own dispatcher - skipping"
                     );
-                    update_cross_context_route_cursor(
-                        pool,
-                        route.source_bounded_context,
+                    RouteChunkEntry::Skipped(event.sequence)
+                }
+                Some(Err(e)) => {
+                    tracing::warn!(
+                        sequence = event.sequence,
+                        error = %e,
+                        "cross-context route: source payload did not deserialize - skipping"
+                    );
+                    RouteChunkEntry::Skipped(event.sequence)
+                }
+                Some(Ok(None)) => RouteChunkEntry::Skipped(event.sequence),
+                Some(Ok(Some(payload))) => RouteChunkEntry::Dispatch(RouteDispatchItem {
+                    sequence: event.sequence,
+                    payload,
+                    correlation_id: event.metadata.correlation_id.clone(),
+                    causation_id: crate::event_store::event_causation_id(event),
+                    idempotency_key: cross_context_route_idempotency_key(
                         route.name,
-                        event.sequence,
-                        Timestamp::now(),
-                    )
-                    .await?;
-                    retry_attempt = 0;
-                    retry_first_failed_at = None;
-                    continue;
+                        &event.sequence.to_string(),
+                    ),
+                }),
+            },
+        )
+        .collect()
+}
+
+fn warn_unregistered_target_type(
+    route: &crate::plugin::CrossContextRouteInfo,
+    entries: &[RouteChunkEntry],
+) {
+    for entry in entries {
+        if let RouteChunkEntry::Dispatch(item) = entry {
+            tracing::warn!(
+                sequence = item.sequence,
+                target_bounded_context = route.target_bounded_context,
+                target_command_type = route.target_command_type,
+                "cross-context route's own target CommandType isn't registered - \
+                 skipping this occurrence, cursor still advances"
+            );
+        }
+    }
+}
+
+fn warn_if_deduplicated(sequence: i64, outcome: &SubmitCommandOutcome) {
+    if matches!(outcome, SubmitCommandOutcome::Deduplicated { .. }) {
+        tracing::warn!(
+            sequence,
+            "cross-context route's own idempotency key was already present - \
+             expected after a crash/restart between a prior submission and its \
+             cursor advance; unexpected otherwise, since the key space is reserved"
+        );
+    }
+}
+
+fn consumed_through_sequence(chunk: &[Event], sequence: i64) -> usize {
+    chunk
+        .iter()
+        .position(|event| event.sequence == sequence)
+        .map_or(chunk.len(), |idx| idx + 1)
+}
+
+async fn process_approval_route_chunk(
+    ctx: &RouteTickContext<'_>,
+    progress: &mut RouteCursorProgress,
+    command_type: &CommandType,
+    routing: &ApprovalRouting,
+    entries: &[RouteChunkEntry],
+    chunk: &[Event],
+) -> crate::error::Result<ChunkOutcome> {
+    let mut last_done_seq = None;
+    for entry in entries {
+        match entry {
+            RouteChunkEntry::Skipped(seq) => last_done_seq = Some(*seq),
+            RouteChunkEntry::Dispatch(item) => {
+                let authorised = crate::event_store::CommandAuthorised {
+                    command_type: command_type.clone(),
+                    payload: item.payload.clone(),
+                    client_id: CROSS_CONTEXT_ROUTE_CLIENT_ID.to_string(),
+                    correlation_id: item.correlation_id.clone(),
+                    causation_id: Some(item.causation_id.clone()),
                 };
-                // Prefixed with `RESERVED_IDEMPOTENCY_KEY_PREFIX` - a
-                // Historical note (docs/architecture.md §36/§37): this
-                // prefix originally existed because `idempotency_keys`
-                // had no caller/client_id column at all, so an ordinary
-                // Write-level caller could pre-plant `"{route.name}:{sequence}"`
-                // via `submitCommand`/`Idempotency-Key` ahead of time and
-                // silently swallow this submission as a `Deduplicated`
-                // no-op. `idempotency_keys` is `client_id`-scoped now (this
-                // call's own `client_id` below is always `"cross-context-route"`,
-                // never externally suppliable), which closes that gap
-                // structurally - this reservation is kept as a harmless
-                // second layer, not the load-bearing defense it was.
-                let idempotency_key =
-                    cross_context_route_idempotency_key(route.name, &event.sequence.to_string());
-                // issue #18: the routed command finally gets a
-                // real answer to "what caused this" - forward-carrying
-                // the source event's own correlation_id (always present
-                // by this point) and naming the source event itself as
-                // the direct cause, via `event_causation_id`'s composed
-                // `{bounded_context}:{sequence}` string (`Event` has no
-                // synthetic id of its own to use instead - see that
-                // helper's own doc comment).
-                // issue #98: an approval-required target becomes a
-                // proposal here too, never a direct submission - otherwise
-                // whoever can cause the source event bypasses the approver.
-                // `Ok(None)` is "proposed"; errors take the same retry/park
-                // path as a failed submission.
-                let causation_id = crate::event_store::event_causation_id(event);
-                let outcome = match propose_if_approval_required(
-                    pool,
-                    &target_command_type,
-                    &target_payload,
-                    CROSS_CONTEXT_ROUTE_CLIENT_ID,
-                    event.metadata.correlation_id.as_deref(),
-                    Some(&causation_id),
-                    &idempotency_key,
-                    key_service,
+                let approval = route_approval_submission_with(
+                    ctx.pool,
+                    &authorised,
+                    Some(&item.idempotency_key),
+                    ctx.key_service,
+                    crate::payload_limits::PayloadLimits::default(),
                     Timestamp::now(),
+                    routing,
                 )
-                .await
-                {
-                    Ok(true) => Ok(None),
-                    Ok(false) => decide_and_submit_command(
-                        pool,
-                        command_dispatcher,
-                        projection_dispatcher,
-                        snapshot_dispatcher,
-                        broadcaster,
-                        event_cache,
-                        &target_command_type,
-                        &target_payload,
+                .await;
+                let res = match approval {
+                    Ok(ApprovalSubmission::Proposal(_) | ApprovalSubmission::Deduplicated(_)) => {
+                        Ok(())
+                    }
+                    Ok(ApprovalSubmission::Ordinary) => decide_and_submit_command(
+                        ctx.pool,
+                        ctx.command_dispatcher,
+                        ctx.projection_dispatcher,
+                        ctx.snapshot_dispatcher,
+                        ctx.broadcaster,
+                        ctx.event_cache,
+                        command_type,
+                        &item.payload,
                         CROSS_CONTEXT_ROUTE_CLIENT_ID,
-                        event.metadata.correlation_id.as_deref(),
-                        Some(&causation_id),
-                        key_service,
+                        item.correlation_id.as_deref(),
+                        Some(&item.causation_id),
+                        ctx.key_service,
                         Timestamp::now(),
-                        Some(&idempotency_key),
+                        Some(&item.idempotency_key),
                         None,
                     )
                     .await
-                    .map(Some),
-                    Err(e) => Err(e),
+                    .map(|outcome| warn_if_deduplicated(item.sequence, &outcome)),
+                    Err(err) => Err(err),
                 };
-                // issue #21 - see this function's own doc
-                // comment. `Err` no longer propagates straight out via
-                // `?`; it's retried with backoff, up to `retry_policy`,
-                // before this occurrence is parked.
-                let outcome = match outcome {
-                    Ok(outcome) => outcome,
-                    Err(e) if e.another_instance_can_do_it() => {
-                        // docs/architecture.md §161: no attempt spent, never
-                        // parked - the route waits for an instance that can.
-                        let next_attempt_at = Timestamp::now()
-                            + jiff::SignedDuration::try_from(ANOTHER_INSTANCE_RETRY_DELAY)
-                                .expect("a ten-second delay fits a jiff::SignedDuration");
-                        tracing::warn!(
-                            sequence = event.sequence,
-                            error = %e,
-                            next_attempt_at = %next_attempt_at,
-                            "cross-context route: this instance can't submit the target \
-                             command, another can - retrying later; route blocked until then"
-                        );
-                        defer_cross_context_route(
-                            pool,
-                            route.source_bounded_context,
-                            route.name,
-                            cursor,
-                            next_attempt_at,
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                    Err(e) => {
-                        retry_attempt += 1;
-                        // Every path out of this `Err` arm either
-                        // `continue`s (after resetting `retry_attempt`/
-                        // `retry_first_failed_at` to their defaults - the
-                        // occurrence is done, parked) or `return`s (the
-                        // function exits before the outer
-                        // `retry_first_failed_at` would ever be read
-                        // again) - so unlike `retry_attempt`, there's no
-                        // corresponding outer reassignment needed for
-                        // `first_failed_at` here, only this local,
-                        // already-resolved value.
-                        let first_failed_at = retry_first_failed_at.unwrap_or_else(Timestamp::now);
-                        let now = Timestamp::now();
-                        let elapsed =
-                            std::time::Duration::try_from(now.duration_since(first_failed_at))
-                                .unwrap_or_default();
-                        if retry_policy.is_exhausted(retry_attempt as u32, elapsed) {
-                            tracing::error!(
-                                sequence = event.sequence,
-                                error = %e,
-                                attempt = retry_attempt,
-                                "cross-context route: target command submission failed \
-                                 repeatedly - parking and skipping this occurrence"
-                            );
-                            let request_json = serde_json::from_str(&target_payload)
-                                .unwrap_or(serde_json::Value::String(target_payload));
-                            insert_parked_delivery(
-                                pool,
-                                route.target_bounded_context,
-                                &format!(
-                                    "{CROSS_CONTEXT_ROUTE_PARKED_SOURCE_PREFIX}{}",
-                                    route.name
-                                ),
-                                ParkedDeliveryKind::CrossContextRoute,
-                                &event.sequence.to_string(),
-                                None,
-                                Some(route.target_bounded_context),
-                                Some(route.target_command_type),
-                                &request_json,
-                                &e.to_string(),
-                                retry_attempt,
-                                first_failed_at,
-                                now,
-                            )
-                            .await?;
-                            update_cross_context_route_cursor(
-                                pool,
-                                route.source_bounded_context,
-                                route.name,
-                                event.sequence,
-                                now,
-                            )
-                            .await?;
-                            retry_attempt = 0;
-                            retry_first_failed_at = None;
-                            continue;
+                match res {
+                    Ok(()) => last_done_seq = Some(item.sequence),
+                    Err(err) => {
+                        progress.flush_if_advanced(ctx, last_done_seq).await?;
+                        match handle_route_command_failure(ctx, progress, item, err).await? {
+                            FailureAction::StopTick => return Ok(ChunkOutcome::StopTick),
+                            FailureAction::ParkedAndContinue => last_done_seq = Some(item.sequence),
                         }
-                        let next_attempt_at =
-                            retry_policy.next_attempt_at(now, retry_attempt as u32);
-                        tracing::warn!(
-                            sequence = event.sequence,
-                            error = %e,
-                            attempt = retry_attempt,
-                            next_attempt_at = %next_attempt_at,
-                            "cross-context route: target command submission failed - will \
-                             retry with backoff; route blocked until then"
-                        );
-                        record_cross_context_route_retry_failure(
-                            pool,
-                            route.source_bounded_context,
-                            route.name,
-                            cursor,
-                            retry_attempt,
-                            first_failed_at,
-                            next_attempt_at,
-                            now,
-                        )
-                        .await?;
-                        return Ok(());
                     }
-                };
-                // Defence in depth, not solely a bypass signal: with the
-                // prefix reserved, nothing *else* can write into this
-                // namespace, but this route's own past attempt at this
-                // exact occurrence can - a process crash/restart between
-                // this submission committing and the cursor advancing
-                // below leaves the cursor pointing at this same source
-                // event, so the next tick re-derives the identical key
-                // and correctly lands here. That's ordinary, benign
-                // crash recovery, not an anomaly - warned rather than
-                // errored either way, since the cursor still correctly
-                // advances past this occurrence.
-                if matches!(outcome, Some(SubmitCommandOutcome::Deduplicated { .. })) {
-                    tracing::warn!(
-                        sequence = event.sequence,
-                        "cross-context route's own idempotency key was already present - \
-                         expected after a crash/restart between a prior submission and its \
-                         cursor advance; unexpected otherwise, since the key space is reserved"
-                    );
                 }
             }
         }
-        update_cross_context_route_cursor(
-            pool,
-            route.source_bounded_context,
-            route.name,
-            event.sequence,
-            Timestamp::now(),
+    }
+    progress.flush_if_advanced(ctx, last_done_seq).await?;
+    Ok(ChunkOutcome::Advance(chunk.len()))
+}
+
+async fn prepare_route_command(
+    ctx: &RouteTickContext<'_>,
+    command_type: &CommandType,
+    item: &RouteDispatchItem,
+) -> crate::error::Result<PreparedBatchCommand> {
+    let now = Timestamp::now();
+    let resolved = resolve_command_submission(
+        ctx.pool,
+        ctx.command_dispatcher,
+        ctx.snapshot_dispatcher,
+        ctx.event_cache,
+        command_type,
+        &item.payload,
+        &crate::plugin::DecisionContext::at(now),
+    )
+    .await?;
+    let (event_types_by_name, keys, generation) = warm_up_event_types_and_encryption_keys(
+        ctx.pool,
+        &command_type.bounded_context.name,
+        command_type,
+        &item.payload,
+        &resolved.decision,
+        ctx.key_service,
+    )
+    .await?;
+    Ok(PreparedBatchCommand {
+        command: BatchedCommand {
+            command_type: command_type.clone(),
+            payload: item.payload.clone(),
+            client_id: CROSS_CONTEXT_ROUTE_CLIENT_ID.to_string(),
+            correlation_id: item.correlation_id.clone(),
+            causation_id: Some(item.causation_id.clone()),
+            bounded_context_events: resolved.bounded_context_events,
+            covered_through: Some(resolved.covered_through),
+            consistency_tags: resolved.consistency_tags,
+            matching_events: resolved.matching_events,
+            initial_decision: resolved.decision,
+            now,
+            snapshot: resolved
+                .snapshot_context
+                .map(|snapshot| OwnedSnapshotContext {
+                    state_json: snapshot.state_json,
+                    as_of_sequence: snapshot.as_of_sequence,
+                }),
+            snapshot_states: resolved.snapshot_states,
+            idempotency_key: Some(item.idempotency_key.clone()),
+            event_types_by_name,
+            resolved: keys,
+            generation,
+        },
+        consistency_query: Some(resolved.consistency_query),
+    })
+}
+
+async fn commit_route_batch(
+    ctx: &RouteTickContext<'_>,
+    command_type: &CommandType,
+    batch: Vec<PreparedBatchCommand>,
+) -> crate::error::Result<RouteBatchCommit> {
+    let mut leader_tx = begin_command_batch_leader_tx(
+        ctx.pool,
+        ctx.route.target_bounded_context,
+        Some(std::time::Duration::from_secs(30)),
+    )
+    .await?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock_shared(\
+             hashtext('skilj_command_approval_policy:' || $1), \
+             hashtext($2)\
+         )",
+    )
+    .bind(ctx.route.target_bounded_context)
+    .bind(&command_type.name)
+    .execute(&mut *leader_tx.tx)
+    .await?;
+    let schema = schema_ident(ctx.route.target_bounded_context);
+    let (policy_exists,): (bool,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {schema}.command_approval_policies \
+         WHERE command_type_name = $1)"
+    )))
+    .bind(&command_type.name)
+    .fetch_one(&mut *leader_tx.tx)
+    .await?;
+    if policy_exists {
+        leader_tx.tx.rollback().await?;
+        return Ok(RouteBatchCommit::PolicyAdded);
+    }
+    let results = commit_command_batch_with(
+        leader_tx,
+        ctx.command_dispatcher,
+        ctx.projection_dispatcher,
+        ctx.key_service,
+        batch,
+        Some((ctx.pool, ctx.broadcaster)),
+        None,
+    )
+    .await?;
+    Ok(RouteBatchCommit::Committed(results))
+}
+
+async fn process_ordinary_route_chunk(
+    ctx: &RouteTickContext<'_>,
+    progress: &mut RouteCursorProgress,
+    command_type: &CommandType,
+    routing: &ApprovalRouting,
+    entries: &[RouteChunkEntry],
+    chunk: &[Event],
+) -> crate::error::Result<ChunkOutcome> {
+    let mut ordinary_entries: Vec<Option<&RouteDispatchItem>> = Vec::with_capacity(entries.len());
+    let mut entry_seqs: Vec<i64> = Vec::with_capacity(entries.len());
+    let mut dispatch_items: Vec<&RouteDispatchItem> = Vec::new();
+    for entry in entries {
+        entry_seqs.push(entry.sequence());
+        match entry {
+            RouteChunkEntry::Skipped(_) => ordinary_entries.push(None),
+            RouteChunkEntry::Dispatch(item) => {
+                let authorised = crate::event_store::CommandAuthorised {
+                    command_type: command_type.clone(),
+                    payload: item.payload.clone(),
+                    client_id: CROSS_CONTEXT_ROUTE_CLIENT_ID.to_string(),
+                    correlation_id: item.correlation_id.clone(),
+                    causation_id: Some(item.causation_id.clone()),
+                };
+                match route_approval_submission_with(
+                    ctx.pool,
+                    &authorised,
+                    Some(&item.idempotency_key),
+                    ctx.key_service,
+                    crate::payload_limits::PayloadLimits::default(),
+                    Timestamp::now(),
+                    routing,
+                )
+                .await?
+                {
+                    ApprovalSubmission::Ordinary => {
+                        ordinary_entries.push(Some(item));
+                        dispatch_items.push(item);
+                    }
+                    ApprovalSubmission::Proposal(_) | ApprovalSubmission::Deduplicated(_) => {
+                        ordinary_entries.push(None);
+                    }
+                }
+            }
+        }
+    }
+
+    let prepared = match dispatch_items.as_slice() {
+        [] => Vec::new(),
+        [only] => vec![prepare_route_command(ctx, command_type, only).await],
+        _ => {
+            use futures_util::StreamExt;
+            let futs: Vec<_> = dispatch_items
+                .into_iter()
+                .map(|item| prepare_route_command(ctx, command_type, item))
+                .collect();
+            futures_util::stream::iter(futs)
+                .buffered(crate::command_batcher::PREPARE_CONCURRENCY)
+                .collect()
+                .await
+        }
+    };
+
+    let mut batch = Vec::new();
+    let mut prefix_entries: Vec<(i64, Option<&RouteDispatchItem>)> = Vec::new();
+    let mut failed_prep = None;
+    let mut prepared_iter = prepared.into_iter();
+    for (seq, maybe_item) in entry_seqs.into_iter().zip(ordinary_entries) {
+        match maybe_item {
+            None => prefix_entries.push((seq, None)),
+            Some(item) => match prepared_iter.next() {
+                Some(Ok(cmd)) => {
+                    batch.push(cmd);
+                    prefix_entries.push((seq, Some(item)));
+                }
+                Some(Err(err)) => {
+                    failed_prep = Some((item, err));
+                    break;
+                }
+                None => break,
+            },
+        }
+    }
+
+    let first_dispatch = prefix_entries.iter().find_map(|(_, item)| *item);
+    let last_done_seq = if let Some(first_dispatch) = first_dispatch {
+        let leading_seq = prefix_entries
+            .iter()
+            .take_while(|(_, item)| item.is_none())
+            .last()
+            .map(|(seq, _)| *seq);
+        match commit_route_batch(ctx, command_type, batch).await {
+            Ok(RouteBatchCommit::PolicyAdded) => return Ok(ChunkOutcome::PolicyAdded),
+            Ok(RouteBatchCommit::Committed(results)) => {
+                publish_appended_batch(ctx.broadcaster, ctx.event_cache, results.iter().flatten())
+                    .await;
+                let Some(done) =
+                    walk_batch_results(ctx, progress, command_type, prefix_entries, results)
+                        .await?
+                else {
+                    return Ok(ChunkOutcome::StopTick);
+                };
+                done
+            }
+            Err(err) => {
+                progress.flush_if_advanced(ctx, leading_seq).await?;
+                let _action =
+                    handle_route_command_failure(ctx, progress, first_dispatch, err).await?;
+                return Ok(ChunkOutcome::StopTick);
+            }
+        }
+    } else {
+        prefix_entries.last().map(|(seq, _)| *seq)
+    };
+
+    if let Some((item, err)) = failed_prep {
+        progress.flush_if_advanced(ctx, last_done_seq).await?;
+        return match handle_route_command_failure(ctx, progress, item, err).await? {
+            FailureAction::StopTick => Ok(ChunkOutcome::StopTick),
+            FailureAction::ParkedAndContinue => Ok(ChunkOutcome::Advance(
+                consumed_through_sequence(chunk, item.sequence),
+            )),
+        };
+    }
+
+    progress.flush_if_advanced(ctx, last_done_seq).await?;
+    Ok(ChunkOutcome::Advance(chunk.len()))
+}
+
+async fn walk_batch_results(
+    ctx: &RouteTickContext<'_>,
+    progress: &mut RouteCursorProgress,
+    command_type: &CommandType,
+    prefix_entries: Vec<(i64, Option<&RouteDispatchItem>)>,
+    results: Vec<BatchedCommandResult>,
+) -> crate::error::Result<Option<Option<i64>>> {
+    let mut last_done_seq = None;
+    let mut results_iter = results.into_iter();
+    for (seq, maybe_item) in prefix_entries {
+        match maybe_item {
+            None => last_done_seq = Some(seq),
+            Some(item) => {
+                let outcome = match results_iter.next() {
+                    Some(Ok(outcome)) => Ok(outcome),
+                    Some(Err(err)) if back_to_the_read(&err) => {
+                        decide_and_submit_command_once(
+                            ctx.pool,
+                            ctx.command_dispatcher,
+                            ctx.projection_dispatcher,
+                            ctx.snapshot_dispatcher,
+                            ctx.broadcaster,
+                            ctx.event_cache,
+                            command_type,
+                            &item.payload,
+                            CROSS_CONTEXT_ROUTE_CLIENT_ID,
+                            item.correlation_id.as_deref(),
+                            Some(&item.causation_id),
+                            ctx.key_service,
+                            Timestamp::now(),
+                            Some(&item.idempotency_key),
+                            None,
+                        )
+                        .await
+                    }
+                    Some(Err(err)) => Err(err),
+                    None => break,
+                };
+                match outcome {
+                    Ok(outcome) => {
+                        warn_if_deduplicated(item.sequence, &outcome);
+                        last_done_seq = Some(item.sequence);
+                    }
+                    Err(err) => {
+                        progress.flush_if_advanced(ctx, last_done_seq).await?;
+                        match handle_route_command_failure(ctx, progress, item, err).await? {
+                            FailureAction::StopTick => return Ok(None),
+                            FailureAction::ParkedAndContinue => last_done_seq = Some(item.sequence),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(last_done_seq))
+}
+
+async fn handle_route_command_failure(
+    ctx: &RouteTickContext<'_>,
+    progress: &mut RouteCursorProgress,
+    item: &RouteDispatchItem,
+    e: crate::error::Error,
+) -> crate::error::Result<FailureAction> {
+    if e.another_instance_can_do_it() {
+        // docs/architecture.md §161: no attempt spent, never parked -
+        // the route waits for an instance that can.
+        let next_attempt_at = Timestamp::now()
+            + jiff::SignedDuration::try_from(ANOTHER_INSTANCE_RETRY_DELAY)
+                .expect("a ten-second delay fits a jiff::SignedDuration");
+        tracing::warn!(
+            sequence = item.sequence,
+            error = %e,
+            next_attempt_at = %next_attempt_at,
+            "cross-context route: this instance can't submit the target \
+             command, another can - retrying later; route blocked until then"
+        );
+        defer_cross_context_route(
+            ctx.pool,
+            ctx.route.source_bounded_context,
+            ctx.route.name,
+            progress.cursor,
+            next_attempt_at,
         )
         .await?;
-        retry_attempt = 0;
-        retry_first_failed_at = None;
+        return Ok(FailureAction::StopTick);
     }
-    Ok(())
+
+    progress.retry_attempt += 1;
+    let first_failed_at = progress
+        .retry_first_failed_at
+        .unwrap_or_else(Timestamp::now);
+    let now = Timestamp::now();
+    let elapsed =
+        std::time::Duration::try_from(now.duration_since(first_failed_at)).unwrap_or_default();
+    if ctx
+        .retry_policy
+        .is_exhausted(progress.retry_attempt as u32, elapsed)
+    {
+        tracing::error!(
+            sequence = item.sequence,
+            error = %e,
+            attempt = progress.retry_attempt,
+            "cross-context route: target command submission failed \
+             repeatedly - parking and skipping this occurrence"
+        );
+        let request_json = serde_json::from_str(&item.payload)
+            .unwrap_or_else(|_| serde_json::Value::String(item.payload.clone()));
+        insert_parked_delivery(
+            ctx.pool,
+            ctx.route.target_bounded_context,
+            &format!(
+                "{CROSS_CONTEXT_ROUTE_PARKED_SOURCE_PREFIX}{}",
+                ctx.route.name
+            ),
+            ParkedDeliveryKind::CrossContextRoute,
+            &item.sequence.to_string(),
+            None,
+            Some(ctx.route.target_bounded_context),
+            Some(ctx.route.target_command_type),
+            &request_json,
+            &e.to_string(),
+            progress.retry_attempt,
+            first_failed_at,
+            now,
+        )
+        .await?;
+        progress.advance_to(ctx, item.sequence, now).await?;
+        return Ok(FailureAction::ParkedAndContinue);
+    }
+
+    let next_attempt_at = ctx
+        .retry_policy
+        .next_attempt_at(now, progress.retry_attempt as u32);
+    tracing::warn!(
+        sequence = item.sequence,
+        error = %e,
+        attempt = progress.retry_attempt,
+        next_attempt_at = %next_attempt_at,
+        "cross-context route: target command submission failed - will \
+         retry with backoff; route blocked until then"
+    );
+    record_cross_context_route_retry_failure(
+        ctx.pool,
+        ctx.route.source_bounded_context,
+        ctx.route.name,
+        progress.cursor,
+        progress.retry_attempt,
+        first_failed_at,
+        next_attempt_at,
+        now,
+    )
+    .await?;
+    Ok(FailureAction::StopTick)
 }
 
 #[cfg(test)]

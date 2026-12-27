@@ -37,6 +37,19 @@ pub async fn get_command_approval_policy(
 /// startup reconciliation does: a deploy that stops declaring
 /// `requires_approval()` leaves the stored policy in place, the same
 /// "startup never removes a protection" stance as §102.
+///
+/// `Some(policy)` acquires an exclusive two-key transaction advisory lock
+/// (`pg_advisory_xact_lock`) keyed by `(bounded_context, command_type_name)`
+/// (`objsubid = 2`, disjoint from `RouteAdvisoryLock`'s single-key
+/// `objsubid = 1`) after locking `bounded_contexts` (`FOR KEY SHARE`).
+/// It never locks `{schema}.sequence`, so it never contends with
+/// non-route `CommandBatcher` commits or unrelated command types, and
+/// waits only on an already-in-flight `commit_route_batch` leader
+/// transaction (up to `DEFAULT_MAX_ITEMS_PER_BATCH`, 100 items) targeting
+/// that exact `(bounded_context, command_type_name)` (`leader_tx` sets a
+/// 30-second `idle_in_transaction_session_timeout` against idle pauses,
+/// while active statement execution and lock waits remain governed by the
+/// caller's statement or lock timeouts).
 #[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
 pub async fn set_command_approval_policy(
     pool: &Pool,
@@ -57,6 +70,27 @@ pub async fn set_command_approval_policy(
             {
                 return Err(crate::error::Error::row_not_found());
             }
+            let mut tx = pool.begin().await?;
+            let _ = lock_context_generation(&mut tx, bounded_context).await?;
+            sqlx::query(
+                "SELECT pg_advisory_xact_lock(\
+                     hashtext('skilj_command_approval_policy:' || $1), \
+                     hashtext($2)\
+                 )",
+            )
+            .bind(bounded_context)
+            .bind(command_type_name)
+            .execute(&mut *tx)
+            .await?;
+            let exists: Option<(i32,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT 1 FROM {schema}.command_types WHERE name = $1"
+            )))
+            .bind(command_type_name)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if exists.is_none() {
+                return Err(crate::error::Error::row_not_found());
+            }
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {schema}.command_approval_policies \
                  (command_type_name, approver_role, deadline_seconds, allow_self_approval) \
@@ -70,8 +104,9 @@ pub async fn set_command_approval_policy(
             .bind(policy.approver_role.as_deref())
             .bind(policy.deadline_seconds)
             .bind(policy.allow_self_approval)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
+            crate::db::commit(tx).await?;
         }
         None => {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -109,6 +144,11 @@ pub struct ApprovalRouting {
 }
 
 impl ApprovalRouting {
+    /// Whether an approval policy is currently configured for this command type.
+    pub(super) fn has_policy(&self) -> bool {
+        self.policy.is_some()
+    }
+
     /// Whether routing this item may write a proposal before returning.
     pub fn may_write_proposal(&self, key: Option<&str>) -> bool {
         self.policy.is_some()
@@ -200,9 +240,9 @@ pub async fn approval_routing(
     Ok(ApprovalRouting { policy, keys })
 }
 
-const APPROVAL_ROUTING_ATTEMPTS: usize = 4;
+pub(super) const APPROVAL_ROUTING_ATTEMPTS: usize = 4;
 
-fn routing_changed_too_often() -> crate::error::Error {
+pub(super) fn routing_changed_too_often() -> crate::error::Error {
     sqlx::Error::Protocol(
         "the approval policy or proposal changed repeatedly during submission; retry".into(),
     )
