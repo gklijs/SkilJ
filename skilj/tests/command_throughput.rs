@@ -14,6 +14,16 @@
 //!
 //! - **spread**: every command on its own account - `decide()` sees an
 //!   empty history, the cheapest case;
+//! - **spread-idem**: `spread` on the primary `Deposit` command with a
+//!   unique `Idempotency-Key` header per single trigger (or per-item
+//!   `idempotencyKey` when `SKILJ_BENCH_BATCH` is set);
+//! - **spread-blind**: `spread` through `BlindDeposit` in an isolated
+//!   bounded context (created only when selected) using a section-205
+//!   `BlindErasure::Keep` blind tag and `blind_index_key`, without
+//!   `SensitiveField` payload encryption or `KeyService`;
+//! - **spread-sync**: `spread` on `Deposit` in an isolated bounded
+//!   context (created only when selected) with the keyed per-account
+//!   synchronous `SyncBalance` projection registered;
 //! - **ind-hot**: one reused account per caller, so keys are independent
 //!   while each key's history grows;
 //! - **cross**: one event tagged with two adjacent callers' accounts,
@@ -74,7 +84,8 @@
 mod deposit_bench;
 
 use deposit_bench::{
-    deposit_batch_through, deposit_through, latency_proxy, linked_deposit_through, setup_instances,
+    deposit_batch_through_with_keys, deposit_through, deposit_through_with_key, latency_proxy,
+    linked_deposit_through, setup_blind_instances, setup_instances, setup_sync_instances, AuxSetup,
     Setup,
 };
 use skilj_core::db;
@@ -236,6 +247,9 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 #[derive(Clone, Copy)]
 enum Workload {
     Spread,
+    SpreadIdempotent,
+    SpreadBlind,
+    SpreadSync,
     IndependentHot,
     CrossTag,
     Hot,
@@ -247,11 +261,47 @@ impl Workload {
     fn name(self) -> &'static str {
         match self {
             Workload::Spread => "spread",
+            Workload::SpreadIdempotent => "spread-idem",
+            Workload::SpreadBlind => "spread-blind",
+            Workload::SpreadSync => "spread-sync",
             Workload::IndependentHot => "ind-hot",
             Workload::CrossTag => "cross",
             Workload::Hot => "hot",
             Workload::HotSnapshot => "hot-snap",
             Workload::HotNothing => "hot-none",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Primary(&'a Setup),
+    Aux(&'a AuxSetup),
+}
+
+impl<'a> Target<'a> {
+    fn bc_name(self) -> &'a str {
+        match self {
+            Target::Primary(setup) => &setup.bc_name,
+            Target::Aux(setup) => &setup.bc_name,
+        }
+    }
+
+    fn router_for(self, worker: usize) -> &'a axum::Router {
+        match self {
+            Target::Primary(setup) => setup.router_for(worker),
+            Target::Aux(setup) => setup.router_for(worker),
+        }
+    }
+
+    fn credential_for(self, workload: Workload) -> &'a str {
+        match self {
+            Target::Primary(setup) => match workload {
+                Workload::HotSnapshot => &setup.fast_credential,
+                Workload::HotNothing => &setup.blind_credential,
+                _ => &setup.credential,
+            },
+            Target::Aux(setup) => &setup.credential,
         }
     }
 }
@@ -371,7 +421,7 @@ async fn multi_context_scenario(
 /// and, unless it is the warm-up, records it.
 async fn scenario(
     run_settings: &Run<'_>,
-    setup: &Setup,
+    target: Target<'_>,
     stats: &BatchStatsLayer,
     workload: Workload,
     workers: usize,
@@ -382,7 +432,9 @@ async fn scenario(
     let per_worker = (commands / workers).max(1);
     *stats.0.lock().unwrap() = BatchStats::default();
     let server_begin = match (run_settings.server, run_settings.round) {
-        (Some(server), Some(_)) => Some(server.begin(run_settings.schemas.clone()).await),
+        (Some(server), Some(_)) => {
+            Some(server.begin(vec![format!("bc_{}", target.bc_name())]).await)
+        }
         _ => None,
     };
     let started = Instant::now();
@@ -392,7 +444,10 @@ async fn scenario(
             let mut latencies = Vec::with_capacity(per_worker);
             let accounts: Vec<String> = (0..per_worker)
                 .map(|n| match workload {
-                    Workload::Spread => format!("{run}-{worker}-{n}"),
+                    Workload::Spread
+                    | Workload::SpreadIdempotent
+                    | Workload::SpreadBlind
+                    | Workload::SpreadSync => format!("{run}-{worker}-{n}"),
                     Workload::IndependentHot => format!("{run}-key-{worker}"),
                     Workload::CrossTag => format!("{run}-key-{worker}"),
                     Workload::Hot | Workload::HotSnapshot | Workload::HotNothing => {
@@ -400,12 +455,11 @@ async fn scenario(
                     }
                 })
                 .collect();
-            let credential = match workload {
-                Workload::HotSnapshot => &setup.fast_credential,
-                Workload::HotNothing => &setup.blind_credential,
-                _ => &setup.credential,
-            };
+            let credential = target.credential_for(workload);
             if matches!(workload, Workload::CrossTag) {
+                let Target::Primary(setup) = target else {
+                    unreachable!("cross runs on primary setup");
+                };
                 for account in &accounts {
                     // Adjacent pairs form a ring: each event overlaps two
                     // workers' boundaries without one universal hot tag.
@@ -425,15 +479,36 @@ async fn scenario(
             } else if batch > 1 {
                 // docs/architecture.md §227: `batch` deposits a call, each
                 // command's latency that of its call.
-                for chunk in accounts.chunks(batch) {
-                    let latency =
-                        deposit_batch_through(setup.router_for(worker), credential, chunk).await;
+                for (chunk_idx, chunk) in accounts.chunks(batch).enumerate() {
+                    let keys: Option<Vec<String>> = matches!(workload, Workload::SpreadIdempotent)
+                        .then(|| {
+                            let start = chunk_idx * batch;
+                            (0..chunk.len())
+                                .map(|i| format!("{run}:{worker}:{}", start + i))
+                                .collect()
+                        });
+                    let latency = deposit_batch_through_with_keys(
+                        target.router_for(worker),
+                        credential,
+                        chunk,
+                        keys.as_deref(),
+                    )
+                    .await;
                     latencies.extend(std::iter::repeat_n(latency, chunk.len()));
                 }
             } else {
-                for account in &accounts {
-                    latencies
-                        .push(deposit_through(setup.router_for(worker), credential, account).await);
+                for (n, account) in accounts.iter().enumerate() {
+                    let key = matches!(workload, Workload::SpreadIdempotent)
+                        .then(|| format!("{run}:{worker}:{n}"));
+                    latencies.push(
+                        deposit_through_with_key(
+                            target.router_for(worker),
+                            credential,
+                            account,
+                            key.as_deref(),
+                        )
+                        .await,
+                    );
                 }
             }
             latencies
@@ -594,6 +669,58 @@ fn command_throughput() {
                 })
                 .collect()
         };
+        let blind_setup = if selected("spread-blind") {
+            Some(setup_blind_instances(skilj_url.clone(), &pool, instances).await)
+        } else {
+            None
+        };
+        let sync_setup = if selected("spread-sync") {
+            Some(setup_sync_instances(skilj_url.clone(), &pool, instances).await)
+        } else {
+            None
+        };
+        // Verify bounded-context isolation outside the timed window.
+        assert!(
+            db::list_blind_tags(&pool, &setup.bc_name)
+                .await
+                .unwrap()
+                .is_empty(),
+            "primary deposit_bench context must not declare blind tags"
+        );
+        assert!(
+            db::list_projection_headers(&pool, &setup.bc_name)
+                .await
+                .unwrap()
+                .is_empty(),
+            "primary deposit_bench context must not register projections"
+        );
+        if let Some(blind) = &blind_setup {
+            let tags = db::list_blind_tags(&pool, &blind.bc_name).await.unwrap();
+            assert_eq!(tags.len(), 1);
+            assert_eq!(tags[0].tag_key, "account");
+            assert!(
+                db::list_projection_headers(&pool, &blind.bc_name)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "blind context must not register projections"
+            );
+        }
+        if let Some(sync) = &sync_setup {
+            assert!(
+                db::list_blind_tags(&pool, &sync.bc_name)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "sync context must not declare blind tags"
+            );
+            let headers = db::list_projection_headers(&pool, &sync.bc_name)
+                .await
+                .unwrap();
+            assert_eq!(headers.len(), 1);
+            assert_eq!(headers[0].name, "SyncBalance");
+            assert!(headers[0].sync);
+        }
         // The `multi` workload's other bounded contexts, each with an
         // instance of its own; the first is `setup`'s.
         let mut other_contexts = Vec::new();
@@ -621,8 +748,55 @@ fn command_throughput() {
                 .collect(),
         };
 
-        // Warm-up: caches, prepared statements, pool connections.
-        scenario(&run, &setup, &stats, Workload::Spread, 8, commands, 1).await;
+        // Warm-up: caches, prepared statements, pool connections for active contexts.
+        let primary_selected = [
+            "spread",
+            "spread-idem",
+            "ind-hot",
+            "cross",
+            "hot",
+            "hot-snap",
+            "hot-none",
+            "multi",
+        ]
+        .iter()
+        .any(|name| selected(name));
+        if primary_selected {
+            scenario(
+                &run,
+                Target::Primary(&setup),
+                &stats,
+                Workload::Spread,
+                8,
+                commands,
+                1,
+            )
+            .await;
+        }
+        if let Some(blind) = &blind_setup {
+            scenario(
+                &run,
+                Target::Aux(blind),
+                &stats,
+                Workload::SpreadBlind,
+                8,
+                commands,
+                1,
+            )
+            .await;
+        }
+        if let Some(sync) = &sync_setup {
+            scenario(
+                &run,
+                Target::Aux(sync),
+                &stats,
+                Workload::SpreadSync,
+                8,
+                commands,
+                1,
+            )
+            .await;
+        }
         // Its statistics flushed before the first recorded row begins.
         if let Some(server) = &server {
             server.settle().await;
@@ -633,6 +807,9 @@ fn command_throughput() {
             println!("--- round {round} ---");
             for workload in [
                 Workload::Spread,
+                Workload::SpreadIdempotent,
+                Workload::SpreadBlind,
+                Workload::SpreadSync,
                 Workload::IndependentHot,
                 Workload::CrossTag,
                 Workload::Hot,
@@ -642,12 +819,17 @@ fn command_throughput() {
                 if !selected(workload.name()) {
                     continue;
                 }
+                let target = match workload {
+                    Workload::SpreadBlind => Target::Aux(blind_setup.as_ref().unwrap()),
+                    Workload::SpreadSync => Target::Aux(sync_setup.as_ref().unwrap()),
+                    _ => Target::Primary(&setup),
+                };
                 for workers in worker_counts(&[1, 8, 32, 80]) {
-                    scenario(&run, &setup, &stats, workload, workers, commands, 1).await;
+                    scenario(&run, target, &stats, workload, workers, commands, 1).await;
                 }
                 if batch > 1 && !matches!(workload, Workload::CrossTag) {
                     for workers in [1, 8] {
-                        scenario(&run, &setup, &stats, workload, workers, commands, batch).await;
+                        scenario(&run, target, &stats, workload, workers, commands, batch).await;
                     }
                 }
             }
@@ -658,6 +840,12 @@ fn command_throughput() {
                 }
             }
         }
+        if let Some(sync) = sync_setup {
+            sync.shutdown().await;
+        }
+        if let Some(blind) = blind_setup {
+            blind.shutdown().await;
+        }
         for other in other_contexts {
             other.shutdown().await;
         }
@@ -665,9 +853,9 @@ fn command_throughput() {
         recorder.complete(serde_json::json!({
             "postgres": serde_json::from_str::<serde_json::Value>(&bench::postgres_settings(&pool).await).unwrap(),
             "rounds": rounds,
-            "warmup": "one unrecorded spread scenario with 8 callers",
+            "warmup": "one unrecorded 8-caller scenario per active bounded context",
             "require_durable": std::env::var("SKILJ_BENCH_REQUIRE_DURABLE").as_deref() == Ok("1"),
-            "boundary": "in-process POST /v1/commands/trigger on Skilj::rest_router(), no network",
+            "boundary": "in-process POST /v1/commands/trigger and /v1/commands/trigger/batch on Skilj::rest_router(), no network",
         }).to_string());
     });
 }

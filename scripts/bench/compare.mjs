@@ -81,11 +81,26 @@ export const BENCHMARKS = {
     env: { SKILJ_BENCH_WORKLOADS: 'multi' },
     scenarios: ['multi/8bc/1w', 'multi/8bc/8w'],
   },
+  command_options: {
+    package: 'skilj',
+    test: 'command_throughput',
+    env: {
+      SKILJ_BENCH_WORKLOADS: 'spread-idem,spread-blind,spread-sync',
+      SKILJ_BENCH_WORKERS: '8',
+    },
+    scenarios: ['spread-idem/8w', 'spread-blind/8w', 'spread-sync/8w'],
+  },
   inbound_throughput: {
     package: 'skilj',
     test: 'inbound_throughput',
-    env: {},
+    env: { SKILJ_BENCH_KINDS: 'external,trigger' },
     scenarios: ['external/1p', 'external/8p', 'trigger/1p', 'trigger/8p'],
+  },
+  inbound_batch: {
+    package: 'skilj',
+    test: 'inbound_throughput',
+    env: { SKILJ_BENCH_KINDS: 'external-batch' },
+    scenarios: ['external-batch/1p', 'external-batch/8p'],
   },
   projection_catch_up_throughput: {
     package: 'skilj-core',
@@ -128,13 +143,16 @@ export const BENCHMARKS = {
   },
 };
 // The test binary is named after its file; the projection benchmark's test
-// function is not, and opt-in presets reuse `command_throughput`.
+// function is not, and opt-in presets reuse `command_throughput` and
+// `inbound_throughput`.
 export const BINARY = {
   command_throughput: 'command_throughput',
   command_batch: 'command_throughput',
   command_instances: 'command_throughput',
   command_multi: 'command_throughput',
+  command_options: 'command_throughput',
   inbound_throughput: 'inbound_throughput',
+  inbound_batch: 'inbound_throughput',
   projection_catch_up_throughput: 'projection_catch_up_throughput',
   tag_read_bench: 'tag_read_bench',
   blob_storage_bench: 'blob_storage_bench',

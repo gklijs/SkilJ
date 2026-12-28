@@ -334,7 +334,7 @@ What it runs, by default 2 rounds per run after each benchmark's own warm-up:
 | benchmark | scenarios | what it measures |
 |---|---|---|
 | `command_throughput` | `spread/8w`, `ind-hot/8w`, `hot/8w`, `hot-snap/8w` | 8 concurrent callers through `POST /v1/commands/trigger` on the in-process router (no network): independent tags with empty and with growing histories, one shared hot tag, and the hot tag decided from a snapshot |
-| `inbound_throughput` | `external/1p`, `external/8p`, `trigger/1p`, `trigger/8p` | the two endpoints a broker bridge calls, one message in flight per partition, 1 and 8 partitions |
+| `inbound_throughput` | `external/1p`, `external/8p`, `trigger/1p`, `trigger/8p` | the two single-message endpoints a broker bridge calls, one message in flight per partition, 1 and 8 partitions (`SKILJ_BENCH_KINDS=external,trigger`; the binary also supports `external-batch`, `SKILJ_BENCH_BATCH`, `SKILJ_BENCH_MESSAGES`, and `SKILJ_BENCH_REQUIRE_DURABLE=1`, docs/architecture.md §285) |
 | `projection_catch_up_throughput` | `total`, `per-account`, `both`, `partitioned` | catching four projection shapes up on 5,000 committed events, back to back with no background task |
 
 How a comparison runs:
@@ -419,8 +419,9 @@ Other options: `--rounds`, `--commands`, `--benchmarks`, `--baseline-env`,
 `projection_catch_up_throughput`) and `DEFAULT_BENCHMARKS.servers` (those
 three plus `tag_read_bench`) stay unchanged by default. Pass `--benchmarks`
 to opt into the four #276 recorder benchmarks or the opt-in
-`command_throughput` presets (`command_batch`, `command_instances`,
-`command_multi`, which share the `command_throughput` binary with
+`command_throughput` and `inbound_throughput` presets (`command_batch`,
+`command_instances`, `command_multi`, `command_options`, and `inbound_batch`,
+which share the `command_throughput` and `inbound_throughput` binaries with
 preconfigured environment variables) as well:
 
 | opt-in benchmark | scenarios | notes |
@@ -428,6 +429,8 @@ preconfigured environment variables) as well:
 | `command_batch` | `spread/1w/8c`, `spread/8w/8c`, `ind-hot/1w/8c`, `ind-hot/8w/8c`, `hot/1w/8c`, `hot/8w/8c`, `hot-snap/1w/8c`, `hot-snap/8w/8c` | `POST /v1/commands/trigger/batch` via `command_throughput` (`SKILJ_BENCH_WORKLOADS=spread,ind-hot,hot,hot-snap`, `SKILJ_BENCH_WORKERS=0`, `SKILJ_BENCH_BATCH=8`) |
 | `command_instances` | `spread/8w`, `ind-hot/8w`, `hot/8w`, `hot-snap/8w` | 2 instances with +1 ms simulated Postgres round-trip latency via `command_throughput` (`SKILJ_BENCH_WORKLOADS=spread,ind-hot,hot,hot-snap`, `SKILJ_BENCH_WORKERS=8`, `SKILJ_BENCH_INSTANCES=2`, `SKILJ_BENCH_LATENCY_MS=1`) |
 | `command_multi` | `multi/8bc/1w`, `multi/8bc/8w` | 8 concurrent bounded contexts sharing database-wide `NOTIFY` via `command_throughput` (`SKILJ_BENCH_WORKLOADS=multi`) |
+| `command_options` | `spread-idem/8w`, `spread-blind/8w`, `spread-sync/8w` | `spread-idem` (unique `Idempotency-Key` header, or per-item `idempotencyKey` with `SKILJ_BENCH_BATCH`), `spread-blind` (isolated section-205 `BlindErasure::Keep` blind-tag context without `SensitiveField` or `KeyService`), and `spread-sync` (isolated context with keyed `SyncBalance` synchronous projection) via `command_throughput` (`SKILJ_BENCH_WORKLOADS=spread-idem,spread-blind,spread-sync`, `SKILJ_BENCH_WORKERS=8`) |
+| `inbound_batch` | `external-batch/1p`, `external-batch/8p` | uniform `POST /v1/events/external/batch` ingestion with `stopAtFirstFailure: true` and per-item `dedupe` cursors via `inbound_throughput` (`SKILJ_BENCH_KINDS=external-batch`, default `SKILJ_BENCH_BATCH=10`, default `SKILJ_BENCH_MESSAGES=400`; messages must be a positive multiple of 8 and batch size must divide `messages / 8`) |
 | `blob_storage_bench` | `get-32mib`, `put-32mib` | 32 MiB compressible `PostgresBlobStore` reads and writes |
 | `cross_context_route_bench` | `single-200`, `concurrent-4x200`, `single-event-tick` | `db::catch_up_cross_context_route` single-route, 4-route concurrent, and single-event tick guard |
 | `temporal_ack_bench` | `page-50`, `page-1` | `skilj_temporal::poll_once` against `temporal-test-server` (non-Postgres) |

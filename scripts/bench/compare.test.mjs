@@ -43,12 +43,12 @@ const nineteen = /pg19|:5419/.test(env.DATABASE_URL ?? '');
 const versionNum = env.FAKE_SERVER_VERSION_NUM ?? (nineteen ? '190000' : '180006');
 const lockPass = env.SKILJ_BENCH_LOCK_PASS === '1';
 const appends = ['command_throughput', 'inbound_throughput'].includes(benchmark);
-const server = scenario => env.SKILJ_BENCH_SERVER_STATS !== '1' ? undefined : {
+const server = (scenario, ops = 50) => env.SKILJ_BENCH_SERVER_STATS !== '1' ? undefined : {
   wal_bytes: 100000, wal: { records: 500, record_bytes: 60000, fpi_bytes: nineteen ? 30000 : 36000, combined_bytes: 96000 },
   wal_error: null, fpi_share: nineteen ? 0.31 : 0.375, settle: 'idle', settle_ms: 11000, settle_wal_bytes: 128,
-  appended_events: appends ? 50 : 0,
+  appended_events: appends ? ops : 0,
   per_event: appends ? { wal_bytes: 2000, fpi_bytes: nineteen ? 600 : 720 } : null,
-  per_event_reason: appends ? null : 'no events appended', operations: 50,
+  per_event_reason: appends ? null : 'no events appended', operations: ops,
   per_operation: { wal_bytes: 2000, fpi_bytes: 600, heap_fetches: benchmark === 'tag_read_bench' ? 0 : 1.5 },
   heap_fetches: 75, index_scans: 25, vacuums: 0, outside_activity: env.FAKE_OUTSIDE === scenario,
   lock: lockPass && nineteen ? { transactionid: { waits: 12, wait_time_ms: 30.5 }, tuple: { waits: 1, wait_time_ms: 2 }, all: { waits: 13, wait_time_ms: 32.5 } } : null,
@@ -65,7 +65,7 @@ if (benchmark === 'command_throughput') {
   const latencyMs = Number(env.SKILJ_BENCH_LATENCY_MS ?? 0);
   const contexts = Math.max(1, Number(env.SKILJ_BENCH_CONTEXTS ?? 8));
   scenarioItems = [];
-  for (const w of ['spread', 'ind-hot', 'cross', 'hot', 'hot-snap', 'hot-none']) {
+  for (const w of ['spread', 'spread-idem', 'spread-blind', 'spread-sync', 'ind-hot', 'cross', 'hot', 'hot-snap', 'hot-none']) {
     if (!selected(w)) continue;
     for (const workers of workerCounts([1, 8, 32, 80])) {
       scenarioItems.push({
@@ -90,23 +90,47 @@ if (benchmark === 'command_throughput') {
       });
     }
   }
+} else if (benchmark === 'inbound_throughput') {
+  const rawKinds = env.SKILJ_BENCH_KINDS;
+  const kinds = (rawKinds !== undefined ? rawKinds : 'external,external-batch,trigger').split(',').filter(Boolean);
+  const allowed = new Set(['external', 'external-batch', 'trigger']);
+  if (kinds.length === 0 || kinds.some(k => !allowed.has(k))) {
+    console.error('invalid SKILJ_BENCH_KINDS: ' + rawKinds);
+    process.exit(101);
+  }
+  const batchSize = Number(env.SKILJ_BENCH_BATCH ?? 10);
+  const messages = Number(env.SKILJ_BENCH_MESSAGES ?? 400);
+  scenarioItems = [];
+  for (const kind of kinds) {
+    for (const partitions of [1, 8]) {
+      const settings = { kind, partitions, messages };
+      if (kind === 'external-batch') settings.batch_size = batchSize;
+      scenarioItems.push({
+        name: kind + '/' + partitions + 'p',
+        unit: 'message',
+        operations: messages,
+        settings,
+      });
+    }
+  }
 } else {
   scenarioItems = (env.FAKE_SCENARIOS ?? '').split(',').filter(Boolean).map(name => ({ name, settings: {} }));
 }
 for (let round = 1; round <= rounds; round++) {
-  for (const { name: scenario, settings } of scenarioItems) {
+  for (const { name: scenario, settings, unit = 'command', operations: baseOps = 50 } of scenarioItems) {
     if (env.FAKE_DROP === scenario) continue;
     const trial = noise();
     const samples = Array.from({ length: 50 }, () => Math.round(1000 * trial * noise() + slowdown));
-    const operations = env.FAKE_SHORT === scenario ? 49 : 50;
+    const operations = env.FAKE_SHORT === scenario ? baseOps - 1 : baseOps;
     const batcher = benchmark === 'command_throughput' && env.FAKE_OLD !== '1' ? {
       sequence_statement: { batches: 10, sum_us: 4000, sum_us_per_command: 80 * trial * (nineteen ? 0.5 : 1), p50_us: 300, p99_us: 900 },
       leader_acquire: { batches: 10, sum_us: 9000 },
     } : {};
-    write({ kind: 'scenario', scenario, round, unit: 'command', operations, expected_operations: 50,
+    const serverStats = server(scenario, baseOps);
+    write({ kind: 'scenario', scenario, round, unit, operations, expected_operations: baseOps,
       elapsed_us: samples.reduce((a, b) => a + b, 0), samples_us: samples,
       settings, peak_rss_kb: 40960,
-      ...batcher, ...(server(scenario) ? { server: server(scenario) } : {}) });
+      ...batcher, ...(serverStats ? { server: serverStats } : {}) });
     count++;
   }
 }
@@ -140,7 +164,7 @@ function fakeBinaries(t) {
     mkdirSync(join(dir, 'bin', side), { recursive: true });
     for (const binary of binaries) {
       const path = join(dir, 'bin', side, binary);
-      if (binary === 'command_throughput') {
+      if (binary === 'command_throughput' || binary === 'inbound_throughput') {
         writeFileSync(path, `#!/usr/bin/env bash
 FAKE_BINARY=${binary} exec node ${join(dir, 'fake-bench.mjs')} "$@"
 `);
@@ -216,7 +240,7 @@ for (const [name, env, message] of [
   ['a skipped benchmark', { FAKE_SKIP: 'inbound_throughput' }, /skipped/],
   ['a crashed benchmark', { FAKE_CRASH: 'projection_catch_up_throughput' }, /exited 101/],
   ['a missing workload', { FAKE_DROP: 'hot/8w' }, /scenario hot\/8w recorded 0 times/],
-  ['a short sample count', { FAKE_SHORT: 'trigger/8p' }, /49 of 50 operations/],
+  ['a short sample count', { FAKE_SHORT: 'trigger/8p' }, /399 of 400 operations/],
   ['a run that did not finish', { FAKE_INCOMPLETE: 'command_throughput' }, /did not finish/],
   ['a binary whose test was filtered out', { FAKE_FILTERED: 'inbound_throughput' }, /test did not run/],
 ]) {
@@ -1012,15 +1036,348 @@ test('opt-in command_throughput knobs: commits and servers runs individually and
   }
 });
 
+// Issue #277 part 3: inbound_batch (SKILJ_BENCH_KINDS) and command_options opt-in presets.
+
+test('opt-in part 3 inbound: registers inbound_batch, sets SKILJ_BENCH_KINDS on inbound_throughput, pins DEFAULT_BENCHMARKS, and deduplicates buildBinaries', t => {
+  assert.ok(compareMod.BINARY, 'BINARY must be exported');
+  assert.equal(compareMod.BINARY.inbound_throughput, 'inbound_throughput');
+  assert.equal(compareMod.BINARY.inbound_batch, 'inbound_throughput');
+
+  assert.equal(BENCHMARKS.inbound_throughput?.package, 'skilj');
+  assert.equal(BENCHMARKS.inbound_throughput?.test, 'inbound_throughput');
+  assert.deepEqual(BENCHMARKS.inbound_throughput?.env, { SKILJ_BENCH_KINDS: 'external,trigger' });
+  assert.deepEqual(BENCHMARKS.inbound_throughput?.scenarios,
+    ['external/1p', 'external/8p', 'trigger/1p', 'trigger/8p']);
+  assert.notEqual(BENCHMARKS.inbound_throughput?.postgres, false);
+
+  assert.equal(BENCHMARKS.inbound_batch?.package, 'skilj');
+  assert.equal(BENCHMARKS.inbound_batch?.test, 'inbound_throughput');
+  assert.deepEqual(BENCHMARKS.inbound_batch?.env, { SKILJ_BENCH_KINDS: 'external-batch' });
+  assert.deepEqual(BENCHMARKS.inbound_batch?.scenarios, ['external-batch/1p', 'external-batch/8p']);
+  assert.notEqual(BENCHMARKS.inbound_batch?.postgres, false);
+
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.servers,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
+
+  assert.equal(typeof compareMod.buildBinaries, 'function', 'buildBinaries must be exported');
+  const dir = mkdtempSync(join(tmpdir(), 'skilj-bench-build-inbound-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const builtExe = join(dir, 'built-inbound_throughput');
+  writeFileSync(builtExe, '#!/bin/sh\nexit 0\n');
+  const binDir = join(dir, 'bin');
+
+  const cargoCalls = [];
+  const runner = (command, args) => {
+    cargoCalls.push([command, args]);
+    return JSON.stringify({
+      reason: 'compiler-artifact',
+      target: { name: 'inbound_throughput' },
+      executable: builtExe,
+    }) + '\n';
+  };
+
+  compareMod.buildBinaries(
+    dir,
+    'test-inbound-build',
+    {
+      benchmarks: ['inbound_throughput', 'inbound_batch'],
+      targetDir: join(dir, 'target'),
+    },
+    binDir,
+    runner,
+  );
+
+  assert.equal(cargoCalls.length, 1);
+  assert.equal(cargoCalls[0][0], 'cargo');
+  const args = cargoCalls[0][1];
+  const testFlags = [];
+  for (let i = 0; i < args.length - 1; i++) {
+    if (args[i] === '--test') testFlags.push(args[i + 1]);
+  }
+  assert.deepEqual(testFlags, ['inbound_throughput']);
+  assert.equal(existsSync(join(binDir, 'inbound_throughput')), true);
+  assert.equal(existsSync(join(binDir, 'inbound_batch')), false);
+});
+
+test('opt-in part 3 command options: registers command_options, pins DEFAULT_BENCHMARKS, and deduplicates buildBinaries', t => {
+  assert.ok(compareMod.BINARY, 'BINARY must be exported');
+  assert.equal(compareMod.BINARY.command_throughput, 'command_throughput');
+  assert.equal(compareMod.BINARY.command_options, 'command_throughput');
+
+  assert.equal(BENCHMARKS.command_options?.package, 'skilj');
+  assert.equal(BENCHMARKS.command_options?.test, 'command_throughput');
+  assert.deepEqual(BENCHMARKS.command_options?.env, {
+    SKILJ_BENCH_WORKLOADS: 'spread-idem,spread-blind,spread-sync',
+    SKILJ_BENCH_WORKERS: '8',
+  });
+  assert.deepEqual(BENCHMARKS.command_options?.scenarios,
+    ['spread-idem/8w', 'spread-blind/8w', 'spread-sync/8w']);
+  assert.notEqual(BENCHMARKS.command_options?.postgres, false);
+
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.servers,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
+
+  assert.equal(typeof compareMod.buildBinaries, 'function', 'buildBinaries must be exported');
+  const dir = mkdtempSync(join(tmpdir(), 'skilj-bench-build-cmd-opts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const builtExe = join(dir, 'built-command_throughput');
+  writeFileSync(builtExe, '#!/bin/sh\nexit 0\n');
+  const binDir = join(dir, 'bin');
+
+  const cargoCalls = [];
+  const runner = (command, args) => {
+    cargoCalls.push([command, args]);
+    return JSON.stringify({
+      reason: 'compiler-artifact',
+      target: { name: 'command_throughput' },
+      executable: builtExe,
+    }) + '\n';
+  };
+
+  compareMod.buildBinaries(
+    dir,
+    'test-command-options-build',
+    {
+      benchmarks: ['command_throughput', 'command_options'],
+      targetDir: join(dir, 'target'),
+    },
+    binDir,
+    runner,
+  );
+
+  assert.equal(cargoCalls.length, 1);
+  assert.equal(cargoCalls[0][0], 'cargo');
+  const args = cargoCalls[0][1];
+  const testFlags = [];
+  for (let i = 0; i < args.length - 1; i++) {
+    if (args[i] === '--test') testFlags.push(args[i + 1]);
+  }
+  assert.deepEqual(testFlags, ['command_throughput']);
+  assert.equal(existsSync(join(binDir, 'command_throughput')), true);
+  assert.equal(existsSync(join(binDir, 'command_options')), false);
+});
+
+test('opt-in part 3 matrix: SKILJ_BENCH_KINDS, inbound_batch, and command_options run individually and combined in commits and servers modes', t => {
+  assert.ok(compareMod.BINARY, 'BINARY must be exported');
+  assert.ok(BENCHMARKS.inbound_batch, 'BENCHMARKS.inbound_batch must exist');
+  assert.ok(BENCHMARKS.command_options, 'BENCHMARKS.command_options must exist');
+  assert.deepEqual(BENCHMARKS.inbound_throughput.env, { SKILJ_BENCH_KINDS: 'external,trigger' });
+
+  const dir = fakeBinaries(t);
+  assert.equal(existsSync(join(dir, 'bin', 'baseline', 'inbound_throughput')), true);
+  assert.equal(existsSync(join(dir, 'bin', 'baseline', 'inbound_batch')), false);
+  assert.equal(existsSync(join(dir, 'bin', 'baseline', 'command_throughput')), true);
+  assert.equal(existsSync(join(dir, 'bin', 'baseline', 'command_options')), false);
+
+  // Unset SKILJ_BENCH_KINDS emits all 6 inbound scenarios; filtering omits external-batch.
+  const inboundBin = join(dir, 'bin', 'baseline', 'inbound_throughput');
+  const unsetRecord = join(dir, 'inbound-unset.jsonl');
+  const unsetEnv = { ...process.env, SKILJ_BENCH_RECORD: unsetRecord, SKILJ_BENCH_ROUNDS: '1' };
+  delete unsetEnv.SKILJ_BENCH_KINDS;
+  delete unsetEnv.SKILJ_BENCH_BATCH;
+  const unsetRes = spawnSync(inboundBin, [], { encoding: 'utf8', env: unsetEnv });
+  assert.equal(unsetRes.status, 0, unsetRes.stderr);
+  const unsetRecords = parseRecords(readFileSync(unsetRecord, 'utf8'));
+  const unsetScenarios = unsetRecords.filter(r => r.kind === 'scenario');
+  assert.deepEqual(
+    unsetScenarios.map(r => r.scenario),
+    ['external/1p', 'external/8p', 'external-batch/1p', 'external-batch/8p', 'trigger/1p', 'trigger/8p'],
+  );
+  for (const r of unsetScenarios) {
+    assert.equal(r.benchmark, 'inbound_throughput');
+    assert.equal(r.unit, 'message');
+    assert.equal(r.operations, 400);
+    assert.equal(r.expected_operations, 400);
+    if (r.scenario.startsWith('external-batch/')) {
+      assert.equal(r.settings.batch_size, 10);
+    } else {
+      assert.equal(r.settings.batch_size, undefined);
+    }
+  }
+
+  const filteredRecord = join(dir, 'inbound-filtered.jsonl');
+  const filteredEnv = {
+    ...process.env,
+    SKILJ_BENCH_RECORD: filteredRecord,
+    SKILJ_BENCH_ROUNDS: '1',
+    SKILJ_BENCH_KINDS: 'external,trigger',
+  };
+  const filteredRes = spawnSync(inboundBin, [], { encoding: 'utf8', env: filteredEnv });
+  assert.equal(filteredRes.status, 0, filteredRes.stderr);
+  const filteredRecords = parseRecords(readFileSync(filteredRecord, 'utf8'));
+  assert.deepEqual(
+    filteredRecords.filter(r => r.kind === 'scenario').map(r => r.scenario),
+    ['external/1p', 'external/8p', 'trigger/1p', 'trigger/8p'],
+  );
+
+  // Wrong recordBenchmark errors carry the alias prefix.
+  const makeRecords = (recordBenchmark, scenarios, unit, ops) => {
+    const out = scenarios.map(s => ({
+      format: 1,
+      benchmark: recordBenchmark,
+      benchmark_version: 1,
+      kind: 'scenario',
+      scenario: s,
+      round: 1,
+      unit,
+      operations: ops,
+      expected_operations: ops,
+      elapsed_us: 50000,
+      samples_us: [1000],
+    }));
+    out.push({
+      format: 1,
+      benchmark: recordBenchmark,
+      benchmark_version: 1,
+      kind: 'complete',
+      scenarios: out.length,
+    });
+    return out;
+  };
+
+  assert.deepEqual(
+    validateRun(makeRecords('inbound_throughput', BENCHMARKS.inbound_batch.scenarios, 'message', 400), {
+      benchmark: 'inbound_batch',
+      recordBenchmark: compareMod.BINARY.inbound_batch,
+      scenarios: BENCHMARKS.inbound_batch.scenarios,
+      rounds: 1,
+    }),
+    [],
+  );
+  const wrongInbound = validateRun(
+    makeRecords('command_throughput', BENCHMARKS.inbound_batch.scenarios, 'message', 400),
+    {
+      benchmark: 'inbound_batch',
+      recordBenchmark: compareMod.BINARY.inbound_batch,
+      scenarios: BENCHMARKS.inbound_batch.scenarios,
+      rounds: 1,
+    },
+  );
+  assert.ok(wrongInbound.length > 0);
+  assert.ok(wrongInbound.every(msg => msg.startsWith('inbound_batch:')), JSON.stringify(wrongInbound));
+  assert.ok(wrongInbound.some(msg => /command_throughput/.test(msg)), JSON.stringify(wrongInbound));
+
+  assert.deepEqual(
+    validateRun(makeRecords('command_throughput', BENCHMARKS.command_options.scenarios, 'command', 50), {
+      benchmark: 'command_options',
+      recordBenchmark: compareMod.BINARY.command_options,
+      scenarios: BENCHMARKS.command_options.scenarios,
+      rounds: 1,
+    }),
+    [],
+  );
+  const wrongCmdOpts = validateRun(
+    makeRecords('inbound_throughput', BENCHMARKS.command_options.scenarios, 'command', 50),
+    {
+      benchmark: 'command_options',
+      recordBenchmark: compareMod.BINARY.command_options,
+      scenarios: BENCHMARKS.command_options.scenarios,
+      rounds: 1,
+    },
+  );
+  assert.ok(wrongCmdOpts.length > 0);
+  assert.ok(wrongCmdOpts.every(msg => msg.startsWith('command_options:')), JSON.stringify(wrongCmdOpts));
+  assert.ok(wrongCmdOpts.some(msg => /inbound_throughput/.test(msg)), JSON.stringify(wrongCmdOpts));
+
+  // Individual commits and servers runs.
+  for (const bench of ['inbound_batch', 'command_options']) {
+    const commitSingle = compareRun(dir, ['--trials', '1', '--rounds', '1', '--benchmarks', bench]);
+    assert.equal(commitSingle.status, 0, commitSingle.stderr);
+    assert.equal(commitSingle.summary.status, 'ok');
+    assert.deepEqual(commitSingle.summary.benchmarks.map(b => b.benchmark), [bench]);
+    assert.deepEqual(commitSingle.summary.benchmarks[0].scenarios.map(s => s.scenario), BENCHMARKS[bench].scenarios);
+
+    const serverSingle = serverRun(dir, ['--trials', '1', '--rounds', '1', '--benchmarks', bench]);
+    assert.equal(serverSingle.status, 0, serverSingle.stderr);
+    assert.equal(serverSingle.summary.status, 'ok');
+    assert.deepEqual(serverSingle.summary.benchmarks.map(b => b.benchmark), [bench]);
+    assert.deepEqual(serverSingle.summary.benchmarks[0].scenarios.map(s => s.scenario), BENCHMARKS[bench].scenarios);
+    if (bench === 'command_options') {
+      for (const s of BENCHMARKS.command_options.scenarios) {
+        assert.ok(serverSingle.markdown.includes(`| command_options ${s} |`),
+          `command_options single server markdown missing disambiguated row for ${s}`);
+      }
+    }
+  }
+
+  // Combined commits and servers runs with 3 trials per side.
+  const allFour = ['inbound_throughput', 'inbound_batch', 'command_throughput', 'command_options'];
+  const commitCombined = compareRun(dir, ['--trials', '3', '--rounds', '1', '--benchmarks', allFour.join(',')]);
+  assert.equal(commitCombined.status, 0, commitCombined.stderr);
+  assert.equal(commitCombined.summary.status, 'ok');
+  assert.deepEqual(commitCombined.summary.benchmarks.map(b => b.benchmark), allFour);
+
+  const serverCombined = serverRun(dir, ['--trials', '3', '--rounds', '1', '--benchmarks', allFour.join(',')]);
+  assert.equal(serverCombined.status, 0, serverCombined.stderr);
+  assert.equal(serverCombined.summary.status, 'ok');
+  assert.deepEqual(serverCombined.summary.benchmarks.map(b => b.benchmark), allFour);
+
+  for (const [modeName, run] of [['commits', commitCombined], ['servers', serverCombined]]) {
+    for (const bench of allFour) {
+      const benchSummary = run.summary.benchmarks.find(b => b.benchmark === bench);
+      assert.ok(benchSummary, `${modeName} missing benchmark summary for ${bench}`);
+      assert.deepEqual(benchSummary.scenarios.map(s => s.scenario), BENCHMARKS[bench].scenarios);
+      for (const s of benchSummary.scenarios) {
+        assert.equal(s.baseline.trials.length, 3, `${modeName} ${bench} ${s.scenario} baseline trials`);
+        assert.equal(s.candidate.trials.length, 3, `${modeName} ${bench} ${s.scenario} candidate trials`);
+      }
+      for (const side of ['baseline', 'candidate']) {
+        for (const trial of [1, 2, 3]) {
+          const raw = parseLines(readFileSync(join(run.out, 'raw', `${side}-${bench}-t${trial}.jsonl`), 'utf8'));
+          assert.ok(
+            raw.every(r => r.benchmark === compareMod.BINARY[bench]),
+            `${modeName} ${side}-${bench}-t${trial} raw records must record benchmark=${compareMod.BINARY[bench]}`,
+          );
+          const rawScenarios = raw.filter(r => r.kind === 'scenario');
+          assert.deepEqual(
+            rawScenarios.map(r => r.scenario),
+            BENCHMARKS[bench].scenarios,
+          );
+          if (bench === 'inbound_batch') {
+            for (const r of rawScenarios) {
+              assert.equal(r.unit, 'message');
+              assert.equal(r.operations, 400);
+              assert.equal(r.expected_operations, 400);
+              assert.equal(r.settings.batch_size, 10);
+            }
+          } else if (bench === 'inbound_throughput') {
+            assert.ok(rawScenarios.every(r => !r.scenario.startsWith('external-batch/')));
+          }
+        }
+      }
+    }
+  }
+
+  for (const s of BENCHMARKS.command_throughput.scenarios) {
+    assert.ok(serverCombined.markdown.includes(`| ${s} |`), `default command_throughput row ${s} must stay bare`);
+    assert.ok(!serverCombined.markdown.includes(`| command_throughput ${s} |`),
+      `command_throughput row ${s} must not be prefixed`);
+  }
+  for (const s of BENCHMARKS.command_options.scenarios) {
+    assert.ok(serverCombined.markdown.includes(`| command_options ${s} |`),
+      `combined server markdown missing disambiguated row for command_options ${s}`);
+  }
+});
+
 if (process.env.SKILJ_TEST_LIVE_BENCH === '1') {
   const REPO_ROOT = resolve(HERE, '..', '..');
 
-  const runLiveBench = (pkg, binary, env) => spawnSync(
-    'cargo',
-    ['test', '--release', '-p', pkg, '--test', binary, '--', '--ignored', '--exact', binary,
-      '--nocapture', '--test-threads=1'],
-    { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, ...env } },
-  );
+  const runLiveBench = (pkg, binary, env) => {
+    const childEnv = { ...process.env, ...env };
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete childEnv[key];
+    }
+    return spawnSync(
+      'cargo',
+      ['test', '--release', '-p', pkg, '--test', binary, '--', '--ignored', '--exact', binary,
+        '--nocapture', '--test-threads=1'],
+      { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv },
+    );
+  };
 
   const assertRecordedOk = (res, label) => {
     assert.equal(res.status, 0, `${label} failed (status ${res.status}):\n${res.stdout}\n${res.stderr}`);
@@ -1241,6 +1598,280 @@ if (process.env.SKILJ_TEST_LIVE_BENCH === '1') {
         `${name} complete record must report non-empty environment.postgres.server_version`,
       );
       console.log(`live ${name}: pg=${complete.environment.postgres.server_version} scenarios=${scenarios.map(s => s.scenario).join(',')}`);
+    }
+  });
+
+  test('live inbound_throughput part 3: real binary records external, external-batch, and trigger with SKILJ_BENCH_KINDS, SKILJ_BENCH_BATCH, slowdown, server stats, and require-durable refusal', t => {
+    const dir = mkdtempSync(join(tmpdir(), 'skilj-live-277-3-inbound-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    // Unset SKILJ_BENCH_KINDS runs all 6 scenarios with uniform 10-event batches.
+    const allRecord = join(dir, 'inbound_all.jsonl');
+    const allRes = runLiveBench('skilj', 'inbound_throughput', {
+      SKILJ_BENCH_KINDS: undefined,
+      SKILJ_BENCH_RECORD: allRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_MESSAGES: '80',
+      SKILJ_BENCH_BATCH: '10',
+      SKILJ_BENCH_SLOWDOWN_US: '5000',
+      SKILJ_BENCH_SERVER_STATS: '1',
+      // Use ServerStats' documented 11s default settle so pooled backends flush pg_stat_user_tables (docs/performance.md).
+      SKILJ_BENCH_STATS_SETTLE_MS: undefined,
+    });
+    assertRecordedOk(allRes, 'inbound_throughput (unset SKILJ_BENCH_KINDS)');
+    const allRecords = parseRecords(readFileSync(allRecord, 'utf8'));
+    const allExpected = [
+      'external/1p', 'external/8p',
+      'external-batch/1p', 'external-batch/8p',
+      'trigger/1p', 'trigger/8p',
+    ];
+    assert.deepEqual(
+      validateRun(allRecords, {
+        benchmark: 'inbound_throughput',
+        scenarios: allExpected,
+        rounds: 1,
+      }),
+      [],
+    );
+    const allScenarios = allRecords.filter(r => r.kind === 'scenario');
+    assert.deepEqual(allScenarios.map(r => r.scenario), allExpected);
+    for (const r of allScenarios) {
+      assert.equal(r.benchmark, 'inbound_throughput');
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.unit, 'message');
+      assert.equal(r.operations, 80);
+      assert.equal(r.expected_operations, 80);
+      assert.equal(r.samples_us.length, 80);
+      assert.equal(r.slowdown_us, 5000);
+      assert.equal(r.server?.appended_events, 80, `${r.scenario} server.appended_events`);
+      if (r.scenario.startsWith('external-batch/')) {
+        assert.equal(r.settings?.batch_size, 10, `${r.scenario} settings.batch_size`);
+      } else {
+        assert.equal('batch_size' in (r.settings ?? {}), false, `${r.scenario} must omit settings.batch_size`);
+      }
+      if (r.scenario === 'external-batch/1p') {
+        assert.ok(r.elapsed_us >= 8 * 4500, `external-batch/1p elapsed_us ${r.elapsed_us} < ${8 * 4500}`);
+      } else if (r.scenario === 'external-batch/8p') {
+        assert.ok(r.elapsed_us >= 4500, `external-batch/8p elapsed_us ${r.elapsed_us} < 4500`);
+      }
+    }
+    const allComplete = allRecords.find(r => r.kind === 'complete');
+    assert.equal(allComplete.benchmark_version, 1);
+    assert.ok(
+      typeof allComplete.environment?.postgres?.server_version === 'string'
+        && allComplete.environment.postgres.server_version.length > 0,
+      'inbound_throughput complete record must report non-empty environment.postgres.server_version',
+    );
+
+    assert.ok(compareMod.BINARY, 'BINARY must be exported');
+    assert.ok(BENCHMARKS.inbound_batch, 'BENCHMARKS.inbound_batch must exist');
+
+    // inbound_batch preset emits only external-batch/1p and external-batch/8p.
+    const batchRecord = join(dir, 'inbound_batch.jsonl');
+    const batchRes = runLiveBench('skilj', 'inbound_throughput', {
+      ...BENCHMARKS.inbound_batch.env,
+      SKILJ_BENCH_RECORD: batchRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_MESSAGES: '80',
+      SKILJ_BENCH_BATCH: '10',
+    });
+    assertRecordedOk(batchRes, 'inbound_batch');
+    const batchRecords = parseRecords(readFileSync(batchRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(batchRecords, {
+        benchmark: 'inbound_batch',
+        recordBenchmark: compareMod.BINARY.inbound_batch,
+        scenarios: BENCHMARKS.inbound_batch.scenarios,
+        rounds: 1,
+      }),
+      [],
+    );
+    for (const r of batchRecords.filter(rec => rec.kind === 'scenario')) {
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.operations, 80);
+      assert.equal(r.settings?.batch_size, 10);
+    }
+
+    // inbound_throughput preset omits external-batch.
+    const baseRecord = join(dir, 'inbound_base.jsonl');
+    const baseRes = runLiveBench('skilj', 'inbound_throughput', {
+      ...BENCHMARKS.inbound_throughput.env,
+      SKILJ_BENCH_RECORD: baseRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_MESSAGES: '80',
+      SKILJ_BENCH_BATCH: undefined,
+    });
+    assertRecordedOk(baseRes, 'inbound_throughput (preset)');
+    const baseRecords = parseRecords(readFileSync(baseRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(baseRecords, {
+        benchmark: 'inbound_throughput',
+        recordBenchmark: compareMod.BINARY.inbound_throughput,
+        scenarios: BENCHMARKS.inbound_throughput.scenarios,
+        rounds: 1,
+      }),
+      [],
+    );
+    assert.ok(baseRecords.filter(rec => rec.kind === 'scenario').every(r => !r.scenario.startsWith('external-batch/')));
+    for (const r of baseRecords.filter(rec => rec.kind === 'scenario')) {
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.operations, 80);
+    }
+
+    // Non-divisible message count and batch size fail up front before connecting to Postgres.
+    const badMessages = runLiveBench('skilj', 'inbound_throughput', {
+      SKILJ_BENCH_RECORD: join(dir, 'inbound_bad_messages.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_KINDS: 'external-batch',
+      SKILJ_BENCH_MESSAGES: '81',
+      SKILJ_BENCH_BATCH: '10',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(badMessages.status, 0,
+      'inbound_throughput must exit non-zero when SKILJ_BENCH_MESSAGES is not divisible by PARTITIONS');
+    assert.match(
+      `${badMessages.stdout}\n${badMessages.stderr}`,
+      /must be a positive multiple of 8/,
+      'inbound_throughput must report non-divisible SKILJ_BENCH_MESSAGES clearly',
+    );
+
+    const badBatch = runLiveBench('skilj', 'inbound_throughput', {
+      SKILJ_BENCH_RECORD: join(dir, 'inbound_bad_batch.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_KINDS: 'external-batch',
+      SKILJ_BENCH_MESSAGES: '80',
+      SKILJ_BENCH_BATCH: '100',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(badBatch.status, 0,
+      'inbound_throughput must exit non-zero when SKILJ_BENCH_BATCH does not divide per-partition messages');
+    assert.match(
+      `${badBatch.stdout}\n${badBatch.stderr}`,
+      /must divide per-partition messages/,
+      'inbound_throughput must report non-divisible SKILJ_BENCH_BATCH clearly',
+    );
+
+    // SKILJ_BENCH_REQUIRE_DURABLE=1 refuses to skip when Postgres is unreachable.
+    const durableFail = runLiveBench('skilj', 'inbound_throughput', {
+      SKILJ_BENCH_RECORD: join(dir, 'inbound_durable_panic.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+      SKILJ_BENCH_REQUIRE_DURABLE: '1',
+    });
+    assert.notEqual(durableFail.status, 0,
+      'inbound_throughput must exit non-zero when SKILJ_BENCH_REQUIRE_DURABLE=1 and database is unreachable');
+    // skilj_test_support::database_url prints `skipping:` before returning None, so assert the durable panic directly.
+    assert.match(
+      `${durableFail.stdout}\n${durableFail.stderr}`,
+      /durable benchmark requires a working database; it cannot skip/,
+      'inbound_throughput must panic on durable refusal instead of returning early',
+    );
+  });
+
+  test('live command_options part 3: real binary records spread-idem, spread-blind, and spread-sync in isolated contexts plus batch idempotencyKey and untouched primary setup', t => {
+    assert.ok(compareMod.BINARY, 'BINARY must be exported');
+    assert.ok(BENCHMARKS.command_options, 'BENCHMARKS.command_options must exist');
+    const dir = mkdtempSync(join(tmpdir(), 'skilj-live-277-3-cmd-opts-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    // command_options preset exercises isolated blind and sync contexts with active-schema ServerStats.
+    const optsRecord = join(dir, 'command_options.jsonl');
+    const optsRes = runLiveBench('skilj', 'command_throughput', {
+      ...BENCHMARKS.command_options.env,
+      SKILJ_BENCH_BATCH: undefined,
+      SKILJ_BENCH_RECORD: optsRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_COMMANDS: '16',
+      SKILJ_BENCH_SLOWDOWN_US: '2000',
+      SKILJ_BENCH_SERVER_STATS: '1',
+      // Use ServerStats' documented 11s default settle so pooled backends flush pg_stat_user_tables (docs/performance.md).
+      SKILJ_BENCH_STATS_SETTLE_MS: undefined,
+    });
+    assertRecordedOk(optsRes, 'command_options');
+    const optsRecords = parseRecords(readFileSync(optsRecord, 'utf8'));
+    const optsExpected = ['spread-idem/8w', 'spread-blind/8w', 'spread-sync/8w'];
+    assert.deepEqual(
+      validateRun(optsRecords, {
+        benchmark: 'command_options',
+        recordBenchmark: compareMod.BINARY.command_options,
+        scenarios: optsExpected,
+        rounds: 1,
+      }),
+      [],
+    );
+    const optsScenarios = optsRecords.filter(r => r.kind === 'scenario');
+    assert.deepEqual(optsScenarios.map(r => r.scenario), optsExpected);
+    for (const r of optsScenarios) {
+      assert.equal(r.benchmark, 'command_throughput');
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.unit, 'command');
+      assert.equal(r.operations, 16);
+      assert.equal(r.expected_operations, 16);
+      assert.equal(r.samples_us.length, 16);
+      assert.ok(r.elapsed_us > 0, `${r.scenario} elapsed_us=${r.elapsed_us} <= 0`);
+      assert.equal(r.slowdown_us, 2000);
+      assert.equal(r.server?.appended_events, 16, `${r.scenario} server.appended_events`);
+    }
+    const optsComplete = optsRecords.find(r => r.kind === 'complete');
+    assert.equal(optsComplete.benchmark, 'command_throughput');
+    assert.equal(optsComplete.benchmark_version, 1);
+    assert.ok(
+      typeof optsComplete.environment?.postgres?.server_version === 'string'
+        && optsComplete.environment.postgres.server_version.length > 0,
+      'command_options complete record must report non-empty environment.postgres.server_version',
+    );
+
+    // Batch idempotencyKey path on spread-idem.
+    const batchRecord = join(dir, 'spread_idem_batch.jsonl');
+    const batchRes = runLiveBench('skilj', 'command_throughput', {
+      SKILJ_BENCH_WORKLOADS: 'spread-idem',
+      SKILJ_BENCH_WORKERS: '0',
+      SKILJ_BENCH_BATCH: '4',
+      SKILJ_BENCH_RECORD: batchRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_COMMANDS: '16',
+    });
+    assertRecordedOk(batchRes, 'spread-idem batch 4');
+    const batchRecords = parseRecords(readFileSync(batchRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(batchRecords, {
+        benchmark: 'command_throughput',
+        scenarios: ['spread-idem/1w/4c', 'spread-idem/8w/4c'],
+        rounds: 1,
+      }),
+      [],
+    );
+    for (const r of batchRecords.filter(rec => rec.kind === 'scenario')) {
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.operations, 16);
+      assert.equal(r.expected_operations, 16);
+      assert.equal(r.settings?.commands_per_call, 4);
+      assert.equal(r.settings?.workload, 'spread-idem');
+    }
+
+    // Primary command_throughput preset remains intact at benchmark_version 1.
+    const primaryRecord = join(dir, 'command_throughput_primary.jsonl');
+    const primaryRes = runLiveBench('skilj', 'command_throughput', {
+      ...BENCHMARKS.command_throughput.env,
+      SKILJ_BENCH_BATCH: undefined,
+      SKILJ_BENCH_RECORD: primaryRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_COMMANDS: '16',
+    });
+    assertRecordedOk(primaryRes, 'command_throughput (primary)');
+    const primaryRecords = parseRecords(readFileSync(primaryRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(primaryRecords, {
+        benchmark: 'command_throughput',
+        recordBenchmark: compareMod.BINARY.command_throughput,
+        scenarios: ['spread/8w', 'ind-hot/8w', 'hot/8w', 'hot-snap/8w'],
+        rounds: 1,
+      }),
+      [],
+    );
+    for (const r of primaryRecords.filter(rec => rec.kind === 'scenario')) {
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.operations, 16);
     }
   });
 }

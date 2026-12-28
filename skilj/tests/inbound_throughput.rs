@@ -8,6 +8,8 @@
 //!
 //! It answers "how fast can a broker bridge feed skilj?" the way the
 //! bridges call it today: `POST /v1/events/external` (with `dedupe`) and
+//! `POST /v1/events/external/batch` (uniform batches with
+//! `stopAtFirstFailure: true` and per-item `dedupe`), and
 //! `POST /v1/commands/trigger` (with an `Idempotency-Key`), each awaited
 //! before the next is sent - one message in flight per consumer - and
 //! then with one message in flight per *partition* across several
@@ -16,8 +18,21 @@
 //! partition's messages in order; so does `decide()` for commands). The
 //! requests go through `Skilj::rest_router()` in-process, so there is no
 //! network latency: a real bridge is slower per message, which only makes
-//! one-in-flight cost more. See docs/architecture.md §172 for the numbers
-//! and what was concluded from them.
+//! one-in-flight cost more. See docs/architecture.md §172 and §285 for
+//! the numbers and what was concluded from them.
+//!
+//! `SKILJ_BENCH_MESSAGES` overrides the default message count per scenario
+//! (400; must be a positive multiple of `PARTITIONS` so 1p and 8p record the
+//! same message count), `SKILJ_BENCH_BATCH` sets the uniform batch size for
+//! `external-batch` (default 10, up to
+//! `skilj_core::command_batcher::DEFAULT_MAX_ITEMS_PER_BATCH`, and must
+//! divide `SKILJ_BENCH_MESSAGES / PARTITIONS` when `external-batch` is
+//! selected),
+//! `SKILJ_BENCH_KINDS` selects a comma-separated subset of
+//! `external,external-batch,trigger` (defaulting to all three when unset),
+//! and `SKILJ_BENCH_REQUIRE_DURABLE=1` refuses skipped database setup and
+//! requires `fsync`, `synchronous_commit`, and `full_page_writes` to be
+//! on.
 //!
 //! `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS` and
 //! `SKILJ_BENCH_SLOWDOWN_US` are `skilj_test_support::bench`'s
@@ -45,14 +60,55 @@ use skilj_test_support::bench;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
-/// Messages per scenario.
+/// Default messages per scenario, unless `SKILJ_BENCH_MESSAGES` overrides it.
 const MESSAGES: usize = 400;
+/// Default uniform batch size for `external-batch`, unless `SKILJ_BENCH_BATCH` overrides it.
+const DEFAULT_BATCH: usize = 10;
 /// Partitions in the concurrent scenarios.
 const PARTITIONS: usize = 8;
 
 /// Raised when what a scenario measures changes, so
 /// `scripts/bench/compare.mjs` stops comparing it with an older commit's.
 const BENCH_VERSION: u32 = 1;
+
+/// Reads a whole-number environment setting, or returns `default` when unset.
+fn env_setting(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.parse().unwrap_or_else(|_| panic!("{name}={value:?}")))
+        .unwrap_or(default)
+}
+
+/// Parses `SKILJ_BENCH_KINDS`, defaulting to all three kinds when unset.
+fn selected_kinds() -> Vec<Kind> {
+    let raw = match std::env::var("SKILJ_BENCH_KINDS") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => {
+            return vec![Kind::External, Kind::ExternalBatch, Kind::Trigger]
+        }
+        Err(err) => panic!("SKILJ_BENCH_KINDS: {err}"),
+    };
+    let mut requested = Vec::new();
+    for token in raw.split(',') {
+        let kind = match token {
+            "external" => Kind::External,
+            "external-batch" => Kind::ExternalBatch,
+            "trigger" => Kind::Trigger,
+            other => panic!("invalid SKILJ_BENCH_KINDS entry {other:?} in {raw:?}"),
+        };
+        if !requested.contains(&kind) {
+            requested.push(kind);
+        }
+    }
+    assert!(
+        !requested.is_empty(),
+        "SKILJ_BENCH_KINDS must select at least one kind"
+    );
+    [Kind::External, Kind::ExternalBatch, Kind::Trigger]
+        .into_iter()
+        .filter(|kind| requested.contains(kind))
+        .collect()
+}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct OrderPlacedPayload {
@@ -229,10 +285,29 @@ async fn setup(database_url: String, pool: &Pool) -> Setup {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     External,
+    ExternalBatch,
     Trigger,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::External => "external",
+            Kind::ExternalBatch => "external-batch",
+            Kind::Trigger => "trigger",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Kind::External => "external event",
+            Kind::ExternalBatch => "external event batch",
+            Kind::Trigger => "command trigger",
+        }
+    }
 }
 
 /// Sends one message the way a bridge does and returns its latency.
@@ -249,6 +324,7 @@ async fn send(setup: &Setup, kind: Kind, partition: usize, offset: usize, run: &
             }),
             None,
         ),
+        Kind::ExternalBatch => unreachable!("external-batch uses send_external_batch"),
         Kind::Trigger => (
             "/v1/commands/trigger",
             &setup.command_credential,
@@ -279,9 +355,68 @@ async fn send(setup: &Setup, kind: Kind, partition: usize, offset: usize, run: &
     started.elapsed()
 }
 
-/// `MESSAGES` messages over `partitions` partitions, one in flight per
-/// partition. Prints throughput and latency percentiles, and records them
-/// in `round` (`None`: the warm-up, not recorded).
+/// Sends a uniform batch of external events with `stopAtFirstFailure: true`
+/// and per-item `dedupe` cursors, returning the batch request's latency.
+async fn send_external_batch(
+    setup: &Setup,
+    partition: usize,
+    offsets: &[usize],
+    run: &str,
+) -> Duration {
+    let events: Vec<_> = offsets
+        .iter()
+        .map(|offset| {
+            let order_id = format!("{run}-{partition}-{offset}");
+            serde_json::json!({
+                "payload": { "order_id": order_id },
+                "sourceContent": format!("kafka:{run}:{partition}:{offset}"),
+                "dedupe": { "partitionKey": format!("{run}:{partition}"), "sequence": offset },
+            })
+        })
+        .collect();
+    let body = serde_json::json!({
+        "events": events,
+        "stopAtFirstFailure": true,
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/events/external/batch")
+        .header(
+            "authorization",
+            format!("Bearer {}", setup.external_credential),
+        )
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let started = Instant::now();
+    // `SKILJ_BENCH_SLOWDOWN_US`: a known delay a comparison must show, once per HTTP request.
+    bench::slowdown().await;
+    let response = setup.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "/v1/events/external/batch: {status} {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let outcomes = body["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), offsets.len(), "{body}");
+    for outcome in outcomes {
+        assert!(outcome["error"].is_null(), "{outcome}");
+        assert_eq!(outcome["redelivered"], false, "{outcome}");
+    }
+    started.elapsed()
+}
+
+/// `messages` messages over `partitions` partitions, one request in flight
+/// per partition. Prints throughput and latency percentiles, and records
+/// them in `round` (`None`: the warm-up, not recorded).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "benchmark scenario runner passes configuration directly without extra wrapper struct"
+)]
 async fn scenario(
     recorder: &bench::Recorder,
     round: Option<usize>,
@@ -289,10 +424,12 @@ async fn scenario(
     server: Option<&bench::ServerStats>,
     kind: Kind,
     partitions: usize,
+    messages: usize,
+    batch: usize,
     label: &str,
 ) {
     let run = generate_token_id();
-    let per_partition = MESSAGES / partitions;
+    let per_partition = messages / partitions;
     let server_begin = match (server, round) {
         (Some(server), Some(_)) => Some(server.begin(vec![setup.schema.clone()]).await),
         _ => None,
@@ -302,8 +439,16 @@ async fn scenario(
         let run = run.clone();
         async move {
             let mut latencies = Vec::with_capacity(per_partition);
-            for offset in 0..per_partition {
-                latencies.push(send(setup, kind, partition, offset, &run).await);
+            if kind == Kind::ExternalBatch {
+                let offsets: Vec<usize> = (0..per_partition).collect();
+                for chunk in offsets.chunks(batch) {
+                    let latency = send_external_batch(setup, partition, chunk, &run).await;
+                    latencies.extend(std::iter::repeat_n(latency, chunk.len()));
+                }
+            } else {
+                for offset in 0..per_partition {
+                    latencies.push(send(setup, kind, partition, offset, &run).await);
+                }
             }
             latencies
         }
@@ -327,24 +472,23 @@ async fn scenario(
         pct(0.99).as_secs_f64() * 1000.0,
     );
     if let Some(round) = round {
-        let kind = match kind {
-            Kind::External => "external",
-            Kind::Trigger => "trigger",
-        };
+        let mut settings = serde_json::json!({
+            "kind": kind.name(),
+            "partitions": partitions,
+            "messages": messages,
+        });
+        if kind == Kind::ExternalBatch {
+            settings["batch_size"] = serde_json::json!(batch);
+        }
         recorder.scenario(bench::Scenario {
-            name: format!("{kind}/{partitions}p"),
+            name: format!("{}/{partitions}p", kind.name()),
             round,
             unit: "message",
             operations: latencies.len(),
             expected_operations: per_partition * partitions,
             elapsed,
             samples: &latencies,
-            settings: serde_json::json!({
-                "kind": kind,
-                "partitions": partitions,
-                "messages": MESSAGES,
-            })
-            .to_string(),
+            settings: settings.to_string(),
             extra: server
                 .map(|server| ("server", server))
                 .into_iter()
@@ -358,24 +502,70 @@ async fn scenario(
 fn inbound_throughput() {
     let recorder = bench::Recorder::from_env("inbound_throughput", BENCH_VERSION);
     let recorder = &recorder;
+    let kinds = selected_kinds();
+    let messages = env_setting("SKILJ_BENCH_MESSAGES", MESSAGES);
+    assert!(
+        messages >= PARTITIONS && messages.is_multiple_of(PARTITIONS),
+        "SKILJ_BENCH_MESSAGES ({messages}) must be a positive multiple of {PARTITIONS} so 1p and {PARTITIONS}p record the same message count"
+    );
+    let batch = env_setting("SKILJ_BENCH_BATCH", DEFAULT_BATCH);
+    let max_batch = skilj_core::command_batcher::DEFAULT_MAX_ITEMS_PER_BATCH;
+    assert!(
+        (1..=max_batch).contains(&batch),
+        "SKILJ_BENCH_BATCH={batch} must be in 1..={max_batch}"
+    );
+    let per_partition = messages / PARTITIONS;
+    if kinds.contains(&Kind::ExternalBatch) {
+        assert!(
+            per_partition.is_multiple_of(batch),
+            "SKILJ_BENCH_BATCH ({batch}) must divide per-partition messages ({per_partition}) for uniform external-batch chunks"
+        );
+    }
     runtime().block_on(async {
         let Some(database_url) =
             skilj_test_support::database_url("skilj_inbound_throughput_bench").await
         else {
+            assert_ne!(
+                std::env::var("SKILJ_BENCH_REQUIRE_DURABLE").as_deref(),
+                Ok("1"),
+                "durable benchmark requires a working database; it cannot skip"
+            );
             recorder.skip("no test database");
             return;
         };
         let pool = db::connect(&database_url).await.unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&bench::postgres_settings(&pool).await).unwrap();
+        println!("Postgres settings: {settings}");
+        if std::env::var("SKILJ_BENCH_REQUIRE_DURABLE").as_deref() == Ok("1") {
+            for name in ["fsync", "synchronous_commit", "full_page_writes"] {
+                assert_eq!(
+                    settings[name], "on",
+                    "durable benchmark requires {name}=on"
+                );
+            }
+        }
         db::migrate(&pool).await.unwrap();
         let setup = setup(database_url, &pool).await;
         let server = bench::ServerStats::from_env(&pool).await;
         let server = server.as_ref();
 
         // Warm-up: caches, prepared statements, pool connections.
-        let warm_up =
-            |kind, label| scenario(recorder, None, &setup, None, kind, PARTITIONS, label);
-        warm_up(Kind::External, "(warm-up, external)").await;
-        warm_up(Kind::Trigger, "(warm-up, trigger)").await;
+        for &kind in &kinds {
+            let label = format!("(warm-up, {})", kind.name());
+            scenario(
+                recorder,
+                None,
+                &setup,
+                None,
+                kind,
+                PARTITIONS,
+                messages,
+                batch,
+                &label,
+            )
+            .await;
+        }
         // Its statistics flushed before the first recorded scenario begins.
         if let Some(server) = server {
             server.settle().await;
@@ -383,20 +573,43 @@ fn inbound_throughput() {
 
         let rounds = bench::rounds(2);
         for round in 1..=rounds {
-            println!("--- round {round} ({MESSAGES} messages each) ---");
+            println!("--- round {round} ({messages} messages each) ---");
             let measured = Some(round);
-            let label = format!("external event, {PARTITIONS} partitions in flight");
-            scenario(recorder, measured, &setup, server, Kind::External, 1, "external event, 1 in flight").await;
-            scenario(recorder, measured, &setup, server, Kind::External, PARTITIONS, &label).await;
-            let label = format!("command trigger, {PARTITIONS} partitions in flight");
-            scenario(recorder, measured, &setup, server, Kind::Trigger, 1, "command trigger, 1 in flight").await;
-            scenario(recorder, measured, &setup, server, Kind::Trigger, PARTITIONS, &label).await;
+            for &kind in &kinds {
+                let single_label = format!("{}, 1 in flight", kind.label());
+                scenario(
+                    recorder,
+                    measured,
+                    &setup,
+                    server,
+                    kind,
+                    1,
+                    messages,
+                    batch,
+                    &single_label,
+                )
+                .await;
+                let multi_label = format!("{}, {PARTITIONS} partitions in flight", kind.label());
+                scenario(
+                    recorder,
+                    measured,
+                    &setup,
+                    server,
+                    kind,
+                    PARTITIONS,
+                    messages,
+                    batch,
+                    &multi_label,
+                )
+                .await;
+            }
         }
         recorder.complete(serde_json::json!({
-            "postgres": serde_json::from_str::<serde_json::Value>(&bench::postgres_settings(&pool).await).unwrap(),
+            "postgres": settings,
             "rounds": rounds,
-            "warmup": "one unrecorded scenario per kind, 8 partitions",
-            "boundary": "in-process POST /v1/events/external and /v1/commands/trigger on Skilj::rest_router(), no network",
+            "warmup": "one unrecorded scenario per selected kind, 8 partitions",
+            "require_durable": std::env::var("SKILJ_BENCH_REQUIRE_DURABLE").as_deref() == Ok("1"),
+            "boundary": "in-process POST /v1/events/external, /v1/events/external/batch, and /v1/commands/trigger on Skilj::rest_router(), no network",
         }).to_string());
     });
 }

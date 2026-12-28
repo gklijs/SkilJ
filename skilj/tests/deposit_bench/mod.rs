@@ -12,7 +12,9 @@ use http_body_util::BodyExt;
 use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use skilj::{CommandType, EventType, Skilj, Snapshot};
+use skilj::{
+    BlindErasure, BlindIndexKey, BlindTag, CommandType, EventType, Projection, Skilj, Snapshot,
+};
 use skilj_core::access_control::{self, AccessLevel, Role, RoleAccessMapping, RoleStatus};
 use skilj_core::bootstrap::ContextCreator;
 use skilj_core::db::{self, Pool};
@@ -397,6 +399,303 @@ pub async fn setup_instances(database_url: String, pool: &Pool, instances: usize
     }
 }
 
+/// Isolated section-205 blind tag for `command_throughput.rs`'s `spread-blind`
+/// workload (no `SensitiveField` encryption and no `KeyService`).
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub struct BlindAccount;
+
+impl BlindTag for BlindAccount {
+    const TAG_KEY: &'static str = "account";
+    const ERASURE: BlindErasure = BlindErasure::Keep;
+}
+
+/// Event emitted by [`BlindDeposit`], tagged solely with [`BlindAccount`].
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub struct BlindDeposited;
+
+impl EventType for BlindDeposited {
+    type Payload = DepositedPayload;
+    const NAME: &'static str = "BlindDeposited";
+    fn tag_mappings() -> Vec<TagMapping> {
+        vec![TagMapping::blind::<BlindAccount>("account_id")]
+    }
+}
+
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub enum BlindAccountEvent {
+    BlindDeposited(DepositedPayload),
+}
+
+impl BoundedContextEvent for BlindAccountEvent {
+    fn try_from_event(event: &Event) -> Option<Result<Self, serde_json::Error>> {
+        match event.event_type.name.as_str() {
+            "BlindDeposited" => {
+                Some(serde_json::from_str(&event.payload).map(BlindAccountEvent::BlindDeposited))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Capped deposit command querying and emitting the [`BlindAccount`] blind tag
+/// in an isolated bounded context.
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub struct BlindDeposit;
+
+impl CommandType for BlindDeposit {
+    type Payload = DepositedPayload;
+    type Event = BlindAccountEvent;
+    const NAME: &'static str = "BlindDeposit";
+    fn rest_trigger_allowed() -> bool {
+        true
+    }
+    fn tag_mappings() -> Vec<TagMapping> {
+        vec![TagMapping::blind::<BlindAccount>("account_id")]
+    }
+    fn consistency_query() -> Vec<QueryItemMapping> {
+        vec![QueryItemMapping::tags(vec![TagMapping::blind::<
+            BlindAccount,
+        >("account_id")])]
+    }
+    fn decide(payload: &Self::Payload, matching_events: &[Self::Event]) -> CommandDecision {
+        let balance: i64 = matching_events
+            .iter()
+            .map(|event| match event {
+                BlindAccountEvent::BlindDeposited(d) => d.amount,
+            })
+            .sum();
+        if balance + payload.amount > i64::MAX / 2 {
+            return CommandDecision::Rejected {
+                reason: "balance cap".to_string(),
+                kind: "balance_cap".to_string(),
+            };
+        }
+        CommandDecision::Accepted {
+            events: vec![EventSpec {
+                event_type: BlindDeposited::NAME.to_string(),
+                payload: serde_json::json!({
+                    "account_id": payload.account_id,
+                    "amount": payload.amount,
+                }),
+            }],
+        }
+    }
+}
+
+/// Keyed per-account synchronous projection registered only in the isolated
+/// `spread-sync` bounded context.
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub struct SyncBalance;
+
+impl Projection for SyncBalance {
+    type State = BalanceState;
+    type Event = AccountEvent;
+    const NAME: &'static str = "SyncBalance";
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["Deposited"]
+    }
+    fn sync() -> bool {
+        true
+    }
+    fn keys(event: &Self::Event) -> Vec<String> {
+        match event {
+            AccountEvent::Deposited(d) => vec![d.account_id.clone()],
+            AccountEvent::Linked(_) => vec![],
+        }
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        if let AccountEvent::Deposited(d) = event {
+            state.balance += d.amount;
+        }
+    }
+}
+
+/// Isolated bounded-context setup used by `command_throughput.rs`'s
+/// `spread-blind` and `spread-sync` workloads so the primary `deposit_bench`
+/// context remains untouched.
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub struct AuxSetup {
+    pub bc_name: String,
+    pub skilj: Skilj,
+    pub router: axum::Router,
+    pub others: Vec<(Skilj, axum::Router)>,
+    pub credential: String,
+}
+
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+impl AuxSetup {
+    /// The router a caller numbered `worker` submits through, round-robin.
+    pub fn router_for(&self, worker: usize) -> &axum::Router {
+        match worker % (self.others.len() + 1) {
+            0 => &self.router,
+            n => &self.others[n - 1].1,
+        }
+    }
+
+    /// Shuts every instance down.
+    pub async fn shutdown(self) {
+        for (skilj, _) in self.others {
+            skilj.shutdown(Duration::from_secs(10)).await;
+        }
+        self.skilj.shutdown(Duration::from_secs(10)).await;
+    }
+}
+
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+async fn insert_aux_context(pool: &Pool, prefix: &str) -> (String, String, RoleAccessMapping) {
+    let subject = format!("subject_{}", generate_token_id());
+    let role = Role {
+        identity_subject_key: None,
+        id: generate_token_id(),
+        external_subject: subject.clone(),
+        name: "Reconciliation Role".to_string(),
+        superadmin: false,
+        status: RoleStatus::Active,
+        created_at: now(),
+        revoked_at: None,
+    };
+    db::insert_role(pool, &role).await.unwrap();
+    let bc_name = format!("{prefix}_{}", generate_token_id());
+    let bc = BoundedContext {
+        name: bc_name.clone(),
+        status: BoundedContextStatus::Active,
+        created_at: now(),
+        created_by: ContextCreator::SystemCreator,
+        template: None,
+    };
+    db::insert_bounded_context(pool, &bc).await.unwrap();
+    let mapping = RoleAccessMapping {
+        role,
+        bounded_context: bc,
+        level: AccessLevel::Admin,
+        can_read_sensitive: false,
+        scope: None,
+        capabilities: Default::default(),
+        delegable: Default::default(),
+        status: RoleStatus::Active,
+        created_at: now(),
+        revoked_at: None,
+    };
+    db::insert_role_access_mapping(pool, &mapping)
+        .await
+        .unwrap();
+    (subject, bc_name, mapping)
+}
+
+/// Sets up an isolated bounded context with [`BlindAccount`],
+/// [`BlindDeposited`], [`BlindDeposit`], and a `BlindIndexKey` (no
+/// `SensitiveField` encryption and no `KeyService`).
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub async fn setup_blind_instances(
+    database_url: String,
+    pool: &Pool,
+    instances: usize,
+) -> AuxSetup {
+    let (subject, bc_name, mapping) = insert_aux_context(pool, "accounts_blind").await;
+    let build = || async {
+        Skilj::builder(database_url.clone())
+            .pool_options(
+                skilj::default_pool_options()
+                    .max_connections(20)
+                    .test_before_acquire(
+                        std::env::var("SKILJ_BENCH_TEST_BEFORE_ACQUIRE").as_deref() == Ok("true"),
+                    ),
+            )
+            .bounded_context(bc_name.clone())
+            .blind_tag::<BlindAccount>()
+            .blind_index_key(BlindIndexKey::from_bytes([0x42; 32]))
+            .event_type::<BlindDeposited>()
+            .command_type::<BlindDeposit>()
+            .reconciliation_role(subject.clone())
+            .build()
+            .await
+            .unwrap()
+            .0
+    };
+    let skilj = build().await;
+    let mut others = Vec::new();
+    for _ in 1..instances.max(1) {
+        let other = build().await;
+        let router = other.rest_router();
+        others.push((other, router));
+    }
+    let command_type = db::get_command_type(pool, &bc_name, BlindDeposit::NAME)
+        .await
+        .unwrap()
+        .unwrap();
+    let token = access_control::create_command_token(
+        &mapping,
+        &command_type,
+        generate_token_id(),
+        generate_token_secret(),
+        None,
+        now(),
+    )
+    .unwrap();
+    db::insert_command_token(pool, &token).await.unwrap();
+    AuxSetup {
+        bc_name,
+        router: skilj.rest_router(),
+        skilj,
+        others,
+        credential: format!("{}.{}", token.id, token.secret),
+    }
+}
+
+/// Sets up an isolated bounded context with [`Deposited`], [`Deposit`], and
+/// the keyed synchronous [`SyncBalance`] projection.
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub async fn setup_sync_instances(database_url: String, pool: &Pool, instances: usize) -> AuxSetup {
+    let (subject, bc_name, mapping) = insert_aux_context(pool, "accounts_sync").await;
+    let build = || async {
+        Skilj::builder(database_url.clone())
+            .pool_options(
+                skilj::default_pool_options()
+                    .max_connections(20)
+                    .test_before_acquire(
+                        std::env::var("SKILJ_BENCH_TEST_BEFORE_ACQUIRE").as_deref() == Ok("true"),
+                    ),
+            )
+            .bounded_context(bc_name.clone())
+            .event_type::<Deposited>()
+            .command_type::<Deposit>()
+            .projection::<SyncBalance>()
+            .reconciliation_role(subject.clone())
+            .build()
+            .await
+            .unwrap()
+            .0
+    };
+    let skilj = build().await;
+    let mut others = Vec::new();
+    for _ in 1..instances.max(1) {
+        let other = build().await;
+        let router = other.rest_router();
+        others.push((other, router));
+    }
+    let command_type = db::get_command_type(pool, &bc_name, Deposit::NAME)
+        .await
+        .unwrap()
+        .unwrap();
+    let token = access_control::create_command_token(
+        &mapping,
+        &command_type,
+        generate_token_id(),
+        generate_token_secret(),
+        None,
+        now(),
+    )
+    .unwrap();
+    db::insert_command_token(pool, &token).await.unwrap();
+    AuxSetup {
+        bc_name,
+        router: skilj.rest_router(),
+        skilj,
+        others,
+        credential: format!("{}.{}", token.id, token.secret),
+    }
+}
+
 /// Submits one deposit and returns its latency.
 #[allow(dead_code, reason = "used by coresident_pgbench.rs only")]
 pub async fn deposit(setup: &Setup, account_id: &str) -> Duration {
@@ -419,8 +718,19 @@ pub async fn deposit_through(
     credential: &str,
     account_id: &str,
 ) -> Duration {
+    deposit_through_with_key(router, credential, account_id, None).await
+}
+
+/// [`deposit_through`] with an optional `Idempotency-Key` header.
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub async fn deposit_through_with_key(
+    router: &axum::Router,
+    credential: &str,
+    account_id: &str,
+    idempotency_key: Option<&str>,
+) -> Duration {
     let body = serde_json::json!({ "payload": { "account_id": account_id, "amount": 1 } });
-    command_through(router, credential, body).await
+    command_through_with_key(router, credential, body, idempotency_key).await
 }
 
 #[allow(dead_code, reason = "used by command_throughput.rs only")]
@@ -442,13 +752,24 @@ async fn command_through(
     credential: &str,
     body: serde_json::Value,
 ) -> Duration {
-    let request = Request::builder()
+    command_through_with_key(router, credential, body, None).await
+}
+
+async fn command_through_with_key(
+    router: &axum::Router,
+    credential: &str,
+    body: serde_json::Value,
+    idempotency_key: Option<&str>,
+) -> Duration {
+    let mut request = Request::builder()
         .method("POST")
         .uri("/v1/commands/trigger")
         .header("authorization", format!("Bearer {credential}"))
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
+        .header("content-type", "application/json");
+    if let Some(key) = idempotency_key {
+        request = request.header("Idempotency-Key", key);
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
     let started = Instant::now();
     // `SKILJ_BENCH_SLOWDOWN_US`: a known delay a comparison must show.
     skilj_test_support::bench::slowdown().await;
@@ -473,10 +794,35 @@ pub async fn deposit_batch_through(
     credential: &str,
     account_ids: &[String],
 ) -> Duration {
+    deposit_batch_through_with_keys(router, credential, account_ids, None).await
+}
+
+/// [`deposit_batch_through`] with optional per-item camelCase
+/// `idempotencyKey` values (matching `CommandTriggerBatchItem`).
+#[allow(dead_code, reason = "used by command_throughput.rs only")]
+pub async fn deposit_batch_through_with_keys(
+    router: &axum::Router,
+    credential: &str,
+    account_ids: &[String],
+    idempotency_keys: Option<&[String]>,
+) -> Duration {
+    if let Some(keys) = idempotency_keys {
+        assert_eq!(
+            keys.len(),
+            account_ids.len(),
+            "idempotency_keys length must match account_ids length"
+        );
+    }
     let commands: Vec<_> = account_ids
         .iter()
-        .map(|account_id| {
-            serde_json::json!({ "payload": { "account_id": account_id, "amount": 1 } })
+        .enumerate()
+        .map(|(i, account_id)| {
+            let mut item =
+                serde_json::json!({ "payload": { "account_id": account_id, "amount": 1 } });
+            if let Some(keys) = idempotency_keys {
+                item["idempotencyKey"] = serde_json::json!(keys[i]);
+            }
+            item
         })
         .collect();
     let request = Request::builder()
@@ -501,7 +847,9 @@ pub async fn deposit_batch_through(
         String::from_utf8_lossy(&bytes)
     );
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    for outcome in body["outcomes"].as_array().unwrap() {
+    let outcomes = body["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), account_ids.len(), "{body}");
+    for outcome in outcomes {
         assert_eq!(outcome["accepted"], true, "{outcome}");
     }
     started.elapsed()
