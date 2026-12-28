@@ -42,17 +42,30 @@ const write = record => appendFileSync(env.SKILJ_BENCH_RECORD, JSON.stringify({ 
 const nineteen = /pg19|:5419/.test(env.DATABASE_URL ?? '');
 const versionNum = env.FAKE_SERVER_VERSION_NUM ?? (nineteen ? '190000' : '180006');
 const lockPass = env.SKILJ_BENCH_LOCK_PASS === '1';
-const appends = ['command_throughput', 'inbound_throughput', 'peer_notify_bench'].includes(benchmark);
-const server = (scenario, ops = 50) => env.SKILJ_BENCH_SERVER_STATS !== '1' ? undefined : {
-  wal_bytes: 100000, wal: { records: 500, record_bytes: 60000, fpi_bytes: nineteen ? 30000 : 36000, combined_bytes: 96000 },
-  wal_error: null, fpi_share: nineteen ? 0.31 : 0.375, settle: 'idle', settle_ms: 11000, settle_wal_bytes: 128,
-  appended_events: appends ? ops : 0,
-  per_event: appends ? { wal_bytes: 2000, fpi_bytes: nineteen ? 600 : 720 } : null,
-  per_event_reason: appends ? null : 'no events appended', operations: ops,
-  per_operation: { wal_bytes: 2000, fpi_bytes: 600, heap_fetches: benchmark === 'tag_read_bench' ? 0 : 1.5 },
-  heap_fetches: 75, index_scans: 25, vacuums: 0, outside_activity: env.FAKE_OUTSIDE === scenario,
-  lock: lockPass && nineteen ? { transactionid: { waits: 12, wait_time_ms: 30.5 }, tuple: { waits: 1, wait_time_ms: 2 }, all: { waits: 13, wait_time_ms: 32.5 } } : null,
-  lock_reason: !lockPass ? 'not read: no lock pass' : nineteen ? null : 'not measured: no pg_stat_lock on 18.6',
+const server = (scenario, ops = 50) => {
+  if (env.SKILJ_BENCH_SERVER_STATS !== '1') return undefined;
+  const scenarioAppends = ['command_throughput', 'inbound_throughput', 'peer_notify_bench'].includes(benchmark)
+    || (benchmark === 'graphql_bench' && scenario.startsWith('submit-command/'))
+    || (benchmark === 'agent_bench' && scenario.startsWith('tools-call/'));
+  const readOnlyBench = (benchmark === 'graphql_bench' || benchmark === 'agent_bench') && !scenarioAppends;
+  const part5Bench = benchmark === 'graphql_bench' || benchmark === 'agent_bench';
+  const perEventWal = part5Bench ? 512 : 2000;
+  const perEventFpi = part5Bench ? (nineteen ? 128 : 192) : (nineteen ? 600 : 720);
+  return {
+    wal_bytes: readOnlyBench ? 0 : 100000,
+    wal: readOnlyBench
+      ? { records: 0, record_bytes: 0, fpi_bytes: 0, combined_bytes: 0 }
+      : { records: 500, record_bytes: 60000, fpi_bytes: nineteen ? 30000 : 36000, combined_bytes: 96000 },
+    wal_error: null, fpi_share: readOnlyBench ? 0 : (nineteen ? 0.31 : 0.375),
+    settle: 'idle', settle_ms: 11000, settle_wal_bytes: readOnlyBench ? 0 : 128,
+    appended_events: scenarioAppends ? ops : 0,
+    per_event: scenarioAppends ? { wal_bytes: perEventWal, fpi_bytes: perEventFpi } : null,
+    per_event_reason: scenarioAppends ? null : 'no events appended', operations: ops,
+    per_operation: { wal_bytes: readOnlyBench ? 0 : 2000, fpi_bytes: readOnlyBench ? 0 : 600, heap_fetches: benchmark === 'tag_read_bench' ? 0 : 1.5 },
+    heap_fetches: 75, index_scans: 25, vacuums: 0, outside_activity: env.FAKE_OUTSIDE === scenario,
+    lock: lockPass && nineteen ? { transactionid: { waits: 12, wait_time_ms: 30.5 }, tuple: { waits: 1, wait_time_ms: 2 }, all: { waits: 13, wait_time_ms: 32.5 } } : null,
+    lock_reason: !lockPass ? 'not read: no lock pass' : nineteen ? null : 'not measured: no pg_stat_lock on 18.6',
+  };
 };
 let scenarioItems;
 if (benchmark === 'command_throughput') {
@@ -163,6 +176,64 @@ if (benchmark === 'command_throughput') {
       commands,
     },
   }));
+} else if (benchmark === 'graphql_bench') {
+  const rawKinds = env.SKILJ_BENCH_KINDS;
+  const kinds = rawKinds !== undefined ? rawKinds.split(',') : ['submit-command', 'projection', 'entities'];
+  const allowed = new Set(['submit-command', 'projection', 'entities']);
+  if (kinds.length === 0 || kinds.some(k => !allowed.has(k)) || new Set(kinds).size !== kinds.length) {
+    console.error('invalid SKILJ_BENCH_KINDS: ' + rawKinds);
+    process.exit(101);
+  }
+  const requests = Number(env.SKILJ_BENCH_REQUESTS ?? 400);
+  if (!Number.isInteger(requests) || requests < 1 || requests % 8 !== 0) {
+    console.error('invalid SKILJ_BENCH_REQUESTS: ' + env.SKILJ_BENCH_REQUESTS);
+    process.exit(101);
+  }
+  const entitiesBatch = Number(env.SKILJ_BENCH_ENTITIES_BATCH ?? 8);
+  if (!Number.isInteger(entitiesBatch) || entitiesBatch < 1) {
+    console.error('invalid SKILJ_BENCH_ENTITIES_BATCH: ' + env.SKILJ_BENCH_ENTITIES_BATCH);
+    process.exit(101);
+  }
+  scenarioItems = [];
+  for (const kind of kinds) {
+    for (const callers of [1, 8]) {
+      const settings = { kind, callers, requests, contexts: 4, command_types: 32 };
+      if (kind === 'entities') settings.entities_batch = entitiesBatch;
+      if (kind === 'submit-command') settings.commands_called = Math.min(requests, 32);
+      scenarioItems.push({
+        name: kind + '/' + callers + 'c',
+        unit: 'request',
+        operations: requests,
+        settings,
+      });
+    }
+  }
+} else if (benchmark === 'agent_bench') {
+  const rawKinds = env.SKILJ_BENCH_KINDS;
+  const kinds = rawKinds !== undefined ? rawKinds.split(',') : ['tools-list', 'tools-call'];
+  const allowed = new Set(['tools-list', 'tools-call']);
+  if (kinds.length === 0 || kinds.some(k => !allowed.has(k)) || new Set(kinds).size !== kinds.length) {
+    console.error('invalid SKILJ_BENCH_KINDS: ' + rawKinds);
+    process.exit(101);
+  }
+  const requests = Number(env.SKILJ_BENCH_REQUESTS ?? 400);
+  if (!Number.isInteger(requests) || requests < 1 || requests % 8 !== 0) {
+    console.error('invalid SKILJ_BENCH_REQUESTS: ' + env.SKILJ_BENCH_REQUESTS);
+    process.exit(101);
+  }
+  scenarioItems = [];
+  for (const kind of kinds) {
+    for (const callers of [1, 8]) {
+      const settings = { kind, callers, requests, contexts: 4, tools: 32 };
+      if (kind === 'tools-call') settings.tools_called = Math.min(requests, 32);
+      scenarioItems.push({
+        name: kind + '/' + callers + 'c',
+        unit: 'request',
+        operations: requests,
+        settings,
+      });
+    }
+  }
 } else {
   scenarioItems = (env.FAKE_SCENARIOS ?? '').split(',').filter(Boolean).map(name => ({ name, settings: {} }));
 }
@@ -208,14 +279,15 @@ function fakeBinaries(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'fake-bench.mjs'), FAKE);
   const binaryMap = compareMod.BINARY ?? Object.fromEntries(Object.keys(BENCHMARKS).map(b => [b, b]));
-  const binaries = new Set(Object.values(binaryMap));
+  const binaries = new Set([...Object.values(binaryMap), 'graphql_bench', 'agent_bench']);
   // <side>/ for two commits, the directory itself for two servers.
   for (const side of ['baseline', 'candidate', '.']) {
     mkdirSync(join(dir, 'bin', side), { recursive: true });
     for (const binary of binaries) {
       const path = join(dir, 'bin', side, binary);
       if (binary === 'command_throughput' || binary === 'inbound_throughput'
-        || binary === 'projection_catch_up_throughput' || binary === 'peer_notify_bench') {
+        || binary === 'projection_catch_up_throughput' || binary === 'peer_notify_bench'
+        || binary === 'graphql_bench' || binary === 'agent_bench') {
         writeFileSync(path, `#!/usr/bin/env bash
 FAKE_BINARY=${binary} exec node ${join(dir, 'fake-bench.mjs')} "$@"
 `);
@@ -1746,18 +1818,393 @@ test('part 4 documentation covers scenarios, knobs, and opt-in presets', () => {
   }
 });
 
+// Issue #277 part 5: graphql_bench, agent_bench (--features mcp), and buildBinaries feature forwarding.
+
+test('opt-in part 5 presets and features: registers graphql_bench and agent_bench, pins DEFAULT_BENCHMARKS, and forwards deduplicated --features in buildBinaries', t => {
+  assert.ok(compareMod.BINARY, 'BINARY must be exported');
+  assert.equal(compareMod.BINARY.graphql_bench, 'graphql_bench');
+  assert.equal(compareMod.BINARY.agent_bench, 'agent_bench');
+
+  assert.equal(BENCHMARKS.graphql_bench?.package, 'skilj');
+  assert.equal(BENCHMARKS.graphql_bench?.test, 'graphql_bench');
+  assert.deepEqual(BENCHMARKS.graphql_bench?.env, {});
+  assert.equal(BENCHMARKS.graphql_bench?.features, undefined);
+  assert.deepEqual(BENCHMARKS.graphql_bench?.scenarios, [
+    'submit-command/1c', 'submit-command/8c',
+    'projection/1c', 'projection/8c',
+    'entities/1c', 'entities/8c',
+  ]);
+  assert.notEqual(BENCHMARKS.graphql_bench?.postgres, false);
+
+  assert.equal(BENCHMARKS.agent_bench?.package, 'skilj');
+  assert.equal(BENCHMARKS.agent_bench?.test, 'agent_bench');
+  assert.deepEqual(BENCHMARKS.agent_bench?.features, ['mcp']);
+  assert.deepEqual(BENCHMARKS.agent_bench?.env, {});
+  assert.deepEqual(BENCHMARKS.agent_bench?.scenarios, [
+    'tools-list/1c', 'tools-list/8c',
+    'tools-call/1c', 'tools-call/8c',
+  ]);
+  assert.notEqual(BENCHMARKS.agent_bench?.postgres, false);
+
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.servers,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
+
+  assert.equal(typeof compareMod.buildBinaries, 'function', 'buildBinaries must be exported');
+  const buildDir = mkdtempSync(join(tmpdir(), 'skilj-bench-build-part5-'));
+  t.after(() => rmSync(buildDir, { recursive: true, force: true }));
+  const builtGraphql = join(buildDir, 'built-graphql_bench');
+  const builtAgent = join(buildDir, 'built-agent_bench');
+  writeFileSync(builtGraphql, '#!/bin/sh\nexit 0\n');
+  writeFileSync(builtAgent, '#!/bin/sh\nexit 0\n');
+
+  const runBuild = (benchmarks, binSubdir) => {
+    const binDir = join(buildDir, binSubdir);
+    const cargoCalls = [];
+    const runner = (command, args) => {
+      cargoCalls.push([command, args]);
+      return [
+        JSON.stringify({ reason: 'compiler-artifact', target: { name: 'graphql_bench' }, executable: builtGraphql }),
+        JSON.stringify({ reason: 'compiler-artifact', target: { name: 'agent_bench' }, executable: builtAgent }),
+      ].join('\n') + '\n';
+    };
+    compareMod.buildBinaries(
+      buildDir,
+      `test-${binSubdir}`,
+      { benchmarks, targetDir: join(buildDir, 'target') },
+      binDir,
+      runner,
+    );
+    return { binDir, cargoCalls };
+  };
+
+  // graphql_bench alone must NOT pass --features.
+  const gqlOnly = runBuild(['graphql_bench'], 'bin-gql-only');
+  assert.equal(gqlOnly.cargoCalls.length, 1);
+  assert.equal(gqlOnly.cargoCalls[0][0], 'cargo');
+  assert.equal(gqlOnly.cargoCalls[0][1].includes('--features'), false,
+    `graphql_bench alone must not pass --features: ${gqlOnly.cargoCalls[0][1].join(' ')}`);
+  assert.equal(existsSync(join(gqlOnly.binDir, 'graphql_bench')), true);
+
+  // agent_bench alone passes --features mcp.
+  const agentOnly = runBuild(['agent_bench'], 'bin-agent-only');
+  assert.equal(agentOnly.cargoCalls.length, 1);
+  const agentArgs = agentOnly.cargoCalls[0][1];
+  const agentFeatIdx = agentArgs.indexOf('--features');
+  assert.ok(agentFeatIdx >= 0, `agent_bench must pass --features: ${agentArgs.join(' ')}`);
+  assert.equal(agentArgs[agentFeatIdx + 1], 'mcp');
+  assert.equal(existsSync(join(agentOnly.binDir, 'agent_bench')), true);
+
+  // Combined graphql_bench + agent_bench passes a single cargo invocation with --features mcp and both --test flags.
+  const combined = runBuild(['graphql_bench', 'agent_bench'], 'bin-combined');
+  assert.equal(combined.cargoCalls.length, 1);
+  const combinedArgs = combined.cargoCalls[0][1];
+  const featureFlags = [];
+  const testFlags = [];
+  for (let i = 0; i < combinedArgs.length - 1; i++) {
+    if (combinedArgs[i] === '--features') featureFlags.push(combinedArgs[i + 1]);
+    if (combinedArgs[i] === '--test') testFlags.push(combinedArgs[i + 1]);
+  }
+  assert.deepEqual(featureFlags, ['mcp']);
+  assert.deepEqual(testFlags, ['graphql_bench', 'agent_bench']);
+  assert.ok(combinedArgs.indexOf('--features') < combinedArgs.indexOf('--test'),
+    '--features must precede --test');
+  assert.equal(existsSync(join(combined.binDir, 'graphql_bench')), true);
+  assert.equal(existsSync(join(combined.binDir, 'agent_bench')), true);
+
+  // Duplicate feature entries across two benchmarks of the same package deduplicate to --features mcp.
+  BENCHMARKS.__test_mcp_dup = {
+    package: 'skilj',
+    test: 'agent_bench',
+    features: ['mcp'],
+    env: {},
+    scenarios: BENCHMARKS.agent_bench.scenarios,
+  };
+  compareMod.BINARY.__test_mcp_dup = 'agent_bench';
+  try {
+    const dupBuild = runBuild(['graphql_bench', 'agent_bench', '__test_mcp_dup'], 'bin-dedup');
+    assert.equal(dupBuild.cargoCalls.length, 1);
+    const dupArgs = dupBuild.cargoCalls[0][1];
+    const dupFeatures = [];
+    for (let i = 0; i < dupArgs.length - 1; i++) {
+      if (dupArgs[i] === '--features') dupFeatures.push(dupArgs[i + 1]);
+    }
+    assert.deepEqual(dupFeatures, ['mcp']);
+  } finally {
+    delete BENCHMARKS.__test_mcp_dup;
+    delete compareMod.BINARY.__test_mcp_dup;
+  }
+});
+
+test('opt-in part 5 matrix: graphql_bench and agent_bench fake-binary filters, refusals, commits and servers with ServerStats', t => {
+  assert.ok(compareMod.BINARY, 'BINARY must be exported');
+  assert.ok(BENCHMARKS.graphql_bench, 'BENCHMARKS.graphql_bench must exist');
+  assert.ok(BENCHMARKS.agent_bench, 'BENCHMARKS.agent_bench must exist');
+
+  const dir = fakeBinaries(t);
+  const gqlBin = join(dir, 'bin', 'baseline', 'graphql_bench');
+  const agentBin = join(dir, 'bin', 'baseline', 'agent_bench');
+  assert.equal(existsSync(gqlBin), true);
+  assert.equal(existsSync(agentBin), true);
+
+  // Unset SKILJ_BENCH_KINDS on graphql_bench emits all 6 scenarios with exact settings.
+  const gqlAllRecord = join(dir, 'gql-all.jsonl');
+  const gqlAllEnv = { ...process.env, SKILJ_BENCH_RECORD: gqlAllRecord, SKILJ_BENCH_ROUNDS: '1' };
+  delete gqlAllEnv.SKILJ_BENCH_KINDS;
+  delete gqlAllEnv.SKILJ_BENCH_REQUESTS;
+  delete gqlAllEnv.SKILJ_BENCH_ENTITIES_BATCH;
+  const gqlAllRes = spawnSync(gqlBin, [], { encoding: 'utf8', env: gqlAllEnv });
+  assert.equal(gqlAllRes.status, 0, gqlAllRes.stderr);
+  const gqlAllRecords = parseRecords(readFileSync(gqlAllRecord, 'utf8'));
+  assert.deepEqual(
+    validateRun(gqlAllRecords, {
+      benchmark: 'graphql_bench',
+      recordBenchmark: 'graphql_bench',
+      scenarios: BENCHMARKS.graphql_bench.scenarios,
+      rounds: 1,
+    }),
+    [],
+  );
+  for (const r of gqlAllRecords.filter(rec => rec.kind === 'scenario')) {
+    assert.equal(r.benchmark_version, 1);
+    assert.equal(r.unit, 'request');
+    assert.equal(r.operations, 400);
+    assert.equal(r.settings.contexts, 4);
+    assert.equal(r.settings.command_types, 32);
+    assert.equal(r.settings.requests, 400);
+    if (r.scenario.startsWith('entities/')) {
+      assert.equal(r.settings.entities_batch, 8);
+    } else {
+      assert.equal('entities_batch' in r.settings, false);
+    }
+  }
+
+  // Filtered graphql_bench run.
+  const gqlEntRecord = join(dir, 'gql-entities.jsonl');
+  const gqlEntRes = spawnSync(gqlBin, [], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      SKILJ_BENCH_RECORD: gqlEntRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_KINDS: 'entities',
+      SKILJ_BENCH_REQUESTS: '16',
+      SKILJ_BENCH_ENTITIES_BATCH: '4',
+    },
+  });
+  assert.equal(gqlEntRes.status, 0, gqlEntRes.stderr);
+  const gqlEntRecords = parseRecords(readFileSync(gqlEntRecord, 'utf8'));
+  assert.deepEqual(
+    gqlEntRecords.filter(r => r.kind === 'scenario').map(r => r.scenario),
+    ['entities/1c', 'entities/8c'],
+  );
+  for (const r of gqlEntRecords.filter(rec => rec.kind === 'scenario')) {
+    assert.equal(r.operations, 16);
+    assert.equal(r.settings.entities_batch, 4);
+  }
+
+  // Invalid env refusals for graphql_bench.
+  for (const badEnv of [
+    { SKILJ_BENCH_KINDS: '' },
+    { SKILJ_BENCH_KINDS: 'bogus' },
+    { SKILJ_BENCH_KINDS: 'projection,projection' },
+    { SKILJ_BENCH_REQUESTS: '0' },
+    { SKILJ_BENCH_REQUESTS: '17' },
+    { SKILJ_BENCH_ENTITIES_BATCH: '0' },
+  ]) {
+    const res = spawnSync(gqlBin, [], {
+      encoding: 'utf8',
+      env: { ...process.env, SKILJ_BENCH_RECORD: join(dir, 'gql-bad.jsonl'), SKILJ_BENCH_ROUNDS: '1', ...badEnv },
+    });
+    assert.notEqual(res.status, 0, `graphql_bench must refuse ${JSON.stringify(badEnv)}`);
+  }
+
+  // Unset SKILJ_BENCH_KINDS on agent_bench emits all 4 scenarios with exact settings.
+  const agentAllRecord = join(dir, 'agent-all.jsonl');
+  const agentAllEnv = { ...process.env, SKILJ_BENCH_RECORD: agentAllRecord, SKILJ_BENCH_ROUNDS: '1' };
+  delete agentAllEnv.SKILJ_BENCH_KINDS;
+  delete agentAllEnv.SKILJ_BENCH_REQUESTS;
+  const agentAllRes = spawnSync(agentBin, [], { encoding: 'utf8', env: agentAllEnv });
+  assert.equal(agentAllRes.status, 0, agentAllRes.stderr);
+  const agentAllRecords = parseRecords(readFileSync(agentAllRecord, 'utf8'));
+  assert.deepEqual(
+    validateRun(agentAllRecords, {
+      benchmark: 'agent_bench',
+      recordBenchmark: 'agent_bench',
+      scenarios: BENCHMARKS.agent_bench.scenarios,
+      rounds: 1,
+    }),
+    [],
+  );
+  for (const r of agentAllRecords.filter(rec => rec.kind === 'scenario')) {
+    assert.equal(r.benchmark_version, 1);
+    assert.equal(r.unit, 'request');
+    assert.equal(r.operations, 400);
+    assert.equal(r.settings.contexts, 4);
+    assert.equal(r.settings.tools, 32);
+    assert.equal(r.settings.requests, 400);
+  }
+
+  // Invalid env refusals for agent_bench.
+  for (const badEnv of [
+    { SKILJ_BENCH_KINDS: '' },
+    { SKILJ_BENCH_KINDS: 'bogus' },
+    { SKILJ_BENCH_KINDS: 'tools-list,tools-list' },
+    { SKILJ_BENCH_REQUESTS: '0' },
+    { SKILJ_BENCH_REQUESTS: '17' },
+  ]) {
+    const res = spawnSync(agentBin, [], {
+      encoding: 'utf8',
+      env: { ...process.env, SKILJ_BENCH_RECORD: join(dir, 'agent-bad.jsonl'), SKILJ_BENCH_ROUNDS: '1', ...badEnv },
+    });
+    assert.notEqual(res.status, 0, `agent_bench must refuse ${JSON.stringify(badEnv)}`);
+  }
+
+  // Individual commits runs.
+  for (const bench of ['graphql_bench', 'agent_bench']) {
+    const single = compareRun(dir, ['--trials', '1', '--rounds', '1', '--benchmarks', bench]);
+    assert.equal(single.status, 0, single.stderr);
+    assert.equal(single.summary.status, 'ok');
+    assert.deepEqual(single.summary.benchmarks.map(b => b.benchmark), [bench]);
+    assert.deepEqual(single.summary.benchmarks[0].scenarios.map(s => s.scenario), BENCHMARKS[bench].scenarios);
+  }
+
+  // Combined commits run across 3 trials.
+  const combined = compareRun(dir, ['--trials', '3', '--rounds', '1', '--benchmarks', 'graphql_bench,agent_bench']);
+  assert.equal(combined.status, 0, combined.stderr);
+  assert.equal(combined.summary.status, 'ok');
+  assert.deepEqual(combined.summary.benchmarks.map(b => b.benchmark), ['graphql_bench', 'agent_bench']);
+  for (const bench of ['graphql_bench', 'agent_bench']) {
+    const summaryBench = combined.summary.benchmarks.find(b => b.benchmark === bench);
+    assert.deepEqual(summaryBench.scenarios.map(s => s.scenario), BENCHMARKS[bench].scenarios);
+    for (const s of summaryBench.scenarios) {
+      assert.equal(s.baseline.trials.length, 3);
+      assert.equal(s.candidate.trials.length, 3);
+    }
+  }
+
+  // Servers mode with SKILJ_BENCH_SERVER_STATS=1 checks write vs read-only ServerStats rows.
+  const serverRes = serverRun(dir, [
+    '--trials', '1', '--rounds', '1',
+    '--benchmarks', 'graphql_bench,agent_bench',
+  ], { ...URLS, SKILJ_BENCH_SERVER_STATS: '1' });
+  assert.equal(serverRes.status, 0, serverRes.stderr);
+  assert.equal(serverRes.summary.status, 'ok');
+  assert.ok(Array.isArray(serverRes.summary.server_stats) && serverRes.summary.server_stats.length > 0,
+    'serverRun must record non-null server_stats');
+  for (const s of ['submit-command/1c', 'submit-command/8c']) {
+    const row = serverRes.summary.server_stats.find(r => r.benchmark === 'graphql_bench' && r.scenario === s);
+    assert.ok(row, `server_stats missing graphql_bench ${s}`);
+    assert.equal(row.baseline.per_event_reason, null);
+    assert.ok(row.baseline.wal_bytes_per_event?.median > 0);
+  }
+  for (const s of ['projection/1c', 'projection/8c', 'entities/1c', 'entities/8c']) {
+    const row = serverRes.summary.server_stats.find(r => r.benchmark === 'graphql_bench' && r.scenario === s);
+    assert.ok(row, `server_stats missing graphql_bench ${s}`);
+    assert.equal(row.baseline.per_event_reason, 'no events appended');
+    assert.equal(row.baseline.wal_bytes_per_event, null);
+  }
+  for (const s of ['tools-call/1c', 'tools-call/8c']) {
+    const row = serverRes.summary.server_stats.find(r => r.benchmark === 'agent_bench' && r.scenario === s);
+    assert.ok(row, `server_stats missing agent_bench ${s}`);
+    assert.equal(row.baseline.per_event_reason, null);
+    assert.ok(row.baseline.wal_bytes_per_event?.median > 0);
+  }
+  for (const s of ['tools-list/1c', 'tools-list/8c']) {
+    const row = serverRes.summary.server_stats.find(r => r.benchmark === 'agent_bench' && r.scenario === s);
+    assert.ok(row, `server_stats missing agent_bench ${s}`);
+    assert.equal(row.baseline.per_event_reason, 'no events appended');
+    assert.equal(row.baseline.wal_bytes_per_event, null);
+  }
+  assert.match(serverRes.markdown, /### Server statistics/);
+});
+
+test('part 5 documentation covers scenarios, knobs, --features mcp, and opt-in presets', () => {
+  const repoRoot = resolve(HERE, '..', '..');
+  const arch = readFileSync(join(repoRoot, 'docs/architecture.md'), 'utf8');
+  const archIndex = readFileSync(join(repoRoot, 'docs/architecture-index.md'), 'utf8');
+  const perf = readFileSync(join(repoRoot, 'docs/performance.md'), 'utf8');
+
+  const sec287Idx = arch.search(/^## 287\./m);
+  assert.ok(sec287Idx >= 0, 'docs/architecture.md must have a ## 287. section');
+  const sec287 = arch.slice(sec287Idx).split(/\n## /)[0];
+  for (const token of [
+    'graphql_bench',
+    'submit-command/1c',
+    'submit-command/8c',
+    'projection/1c',
+    'projection/8c',
+    'entities/1c',
+    'entities/8c',
+    'SKILJ_BENCH_KINDS',
+    'SKILJ_BENCH_REQUESTS',
+    'SKILJ_BENCH_ENTITIES_BATCH',
+    'SKILJ_BENCH_REQUIRE_DURABLE',
+    'agent_bench',
+    'tools-list/1c',
+    'tools-list/8c',
+    'tools-call/1c',
+    'tools-call/8c',
+    '--features mcp',
+    "features: ['mcp']",
+  ]) {
+    assert.ok(sec287.includes(token), `docs/architecture.md §287 missing ${token}`);
+  }
+  assert.match(archIndex, /\[§287\]\(architecture\.md#[a-z0-9-]+\)/,
+    'docs/architecture-index.md must link §287');
+
+  const perfLines = perf.split('\n');
+  const gqlRow = perfLines.find(l => l.startsWith('| `graphql_bench` |'));
+  assert.ok(gqlRow, 'docs/performance.md missing opt-in graphql_bench row');
+  for (const token of [
+    'submit-command/1c',
+    'submit-command/8c',
+    'projection/1c',
+    'projection/8c',
+    'entities/1c',
+    'entities/8c',
+    'SKILJ_BENCH_KINDS',
+    'SKILJ_BENCH_REQUESTS',
+    'SKILJ_BENCH_ENTITIES_BATCH',
+    'SKILJ_BENCH_REQUIRE_DURABLE',
+  ]) {
+    assert.ok(gqlRow.includes(token), `graphql_bench row missing ${token}`);
+  }
+
+  const agentRow = perfLines.find(l => l.startsWith('| `agent_bench` |'));
+  assert.ok(agentRow, 'docs/performance.md missing opt-in agent_bench row');
+  for (const token of [
+    'tools-list/1c',
+    'tools-list/8c',
+    'tools-call/1c',
+    'tools-call/8c',
+    'SKILJ_BENCH_KINDS',
+    'SKILJ_BENCH_REQUESTS',
+    'SKILJ_BENCH_REQUIRE_DURABLE',
+  ]) {
+    assert.ok(agentRow.includes(token), `agent_bench row missing ${token}`);
+  }
+  assert.ok(/--features mcp|features: \['mcp'\]/.test(agentRow),
+    'agent_bench row missing --features mcp / features: [\'mcp\']');
+});
+
 if (process.env.SKILJ_TEST_LIVE_BENCH === '1') {
   const REPO_ROOT = resolve(HERE, '..', '..');
 
-  const runLiveBench = (pkg, binary, env, testName = binary) => {
+  const runLiveBench = (pkg, binary, env, testName = binary, features = []) => {
     const childEnv = { ...process.env, ...env };
     for (const [key, value] of Object.entries(env)) {
       if (value === undefined) delete childEnv[key];
     }
     return spawnSync(
       'cargo',
-      ['test', '--release', '-p', pkg, '--test', binary, '--', '--ignored', '--exact', testName,
-        '--nocapture', '--test-threads=1'],
+      [
+        'test', '--release', '-p', pkg,
+        ...(features.length ? ['--features', features.join(',')] : []),
+        '--test', binary, '--', '--ignored', '--exact', testName,
+        '--nocapture', '--test-threads=1',
+      ],
       { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv },
     );
   };
@@ -2521,6 +2968,276 @@ if (process.env.SKILJ_TEST_LIVE_BENCH === '1') {
       SKILJ_BENCH_REQUIRE_DURABLE: '1',
       DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
     });
+    assert.notEqual(durableFail.status, 0);
+    assert.match(`${durableFail.stdout}\n${durableFail.stderr}`, /durable benchmark requires a working database; it cannot skip/);
+  });
+
+  test('live graphql_bench part 5: unit test, 6 scenarios, ServerStats, slowdown, entities filtering, and refusals', t => {
+    assert.ok(BENCHMARKS.graphql_bench, 'BENCHMARKS.graphql_bench must exist');
+    assert.ok(compareMod.BINARY, 'BINARY must be exported');
+    assert.equal(compareMod.BINARY.graphql_bench, 'graphql_bench');
+
+    const unitRes = spawnSync(
+      'cargo',
+      ['test', '-p', 'skilj', '--test', 'graphql_bench', '--', '--nocapture'],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    );
+    assert.equal(unitRes.status, 0, `graphql_bench unit test failed:\n${unitRes.stdout}\n${unitRes.stderr}`);
+    assert.match(unitRes.stdout, /test result: ok\. [1-9]\d* passed;/, unitRes.stdout);
+
+    const dir = mkdtempSync(join(tmpdir(), 'skilj-live-277-5-gql-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    // All 6 scenarios with ServerStats default 11s settle.
+    const allRecord = join(dir, 'graphql_all.jsonl');
+    const allRes = runLiveBench('skilj', 'graphql_bench', {
+      SKILJ_BENCH_KINDS: undefined,
+      SKILJ_BENCH_REQUESTS: '32',
+      SKILJ_BENCH_ENTITIES_BATCH: undefined,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SLOWDOWN_US: '1000',
+      SKILJ_BENCH_SERVER_STATS: '1',
+      SKILJ_BENCH_STATS_SETTLE_MS: undefined,
+      SKILJ_BENCH_RECORD: allRecord,
+    });
+    assertRecordedOk(allRes, 'graphql_bench (all kinds)');
+    const allRecords = parseRecords(readFileSync(allRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(allRecords, {
+        benchmark: 'graphql_bench',
+        recordBenchmark: compareMod.BINARY.graphql_bench,
+        scenarios: BENCHMARKS.graphql_bench.scenarios,
+        rounds: 1,
+      }),
+      [],
+    );
+    const allScenarios = allRecords.filter(rec => rec.kind === 'scenario');
+    assert.deepEqual(allScenarios.map(r => r.scenario), BENCHMARKS.graphql_bench.scenarios);
+    for (const r of allScenarios) {
+      assert.equal(r.benchmark, 'graphql_bench');
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.unit, 'request');
+      assert.equal(r.operations, 32);
+      assert.equal(r.expected_operations, 32);
+      assert.equal(r.samples_us.length, 32);
+      assert.equal(r.slowdown_us, 1000);
+      assert.equal(r.settings.contexts, 4);
+      assert.equal(r.settings.command_types, 32);
+      if (r.scenario.startsWith('entities/')) {
+        assert.equal(r.settings.entities_batch, 8, `${r.scenario} settings.entities_batch`);
+      }
+      assert.equal(r.server?.settle, 'idle', `${r.scenario} server.settle`);
+      assert.equal(r.server?.settle_ms, 11000, `${r.scenario} server.settle_ms`);
+      assert.equal(r.server?.operations, 32, `${r.scenario} server.operations`);
+      if (r.scenario.startsWith('submit-command/')) {
+        assert.equal(r.settings.commands_called, 32, `${r.scenario} settings.commands_called`);
+        assert.ok(r.server?.wal_bytes > 0, `${r.scenario} server.wal_bytes <= 0`);
+        assert.equal(r.server?.appended_events, 32, `${r.scenario} server.appended_events`);
+        assert.notEqual(r.server?.per_event, null, `${r.scenario} server.per_event`);
+        assert.equal(r.server?.per_event_reason, null, `${r.scenario} server.per_event_reason`);
+      } else {
+        assert.equal('commands_called' in r.settings, false, `${r.scenario} must omit settings.commands_called`);
+        assert.ok(typeof r.server?.wal_bytes === 'number' && r.server.wal_bytes >= 0,
+          `${r.scenario} server.wal_bytes must be a non-negative number`);
+        assert.equal(r.server?.appended_events, 0, `${r.scenario} server.appended_events`);
+        assert.equal(r.server?.per_event, null, `${r.scenario} server.per_event`);
+        assert.equal(r.server?.per_event_reason, 'no events appended', `${r.scenario} server.per_event_reason`);
+      }
+    }
+    const allComplete = allRecords.find(r => r.kind === 'complete');
+    assert.equal(allComplete.benchmark_version, 1);
+    assert.ok(
+      typeof allComplete.environment?.postgres?.server_version === 'string'
+        && allComplete.environment.postgres.server_version.length > 0,
+      'graphql_bench complete record must report non-empty environment.postgres.server_version',
+    );
+
+    // Standalone entities kind with custom batch size (verifies setup seeding without submit-command).
+    const entRecord = join(dir, 'graphql_entities.jsonl');
+    const entRes = runLiveBench('skilj', 'graphql_bench', {
+      SKILJ_BENCH_KINDS: 'entities',
+      SKILJ_BENCH_ENTITIES_BATCH: '4',
+      SKILJ_BENCH_REQUESTS: '16',
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_RECORD: entRecord,
+    });
+    assertRecordedOk(entRes, 'graphql_bench (entities only)');
+    const entRecords = parseRecords(readFileSync(entRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(entRecords, {
+        benchmark: 'graphql_bench',
+        recordBenchmark: compareMod.BINARY.graphql_bench,
+        scenarios: ['entities/1c', 'entities/8c'],
+        rounds: 1,
+      }),
+      [],
+    );
+    for (const r of entRecords.filter(rec => rec.kind === 'scenario')) {
+      assert.equal(r.settings.entities_batch, 4);
+      assert.equal(r.operations, 16);
+      assert.equal(r.samples_us.length, 16);
+    }
+
+    // Upfront refusal checks before DB connection.
+    const badRequests = runLiveBench('skilj', 'graphql_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'gql_bad_reqs.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_REQUESTS: '17',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(badRequests.status, 0);
+    assert.match(`${badRequests.stdout}\n${badRequests.stderr}`, /SKILJ_BENCH_REQUESTS/);
+
+    const badKinds = runLiveBench('skilj', 'graphql_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'gql_bad_kinds.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_KINDS: 'bogus',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(badKinds.status, 0);
+    assert.match(`${badKinds.stdout}\n${badKinds.stderr}`, /SKILJ_BENCH_KINDS/);
+
+    const badBatch = runLiveBench('skilj', 'graphql_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'gql_bad_batch.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_ENTITIES_BATCH: '0',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(badBatch.status, 0);
+    assert.match(`${badBatch.stdout}\n${badBatch.stderr}`, /SKILJ_BENCH_ENTITIES_BATCH/);
+
+    const durableFail = runLiveBench('skilj', 'graphql_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'gql_durable.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_REQUIRE_DURABLE: '1',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(durableFail.status, 0);
+    assert.match(`${durableFail.stdout}\n${durableFail.stderr}`, /durable benchmark requires a working database; it cannot skip/);
+  });
+
+  test('live agent_bench part 5: unit test, 4 scenarios under --features mcp, ServerStats, slowdown, kind filtering, and refusals', t => {
+    assert.ok(BENCHMARKS.agent_bench, 'BENCHMARKS.agent_bench must exist');
+    assert.deepEqual(BENCHMARKS.agent_bench.features, ['mcp']);
+    assert.ok(compareMod.BINARY, 'BINARY must be exported');
+    assert.equal(compareMod.BINARY.agent_bench, 'agent_bench');
+
+    const unitRes = spawnSync(
+      'cargo',
+      ['test', '-p', 'skilj', '--features', 'mcp', '--test', 'agent_bench', '--', '--nocapture'],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    );
+    assert.equal(unitRes.status, 0, `agent_bench unit test failed:\n${unitRes.stdout}\n${unitRes.stderr}`);
+    assert.match(unitRes.stdout, /test result: ok\. [1-9]\d* passed;/, unitRes.stdout);
+
+    const dir = mkdtempSync(join(tmpdir(), 'skilj-live-277-5-agent-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    // All 4 scenarios under --features mcp with ServerStats default 11s settle.
+    const allRecord = join(dir, 'agent_all.jsonl');
+    const allRes = runLiveBench('skilj', 'agent_bench', {
+      SKILJ_BENCH_KINDS: undefined,
+      SKILJ_BENCH_REQUESTS: '32',
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SLOWDOWN_US: '1000',
+      SKILJ_BENCH_SERVER_STATS: '1',
+      SKILJ_BENCH_STATS_SETTLE_MS: undefined,
+      SKILJ_BENCH_RECORD: allRecord,
+    }, 'agent_bench', ['mcp']);
+    assertRecordedOk(allRes, 'agent_bench (all kinds)');
+    const allRecords = parseRecords(readFileSync(allRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(allRecords, {
+        benchmark: 'agent_bench',
+        recordBenchmark: compareMod.BINARY.agent_bench,
+        scenarios: BENCHMARKS.agent_bench.scenarios,
+        rounds: 1,
+      }),
+      [],
+    );
+    const allScenarios = allRecords.filter(rec => rec.kind === 'scenario');
+    assert.deepEqual(allScenarios.map(r => r.scenario), BENCHMARKS.agent_bench.scenarios);
+    for (const r of allScenarios) {
+      assert.equal(r.benchmark, 'agent_bench');
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.unit, 'request');
+      assert.equal(r.operations, 32);
+      assert.equal(r.expected_operations, 32);
+      assert.equal(r.samples_us.length, 32);
+      assert.equal(r.slowdown_us, 1000);
+      assert.equal(r.settings.contexts, 4);
+      assert.equal(r.settings.tools, 32);
+      assert.equal(r.server?.settle, 'idle', `${r.scenario} server.settle`);
+      assert.equal(r.server?.settle_ms, 11000, `${r.scenario} server.settle_ms`);
+      assert.equal(r.server?.operations, 32, `${r.scenario} server.operations`);
+      if (r.scenario.startsWith('tools-call/')) {
+        assert.equal(r.settings.tools_called, 32, `${r.scenario} settings.tools_called`);
+        assert.ok(r.server?.wal_bytes > 0, `${r.scenario} server.wal_bytes <= 0`);
+        assert.equal(r.server?.appended_events, 32, `${r.scenario} server.appended_events`);
+        assert.notEqual(r.server?.per_event, null, `${r.scenario} server.per_event`);
+        assert.equal(r.server?.per_event_reason, null, `${r.scenario} server.per_event_reason`);
+      } else {
+        assert.equal('tools_called' in r.settings, false, `${r.scenario} must omit settings.tools_called`);
+        assert.ok(typeof r.server?.wal_bytes === 'number' && r.server.wal_bytes >= 0,
+          `${r.scenario} server.wal_bytes must be a non-negative number`);
+        assert.equal(r.server?.appended_events, 0, `${r.scenario} server.appended_events`);
+        assert.equal(r.server?.per_event, null, `${r.scenario} server.per_event`);
+        assert.equal(r.server?.per_event_reason, 'no events appended', `${r.scenario} server.per_event_reason`);
+      }
+    }
+    const allComplete = allRecords.find(r => r.kind === 'complete');
+    assert.equal(allComplete.benchmark_version, 1);
+    assert.ok(
+      typeof allComplete.environment?.postgres?.server_version === 'string'
+        && allComplete.environment.postgres.server_version.length > 0,
+      'agent_bench complete record must report non-empty environment.postgres.server_version',
+    );
+
+    // Filtered tools-list run.
+    const listRecord = join(dir, 'agent_list.jsonl');
+    const listRes = runLiveBench('skilj', 'agent_bench', {
+      SKILJ_BENCH_KINDS: 'tools-list',
+      SKILJ_BENCH_REQUESTS: '16',
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_RECORD: listRecord,
+    }, 'agent_bench', ['mcp']);
+    assertRecordedOk(listRes, 'agent_bench (tools-list only)');
+    const listRecords = parseRecords(readFileSync(listRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(listRecords, {
+        benchmark: 'agent_bench',
+        recordBenchmark: compareMod.BINARY.agent_bench,
+        scenarios: ['tools-list/1c', 'tools-list/8c'],
+        rounds: 1,
+      }),
+      [],
+    );
+
+    // Upfront refusal checks before DB connection.
+    const badRequests = runLiveBench('skilj', 'agent_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'agent_bad_reqs.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_REQUESTS: '17',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    }, 'agent_bench', ['mcp']);
+    assert.notEqual(badRequests.status, 0);
+    assert.match(`${badRequests.stdout}\n${badRequests.stderr}`, /SKILJ_BENCH_REQUESTS/);
+
+    const badKinds = runLiveBench('skilj', 'agent_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'agent_bad_kinds.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_KINDS: 'bogus',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    }, 'agent_bench', ['mcp']);
+    assert.notEqual(badKinds.status, 0);
+    assert.match(`${badKinds.stdout}\n${badKinds.stderr}`, /SKILJ_BENCH_KINDS/);
+
+    const durableFail = runLiveBench('skilj', 'agent_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'agent_durable.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_REQUIRE_DURABLE: '1',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    }, 'agent_bench', ['mcp']);
     assert.notEqual(durableFail.status, 0);
     assert.match(`${durableFail.stdout}\n${durableFail.stderr}`, /durable benchmark requires a working database; it cannot skip/);
   });

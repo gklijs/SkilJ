@@ -120,6 +120,26 @@ export const BENCHMARKS = {
     env: {},
     scenarios: ['peer-0sub', 'peer-1sub', 'peer-4sub'],
   },
+  graphql_bench: {
+    package: 'skilj',
+    test: 'graphql_bench',
+    env: {},
+    scenarios: [
+      'submit-command/1c', 'submit-command/8c',
+      'projection/1c', 'projection/8c',
+      'entities/1c', 'entities/8c',
+    ],
+  },
+  agent_bench: {
+    package: 'skilj',
+    test: 'agent_bench',
+    features: ['mcp'],
+    env: {},
+    scenarios: [
+      'tools-list/1c', 'tools-list/8c',
+      'tools-call/1c', 'tools-call/8c',
+    ],
+  },
   tag_read_bench: {
     package: 'skilj',
     test: 'tag_read_bench',
@@ -168,6 +188,8 @@ export const BINARY = {
   projection_catch_up_throughput: 'projection_catch_up_throughput',
   projection_instances: 'projection_catch_up_throughput',
   peer_notify_bench: 'peer_notify_bench',
+  graphql_bench: 'graphql_bench',
+  agent_bench: 'agent_bench',
   tag_read_bench: 'tag_read_bench',
   blob_storage_bench: 'blob_storage_bench',
   cross_context_route_bench: 'cross_context_route_bench',
@@ -379,7 +401,9 @@ export function buildBinaries(tree, label, options, bin, runner = run) {
   for (const pkg of new Set(targets.map(t => t.package))) {
     const tests = options.benchmarks.filter(b => BENCHMARKS[b].package === pkg);
     const binaries = [...new Set(tests.map(b => BINARY[b]))];
+    const features = [...new Set(tests.flatMap(b => BENCHMARKS[b].features ?? []))];
     const out = runner('cargo', ['test', '--release', '-p', pkg,
+      ...(features.length ? ['--features', features.join(',')] : []),
       ...binaries.flatMap(name => ['--test', name]), '--no-run', '--message-format=json-render-diagnostics'], {
       cwd: tree, env: { ...process.env, CARGO_TARGET_DIR: options.targetDir }, stdio: ['ignore', 'pipe', 'inherit'],
     });
