@@ -21,13 +21,16 @@ struct TokenCommand {
 
 impl TokenCommand {
     fn new(initial: &str) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "skilj-tui-token-{}-{}",
+            "skilj-tui-token-{}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            nanos,
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let command = Self { dir };
@@ -285,4 +288,55 @@ async fn refusals_at_once_run_the_command_once() {
         assert_eq!(refresh.await.unwrap().as_deref(), Some("new"));
     }
     assert_eq!(command.runs(), 2, "at startup, then once for all eight");
+}
+
+#[test]
+fn concurrent_token_commands_get_distinct_directories_even_on_same_clock_tick() {
+    const THREADS: usize = 16;
+    let barrier = std::sync::Barrier::new(THREADS);
+    let mut commands = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..THREADS)
+            .map(|i| {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    let expected = format!("token-{i}");
+                    let command = TokenCommand::new(&expected);
+                    let output = std::process::Command::new("sh")
+                        .arg("-c")
+                        .arg(command.command())
+                        .output()
+                        .unwrap();
+                    assert!(
+                        output.status.success(),
+                        "command failed: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+                    assert_eq!(command.runs(), 1);
+                    (expected, command)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+
+    let dirs: std::collections::HashSet<_> = commands.iter().map(|(_, c)| c.dir.clone()).collect();
+    assert_eq!(dirs.len(), THREADS);
+
+    let remaining = commands.split_off(THREADS / 2);
+    drop(commands);
+
+    for (expected, command) in &remaining {
+        assert!(command.dir.join("token").exists());
+        assert!(command.dir.join("runs").exists());
+        assert_eq!(
+            std::fs::read_to_string(command.dir.join("token")).unwrap(),
+            *expected
+        );
+        assert_eq!(command.runs(), 1);
+    }
 }
