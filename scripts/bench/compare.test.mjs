@@ -2301,6 +2301,8 @@ test('part 6 weekly defaults', t => {
 test('part 6 benchmarks.yml baseline floor', t => {
   const repoRoot = resolve(HERE, '..', '..');
   const wf = readFileSync(join(repoRoot, '.github/workflows/benchmarks.yml'), 'utf8');
+  const compareJob = wf.split(/\n  compare-servers:/)[0];
+  assert.match(compareJob, /fetch-depth:\s*0\b/, 'compare job must use fetch-depth: 0');
   const lines = wf.split('\n');
   const stepIdx = lines.findIndex(l => /^\s*-\s*name:\s*Resolve commits\s*$/.test(l));
   assert.ok(stepIdx >= 0, 'benchmarks.yml missing Resolve commits step');
@@ -2317,20 +2319,62 @@ test('part 6 benchmarks.yml baseline floor', t => {
     ...scriptLines.filter(l => l.trim() !== '').map(l => l.match(/^(\s*)/)[1].length),
   );
   const script = scriptLines.map(l => l.slice(minIndent)).join('\n');
+  const realFloor = '2542be3a176b4a41d6a7fdea72837103b9107e3c';
+  assert.match(script, /^\s*floor=2542be3a176b4a41d6a7fdea72837103b9107e3c$/m);
+
+  // When full history is available (non-shallow checkout), verify the pinned floor is an ancestor of HEAD.
+  if (spawnSync('git', ['rev-parse', '--verify', '-q', `${realFloor}^{commit}`], { cwd: repoRoot }).status === 0) {
+    assert.equal(
+      spawnSync('git', ['merge-base', '--is-ancestor', realFloor, 'HEAD'], { cwd: repoRoot }).status,
+      0,
+      `pinned floor ${realFloor} must be an ancestor of HEAD`,
+    );
+  }
 
   const dir = mkdtempSync(join(tmpdir(), 'skilj-bench-wf-floor-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const floor = '2542be3a176b4a41d6a7fdea72837103b9107e3c';
-  const preFloor = '54e1cf9';
+
+  // Build an empty-tree synthetic git repo so the test passes in fetch-depth: 1 shallow checkouts too.
+  const fixtureRepo = join(dir, 'fixture-git');
+  mkdirSync(fixtureRepo, { recursive: true });
+  const git = (args, extraEnv = {}) => {
+    const res = spawnSync('git', args, {
+      cwd: fixtureRepo,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', ...extraEnv },
+    });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed (${res.status}):\n${res.stdout}\n${res.stderr}`);
+    return res.stdout.trim();
+  };
+  git(['init', '-q']);
+  git(['config', 'user.name', 'test']);
+  git(['config', 'user.email', 'test@example.invalid']);
+  git(['config', 'commit.gpgsign', 'false']);
+  const commitAt = (msg, epoch) => {
+    const ts = `@${epoch}`;
+    git(['commit', '--allow-empty', '-m', msg], { GIT_AUTHOR_DATE: ts, GIT_COMMITTER_DATE: ts });
+    return git(['rev-parse', 'HEAD']);
+  };
+  const c0 = commitAt('c0', 1700000000);
+  const c1 = commitAt('c1', 1700864000);
+  const cFloor = commitAt('cFloor', 1701728000);
+  const cWithin7d = commitAt('cWithin7d', 1701900800);
+  const cAfter10d = commitAt('cAfter10d', 1702592000);
+
+  const fixtureScript = script.replace(
+    `floor=${realFloor}`,
+    `floor=${cFloor}`,
+  );
+  assert.notEqual(fixtureScript, script);
 
   const runResolve = (name, BASELINE, CANDIDATE) => {
     const outPath = join(dir, `${name}.out`);
     writeFileSync(outPath, '');
     const res = spawnSync(
       'bash',
-      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script],
+      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', fixtureScript],
       {
-        cwd: repoRoot,
+        cwd: fixtureRepo,
         encoding: 'utf8',
         env: { PATH: process.env.PATH ?? '', BASELINE, CANDIDATE, GITHUB_OUTPUT: outPath },
       },
@@ -2344,33 +2388,32 @@ test('part 6 benchmarks.yml baseline floor', t => {
     return out;
   };
 
-  // (a) Empty BASELINE with CANDIDATE at floor deterministically clamps 7-day lookback to floor.
-  const atFloor = runResolve('at-floor', '', floor);
-  assert.equal(atFloor.candidate, floor);
-  assert.equal(atFloor.baseline, floor);
+  // (a) Empty BASELINE with CANDIDATE at floor clamps 7-day lookback to floor.
+  const atFloor = runResolve('at-floor', '', cFloor);
+  assert.equal(atFloor.candidate, cFloor);
+  assert.equal(atFloor.baseline, cFloor);
 
-  // (b) Empty BASELINE with HEAD resolves to floor or a descendant of floor.
+  // (b) Empty BASELINE with CANDIDATE 2 days after floor clamps 7-day lookback to floor.
+  const within7d = runResolve('within-7d', '', cWithin7d);
+  assert.equal(within7d.candidate, cWithin7d);
+  assert.equal(within7d.baseline, cFloor);
+
+  // (c) Empty BASELINE with HEAD >7 days after floor (10d after cFloor, 8d after cWithin7d) resumes rolling 7-day lookback.
   const atHead = runResolve('at-head', '', '');
-  assert.match(atHead.baseline, /^[0-9a-f]{40}$/);
-  assert.equal(
-    spawnSync('git', ['merge-base', '--is-ancestor', floor, atHead.baseline], { cwd: repoRoot }).status,
-    0,
-    `HEAD baseline ${atHead.baseline} must be ${floor} or a descendant`,
-  );
+  assert.equal(atHead.candidate, cAfter10d);
+  assert.notEqual(atHead.baseline, cFloor);
+  assert.equal(atHead.baseline, cWithin7d);
 
-  // (c) Explicit BASELINE is never clamped.
-  const explicit = runResolve('explicit', preFloor, '');
-  assert.ok(explicit.baseline.startsWith(preFloor), `expected ${preFloor}*, got ${explicit.baseline}`);
-  assert.equal(explicit.baseline.length, 40);
+  // (d) Explicit BASELINE is never clamped.
+  const explicit = runResolve('explicit', c1, '');
+  assert.equal(explicit.candidate, cAfter10d);
+  assert.equal(explicit.baseline, c1);
 
-  // (d) Pre-floor CANDIDATE with empty BASELINE is never clamped forward to floor.
-  const beforeFloor = runResolve('pre-floor', '', preFloor);
-  assert.notEqual(beforeFloor.baseline, floor);
-  assert.equal(
-    spawnSync('git', ['merge-base', '--is-ancestor', beforeFloor.baseline, preFloor], { cwd: repoRoot }).status,
-    0,
-    `pre-floor baseline ${beforeFloor.baseline} must be an ancestor of ${preFloor}`,
-  );
+  // (e) Pre-floor CANDIDATE with empty BASELINE is never clamped forward to floor.
+  const beforeFloor = runResolve('pre-floor', '', c1);
+  assert.equal(beforeFloor.candidate, c1);
+  assert.notEqual(beforeFloor.baseline, cFloor);
+  assert.equal(beforeFloor.baseline, c0);
 });
 
 test('part 6 documentation', () => {
