@@ -14671,6 +14671,33 @@ Part 5 of issue #277 ([§286](#issue-277-multi-instance-projection-and-peer-noti
    - Registers `graphql_bench` (`package: 'skilj'`, `test: 'graphql_bench'`, `env: {}`, `scenarios: ['submit-command/1c', 'submit-command/8c', 'projection/1c', 'projection/8c', 'entities/1c', 'entities/8c']`) and `agent_bench` (`package: 'skilj'`, `test: 'agent_bench'`, `features: ['mcp']`, `env: {}`, `scenarios: ['tools-list/1c', 'tools-list/8c', 'tools-call/1c', 'tools-call/8c']`) in `BENCHMARKS` and `BINARY`, keeping `DEFAULT_BENCHMARKS.commits` and `DEFAULT_BENCHMARKS.servers` unchanged.
    - `scripts/bench/compare.test.mjs` covers `--features` deduplication, `graphql_bench` and `agent_bench` in `commits` and `servers` modes (including `SKILJ_BENCH_SERVER_STATS=1` write vs read-only rows), documentation checks, and `SKILJ_TEST_LIVE_BENCH=1` live Postgres smoke tests. Historical [§286](#issue-277-multi-instance-projection-and-peer-notify) remains intact.
 
+<a id="issue-277-weekly-defaults"></a>
+## 288. Weekly default benchmark promotion and baseline floor (issue #277, part 6)
+
+Part 6 of issue #277 ([§287](#issue-277-graphql-and-agent-benchmarks)) closes out the benchmark suite expansion by promoting the verified fast, stable Postgres-only #276 and #277 benchmarks into `DEFAULT_BENCHMARKS.commits`, clamping `.github/workflows/benchmarks.yml`'s automatic 7-day baseline lookback to `2542be3a`, and recording the omission/deferral rationale for `skilj-amqp`, `skilj-nats`, and S3 container benchmarks.
+
+1. **Pre-promotion 3-trial durable `postgres:19` gate and promoted weekly defaults (`scripts/bench/compare.mjs`).**
+   - Before promotion, all six candidate presets were measured over a 3-trial A/A comparison (`--trials 3 --rounds 2 --require-durable`) against an ephemeral durable `postgres:19` container (`fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `shared_buffers=512MB`, `max_connections=200`). Each passed the `< 120.0 s` candidate 3-trial runtime budget, the per-scenario `throughput.cv <= 36.0%` ceiling, and the per-benchmark median `throughput.cv <= 20.0%` ceiling:
+     - `command_options`: `84.8 s` candidate wall (`21.1 s` elapsed), scenario CV `0.5%`..`3.9%` (median `1.9%`).
+     - `inbound_batch`: `12.6 s` candidate wall (`2.4 s` elapsed), scenario CV `0.3%`..`2.5%` (median `1.4%`).
+     - `projection_instances`: `46.9 s` candidate wall (`2.9 s` elapsed), scenario CV `2.3%`..`5.3%` (median `3.2%`).
+     - `graphql_bench`: `50.9 s` candidate wall (`29.9 s` elapsed), scenario CV `0.6%`..`7.0%` (median `2.8%`).
+     - `agent_bench`: `46.8 s` candidate wall (`30.4 s` elapsed), scenario CV `0.2%`..`3.2%` (median `2.1%`).
+     - `cross_context_route_bench`: `47.2 s` candidate wall (`7.0 s` elapsed), scenario CV `1.1%`..`3.4%` (median `1.9%`).
+   - `DEFAULT_BENCHMARKS.commits` now promotes those six alongside the original three (`['command_throughput', 'command_options', 'inbound_throughput', 'inbound_batch', 'projection_catch_up_throughput', 'projection_instances', 'graphql_bench', 'agent_bench', 'cross_context_route_bench']`), deduplicating `buildBinaries` across `skilj` (`--features mcp`) and `skilj-core` in two `cargo` invocations.
+   - `DEFAULT_BENCHMARKS.servers` remains unchanged (`['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']`).
+   - The remaining eight heavier, artificial-latency, multi-socket, large-history, or container/non-Postgres benchmarks (`command_batch`, `command_instances`, `command_multi`, `peer_notify_bench`, `tag_read_bench`, `blob_storage_bench`, `temporal_ack_bench`, and `kafka_commit_bench`) remain opt-in via `--benchmarks`.
+
+2. **Automatic 7-day baseline floor (`.github/workflows/benchmarks.yml`).**
+   - In `Resolve commits`, when `inputs.baseline` is empty, automatic 7-day lookback (`git rev-list -1 --before=... "$candidate"`) is clamped to floor commit `2542be3a176b4a41d6a7fdea72837103b9107e3c` (`2542be3a`) whenever `floor` is an ancestor of `candidate` and the 7-day commit is empty or a strict ancestor of `floor`.
+   - Weekly scheduled runs within 7 days of promotion therefore never pick a pre-#277 baseline missing `command_options`, `inbound_batch`, `projection_instances`, `graphql_bench`, `agent_bench`, or `cross_context_route_bench`, while explicit `inputs.baseline` values and pre-floor `inputs.candidate` commits remain untouched.
+
+3. **AMQP, NATS, and S3 container benchmark decision.**
+   - Docker container benchmarks for `skilj-amqp` and `skilj-nats` are intentionally omitted: `inbound_throughput` and `inbound_batch` together with `kafka_commit_bench` and `cross_context_route_bench` already measure SkilJ's inbound HTTP/Postgres surface, shared `skilj-bridge` HTTP batching, and cross-context routing without maintaining additional non-weekly Docker-only harnesses or unpinned broker tags such as `apache/artemis:latest-alpine`. S3 (`skilj-blob-s3`) container benchmarking remains deferred because it requires MinIO or S3Mock.
+
+4. **Tests and documentation.**
+   - `scripts/bench/compare.test.mjs` verifies the nine-entry `DEFAULT_BENCHMARKS.commits`, unchanged `DEFAULT_BENCHMARKS.servers`, two-call `--features mcp` deduplicated `buildBinaries`, full three-trial default `compareRun`, `.github/workflows/benchmarks.yml` `2542be3a` baseline-floor resolution, `docs/performance.md` / `docs/architecture.md` `§288` documentation, and a `SKILJ_TEST_LIVE_BENCH=1` three-trial durable `postgres:19` verification run. Historical [§287](#issue-277-graphql-and-agent-benchmarks) remains intact.
+
 
 
 

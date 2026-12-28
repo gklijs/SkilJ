@@ -299,3 +299,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§285](architecture.md#issue-277-inbound-and-command-options) Batch inbound and command-option benchmarks (issue #277, part 3)
 - [§286](architecture.md#issue-277-multi-instance-projection-and-peer-notify) Multi-instance partitioned projection catch-up and peer `pg_notify` benchmarks (issue #277, part 4)
 - [§287](architecture.md#issue-277-graphql-and-agent-benchmarks) In-process GraphQL and MCP agent benchmarks and `--features` forwarding (issue #277, part 5)
+- [§288](architecture.md#issue-277-weekly-defaults) Weekly default benchmark promotion and baseline floor (issue #277, part 6)

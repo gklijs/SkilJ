@@ -17,6 +17,9 @@
 ## logs and summary.json are in the `bench-compare-*` artifact.
 ##
 ## The weekly run compares main with main as it was seven days earlier.
+## Issue #277 expanded DEFAULT_BENCHMARKS.commits to nine Postgres
+## benchmarks and clamped automatic 7-day baseline lookback to 2542be3a
+## so runs within a week of promotion do not pick a pre-#277 baseline.
 ## GitHub's runners are shared and noisy: a "slower" verdict here is a
 ## reason to look, not evidence of a regression, until enough runs have
 ## shown how much the same commit varies on them.
@@ -159,6 +162,12 @@ jobs:
           else
             committed=$(git show -s --format=%ct "$candidate")
             baseline=$(git rev-list -1 --before="@$((committed - 7 * 86400))" "$candidate")
+            floor=2542be3a176b4a41d6a7fdea72837103b9107e3c
+            if git rev-parse --verify -q "$floor^{commit}" >/dev/null \
+              && git merge-base --is-ancestor "$floor" "$candidate" \
+              && { [ -z "$baseline" ] || { [ "$baseline" != "$floor" ] && git merge-base --is-ancestor "$baseline" "$floor"; }; }; then
+              baseline=$floor
+            fi
           fi
           if [ -z "$baseline" ]; then
             echo "no baseline commit found" >&2

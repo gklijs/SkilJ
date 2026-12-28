@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -13,6 +13,17 @@ import { coefficientOfVariation, compare, compareServers, median, parseRecords, 
   valueVerdict, verdict } from './report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const EXPECTED_COMMITS_DEFAULTS = [
+  'command_throughput',
+  'command_options',
+  'inbound_throughput',
+  'inbound_batch',
+  'projection_catch_up_throughput',
+  'projection_instances',
+  'graphql_bench',
+  'agent_bench',
+  'cross_context_route_bench',
+];
 
 // A stand-in for a benchmark binary: writes the records
 // skilj_test_support::bench would, for the scenarios compare.mjs asks for,
@@ -386,7 +397,7 @@ test('--require-durable fails a run on a non-durable server', t => {
 test('different benchmark versions are reported as non-comparable', t => {
   const dir = fakeBinaries(t);
   // Only the candidate's binaries see FAKE_VERSION.
-  for (const binary of ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']) {
+  for (const binary of new Set(DEFAULT_BENCHMARKS.commits.map(b => compareMod.BINARY[b]))) {
     const path = join(dir, 'bin', 'candidate', binary);
     writeFileSync(path, readFileSync(path, 'utf8').replace('exec node', 'FAKE_VERSION=2 exec node'));
   }
@@ -836,8 +847,7 @@ test('opt-in #276 benchmarks: registers all four #276 benchmarks in BENCHMARKS',
 });
 
 test('opt-in #276 benchmarks: keeps DEFAULT_BENCHMARKS.commits and DEFAULT_BENCHMARKS.servers pinned', () => {
-  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
-    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits, EXPECTED_COMMITS_DEFAULTS);
   assert.deepEqual(DEFAULT_BENCHMARKS.servers,
     ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
 });
@@ -957,8 +967,7 @@ test('opt-in command_throughput knobs: exports BINARY and registers command_batc
   assert.deepEqual(BENCHMARKS.command_multi?.scenarios, ['multi/8bc/1w', 'multi/8bc/8w']);
   assert.notEqual(BENCHMARKS.command_multi?.postgres, false);
 
-  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
-    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits, EXPECTED_COMMITS_DEFAULTS);
   assert.deepEqual(DEFAULT_BENCHMARKS.servers,
     ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
 });
@@ -1179,8 +1188,7 @@ test('opt-in part 3 inbound: registers inbound_batch, sets SKILJ_BENCH_KINDS on 
   assert.deepEqual(BENCHMARKS.inbound_batch?.scenarios, ['external-batch/1p', 'external-batch/8p']);
   assert.notEqual(BENCHMARKS.inbound_batch?.postgres, false);
 
-  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
-    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits, EXPECTED_COMMITS_DEFAULTS);
   assert.deepEqual(DEFAULT_BENCHMARKS.servers,
     ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
 
@@ -1239,8 +1247,7 @@ test('opt-in part 3 command options: registers command_options, pins DEFAULT_BEN
     ['spread-idem/8w', 'spread-blind/8w', 'spread-sync/8w']);
   assert.notEqual(BENCHMARKS.command_options?.postgres, false);
 
-  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
-    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits, EXPECTED_COMMITS_DEFAULTS);
   assert.deepEqual(DEFAULT_BENCHMARKS.servers,
     ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
 
@@ -1669,8 +1676,7 @@ test('opt-in part 4 matrix: peer_notify_bench and projection_instances run indiv
   assert.deepEqual(BENCHMARKS.peer_notify_bench?.scenarios, ['peer-0sub', 'peer-1sub', 'peer-4sub']);
   assert.notEqual(BENCHMARKS.peer_notify_bench?.postgres, false);
 
-  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
-    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits, EXPECTED_COMMITS_DEFAULTS);
   assert.deepEqual(DEFAULT_BENCHMARKS.servers,
     ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
 
@@ -1846,8 +1852,7 @@ test('opt-in part 5 presets and features: registers graphql_bench and agent_benc
   ]);
   assert.notEqual(BENCHMARKS.agent_bench?.postgres, false);
 
-  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
-    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits, EXPECTED_COMMITS_DEFAULTS);
   assert.deepEqual(DEFAULT_BENCHMARKS.servers,
     ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
 
@@ -2187,6 +2192,242 @@ test('part 5 documentation covers scenarios, knobs, --features mcp, and opt-in p
   }
   assert.ok(/--features mcp|features: \['mcp'\]/.test(agentRow),
     'agent_bench row missing --features mcp / features: [\'mcp\']');
+});
+
+// Issue #277 part 6: weekly DEFAULT_BENCHMARKS.commits promotion, benchmarks.yml floor, and documentation.
+
+test('part 6 weekly defaults', t => {
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits, EXPECTED_COMMITS_DEFAULTS);
+  assert.deepEqual(DEFAULT_BENCHMARKS.servers, [
+    'command_throughput',
+    'inbound_throughput',
+    'projection_catch_up_throughput',
+    'tag_read_bench',
+  ]);
+
+  const optInPresets = [
+    'command_batch',
+    'command_instances',
+    'command_multi',
+    'peer_notify_bench',
+    'tag_read_bench',
+    'blob_storage_bench',
+    'temporal_ack_bench',
+    'kafka_commit_bench',
+  ];
+  for (const name of optInPresets) {
+    assert.ok(BENCHMARKS[name], `BENCHMARKS.${name} must exist`);
+    assert.equal(DEFAULT_BENCHMARKS.commits.includes(name), false, `${name} must remain opt-in`);
+  }
+
+  const commitsArgs = parseArgs(['--baseline', 'a', '--candidate', 'b'], {});
+  assert.deepEqual(commitsArgs.benchmarks, EXPECTED_COMMITS_DEFAULTS);
+  const serversArgs = parseArgs(['--baseline-image', 'a', '--candidate-image', 'b'], {});
+  assert.deepEqual(serversArgs.benchmarks, DEFAULT_BENCHMARKS.servers);
+
+  // Verify buildBinaries across all 9 default commits benchmarks deduplicates to 2 cargo invocations.
+  const buildDir = mkdtempSync(join(tmpdir(), 'skilj-bench-build-part6-'));
+  t.after(() => rmSync(buildDir, { recursive: true, force: true }));
+  const uniqueBinaries = [...new Set(EXPECTED_COMMITS_DEFAULTS.map(b => compareMod.BINARY[b]))];
+  const builtExes = Object.fromEntries(uniqueBinaries.map(name => {
+    const exe = join(buildDir, `built-${name}`);
+    writeFileSync(exe, '#!/bin/sh\nexit 0\n');
+    return [name, exe];
+  }));
+  const binDir = join(buildDir, 'bin');
+  const cargoCalls = [];
+  const runner = (command, args) => {
+    cargoCalls.push([command, args]);
+    return uniqueBinaries
+      .map(name => JSON.stringify({ reason: 'compiler-artifact', target: { name }, executable: builtExes[name] }))
+      .join('\n') + '\n';
+  };
+  compareMod.buildBinaries(
+    buildDir,
+    'test-part6-defaults',
+    { benchmarks: DEFAULT_BENCHMARKS.commits, targetDir: join(buildDir, 'target') },
+    binDir,
+    runner,
+  );
+  assert.equal(cargoCalls.length, 2, `expected 2 cargo calls, got ${cargoCalls.length}`);
+  for (const [cmd] of cargoCalls) assert.equal(cmd, 'cargo');
+  const parseCargoCall = args => {
+    const pkg = args[args.indexOf('-p') + 1];
+    const features = [];
+    const tests = [];
+    for (let i = 0; i < args.length - 1; i++) {
+      if (args[i] === '--features') features.push(args[i + 1]);
+      if (args[i] === '--test') tests.push(args[i + 1]);
+    }
+    return { pkg, features, tests, featIdx: args.indexOf('--features'), testIdx: args.indexOf('--test') };
+  };
+  const skiljCall = cargoCalls.map(([, args]) => parseCargoCall(args)).find(c => c.pkg === 'skilj');
+  const coreCall = cargoCalls.map(([, args]) => parseCargoCall(args)).find(c => c.pkg === 'skilj-core');
+  assert.ok(skiljCall, 'missing cargo invocation for -p skilj');
+  assert.ok(coreCall, 'missing cargo invocation for -p skilj-core');
+  assert.deepEqual(skiljCall.features, ['mcp']);
+  assert.ok(skiljCall.featIdx >= 0 && skiljCall.featIdx < skiljCall.testIdx,
+    '--features mcp must precede --test');
+  assert.deepEqual(skiljCall.tests, [
+    'command_throughput',
+    'inbound_throughput',
+    'graphql_bench',
+    'agent_bench',
+  ]);
+  assert.deepEqual(coreCall.features, []);
+  assert.deepEqual(coreCall.tests, [
+    'projection_catch_up_throughput',
+    'cross_context_route_bench',
+  ]);
+  for (const name of uniqueBinaries) {
+    assert.equal(existsSync(join(binDir, name)), true, `missing copied binary ${name}`);
+  }
+
+  // Full 3-trial default compareRun (omitting --benchmarks).
+  const dir = fakeBinaries(t);
+  const defaultRun = compareRun(dir, ['--trials', '3', '--rounds', '1']);
+  assert.equal(defaultRun.status, 0, defaultRun.stderr);
+  assert.equal(defaultRun.summary.status, 'ok');
+  assert.deepEqual(defaultRun.summary.benchmarks.map(b => b.benchmark), EXPECTED_COMMITS_DEFAULTS);
+  for (const b of defaultRun.summary.benchmarks) {
+    assert.ok(b.scenarios.length > 0, `${b.benchmark} missing scenarios`);
+    for (const s of b.scenarios) {
+      assert.equal(s.baseline.trials.length, 3, `${b.benchmark} ${s.scenario} baseline trials`);
+      assert.equal(s.candidate.trials.length, 3, `${b.benchmark} ${s.scenario} candidate trials`);
+    }
+  }
+});
+
+test('part 6 benchmarks.yml baseline floor', t => {
+  const repoRoot = resolve(HERE, '..', '..');
+  const wf = readFileSync(join(repoRoot, '.github/workflows/benchmarks.yml'), 'utf8');
+  const lines = wf.split('\n');
+  const stepIdx = lines.findIndex(l => /^\s*-\s*name:\s*Resolve commits\s*$/.test(l));
+  assert.ok(stepIdx >= 0, 'benchmarks.yml missing Resolve commits step');
+  const runIdx = lines.findIndex((l, i) => i > stepIdx && /^\s*run:\s*\|\s*$/.test(l));
+  assert.ok(runIdx > stepIdx, 'Resolve commits missing run: | block');
+  const runIndent = lines[runIdx].match(/^(\s*)/)[1].length;
+  const scriptLines = [];
+  for (let i = runIdx + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim() !== '' && line.match(/^(\s*)/)[1].length <= runIndent) break;
+    scriptLines.push(line);
+  }
+  const minIndent = Math.min(
+    ...scriptLines.filter(l => l.trim() !== '').map(l => l.match(/^(\s*)/)[1].length),
+  );
+  const script = scriptLines.map(l => l.slice(minIndent)).join('\n');
+
+  const dir = mkdtempSync(join(tmpdir(), 'skilj-bench-wf-floor-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const floor = '2542be3a176b4a41d6a7fdea72837103b9107e3c';
+  const preFloor = '54e1cf9';
+
+  const runResolve = (name, BASELINE, CANDIDATE) => {
+    const outPath = join(dir, `${name}.out`);
+    writeFileSync(outPath, '');
+    const res = spawnSync(
+      'bash',
+      ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script],
+      {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH ?? '', BASELINE, CANDIDATE, GITHUB_OUTPUT: outPath },
+      },
+    );
+    assert.equal(res.status, 0, `${name} failed (${res.status}):\n${res.stdout}\n${res.stderr}`);
+    const out = {};
+    for (const line of readFileSync(outPath, 'utf8').trim().split('\n')) {
+      const eq = line.indexOf('=');
+      if (eq > 0) out[line.slice(0, eq)] = line.slice(eq + 1);
+    }
+    return out;
+  };
+
+  // (a) Empty BASELINE with CANDIDATE at floor deterministically clamps 7-day lookback to floor.
+  const atFloor = runResolve('at-floor', '', floor);
+  assert.equal(atFloor.candidate, floor);
+  assert.equal(atFloor.baseline, floor);
+
+  // (b) Empty BASELINE with HEAD resolves to floor or a descendant of floor.
+  const atHead = runResolve('at-head', '', '');
+  assert.match(atHead.baseline, /^[0-9a-f]{40}$/);
+  assert.equal(
+    spawnSync('git', ['merge-base', '--is-ancestor', floor, atHead.baseline], { cwd: repoRoot }).status,
+    0,
+    `HEAD baseline ${atHead.baseline} must be ${floor} or a descendant`,
+  );
+
+  // (c) Explicit BASELINE is never clamped.
+  const explicit = runResolve('explicit', preFloor, '');
+  assert.ok(explicit.baseline.startsWith(preFloor), `expected ${preFloor}*, got ${explicit.baseline}`);
+  assert.equal(explicit.baseline.length, 40);
+
+  // (d) Pre-floor CANDIDATE with empty BASELINE is never clamped forward to floor.
+  const beforeFloor = runResolve('pre-floor', '', preFloor);
+  assert.notEqual(beforeFloor.baseline, floor);
+  assert.equal(
+    spawnSync('git', ['merge-base', '--is-ancestor', beforeFloor.baseline, preFloor], { cwd: repoRoot }).status,
+    0,
+    `pre-floor baseline ${beforeFloor.baseline} must be an ancestor of ${preFloor}`,
+  );
+});
+
+test('part 6 documentation', () => {
+  const repoRoot = resolve(HERE, '..', '..');
+  const arch = readFileSync(join(repoRoot, 'docs/architecture.md'), 'utf8');
+  const archIndex = readFileSync(join(repoRoot, 'docs/architecture-index.md'), 'utf8');
+  const perf = readFileSync(join(repoRoot, 'docs/performance.md'), 'utf8');
+
+  const sec288Idx = arch.search(/^## 288\./m);
+  assert.ok(sec288Idx >= 0, 'docs/architecture.md must have a ## 288. section');
+  const sec288 = arch.slice(sec288Idx).split(/\n## /)[0];
+  for (const token of [
+    ...EXPECTED_COMMITS_DEFAULTS,
+    'DEFAULT_BENCHMARKS.commits',
+    'DEFAULT_BENCHMARKS.servers',
+    '2542be3a',
+    'skilj-amqp',
+    'skilj-nats',
+    'S3',
+  ]) {
+    assert.ok(sec288.includes(token), `docs/architecture.md §288 missing ${token}`);
+  }
+  assert.match(sec288, /3[- ]trials?/i, 'docs/architecture.md §288 missing 3-trial reference');
+  assert.match(sec288, /\b\d+\.\d+\s*s\b/, 'docs/architecture.md §288 missing numeric seconds');
+  assert.match(sec288, /\b\d+\.\d+%/, 'docs/architecture.md §288 missing CV percentage');
+  assert.match(archIndex, /\[§288\]\(architecture\.md#[a-z0-9-]+\)/,
+    'docs/architecture-index.md must link §288');
+
+  assert.equal(
+    perf.includes(
+      "DEFAULT_BENCHMARKS.commits (`command_throughput`, `inbound_throughput`,\n`projection_catch_up_throughput`) and `DEFAULT_BENCHMARKS.servers` (those\nthree plus `tag_read_bench`) stay unchanged",
+    ),
+    false,
+    'docs/performance.md must no longer claim DEFAULT_BENCHMARKS.commits has only three entries',
+  );
+  for (const token of [
+    ...EXPECTED_COMMITS_DEFAULTS,
+    '2542be3a',
+    'skilj-amqp',
+    'skilj-nats',
+    'S3',
+  ]) {
+    assert.ok(perf.includes(token), `docs/performance.md missing ${token}`);
+  }
+  assert.match(perf, /\b\d+\.\d+\s*s\b/, 'docs/performance.md missing numeric 3-trial runtime seconds');
+  assert.match(perf, /\b\d+\.\d+%/, 'docs/performance.md missing CV percentage');
+
+  const perfLines = perf.split('\n');
+  for (const rowPrefix of [
+    '| `projection_catch_up_throughput` |',
+    '| `projection_instances` |',
+    '| `peer_notify_bench` |',
+    '| `graphql_bench` |',
+    '| `agent_bench` |',
+  ]) {
+    assert.ok(perfLines.some(l => l.startsWith(rowPrefix)), `docs/performance.md missing ${rowPrefix}`);
+  }
 });
 
 if (process.env.SKILJ_TEST_LIVE_BENCH === '1') {
@@ -3240,5 +3481,157 @@ if (process.env.SKILJ_TEST_LIVE_BENCH === '1') {
     }, 'agent_bench', ['mcp']);
     assert.notEqual(durableFail.status, 0);
     assert.match(`${durableFail.stdout}\n${durableFail.stderr}`, /durable benchmark requires a working database; it cannot skip/);
+  });
+
+  test('live part 6 promoted weekly defaults', async t => {
+    // Check default promotion first so prove-before fails fast before starting Docker or Cargo.
+    assert.deepEqual(DEFAULT_BENCHMARKS.commits, EXPECTED_COMMITS_DEFAULTS);
+
+    const workDir = mkdtempSync(join(tmpdir(), 'skilj-live-part6-'));
+    t.after(() => rmSync(workDir, { recursive: true, force: true }));
+
+    const cname = `skilj-part6-pg19-${process.pid}-${Date.now()}`;
+    t.after(() => spawnSync('docker', ['rm', '-f', cname], { stdio: 'ignore' }));
+    const startPg = spawnSync(
+      'docker',
+      [
+        'run', '-d', '--pull', 'never', '--name', cname,
+        '-p', '127.0.0.1::5432', '--shm-size=1g',
+        '-e', 'POSTGRES_PASSWORD=postgres',
+        'postgres:19',
+        '-c', 'fsync=on',
+        '-c', 'synchronous_commit=on',
+        '-c', 'full_page_writes=on',
+        '-c', 'shared_buffers=512MB',
+        '-c', 'max_connections=200',
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(startPg.status, 0, `docker run postgres:19 failed:\n${startPg.stdout}\n${startPg.stderr}`);
+
+    let ready = false;
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      const check = spawnSync('docker', ['exec', cname, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1'], {
+        encoding: 'utf8',
+      });
+      if (check.status === 0) {
+        ready = true;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 500));
+    }
+    assert.ok(ready, `postgres:19 container ${cname} did not become ready within 60s`);
+
+    const portRes = spawnSync('docker', ['port', cname, '5432/tcp'], { encoding: 'utf8' });
+    assert.equal(portRes.status, 0, `docker port failed: ${portRes.stderr}`);
+    const port = portRes.stdout.trim().split('\n')[0].split(':').pop().trim();
+    const dbUrl = `postgres://postgres:postgres@127.0.0.1:${port}/postgres`;
+
+    const promoted = [
+      'command_options',
+      'inbound_batch',
+      'projection_instances',
+      'graphql_bench',
+      'agent_bench',
+      'cross_context_route_bench',
+    ];
+    const baselineBin = join(workDir, 'bin', 'baseline');
+    compareMod.buildBinaries(
+      REPO_ROOT,
+      'part6-live',
+      { benchmarks: promoted, targetDir: process.env.CARGO_TARGET_DIR || join(REPO_ROOT, 'target') },
+      baselineBin,
+    );
+    symlinkSync('baseline', join(workDir, 'bin', 'candidate'));
+
+    const outDir = join(workDir, 'out');
+    const res = spawnSync(
+      process.execPath,
+      [
+        join(HERE, 'compare.mjs'),
+        '--baseline', 'HEAD',
+        '--candidate', 'HEAD',
+        '--binaries', join(workDir, 'bin'),
+        '--trials', '3',
+        '--rounds', '2',
+        '--require-durable',
+        '--benchmarks', promoted.join(','),
+        '--out', outDir,
+      ],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        maxBuffer: 1 << 28,
+        env: { ...process.env, DATABASE_URL: dbUrl },
+      },
+    );
+    assert.equal(res.status, 0, `compare.mjs failed (status ${res.status}):\n${res.stdout}\n${res.stderr}`);
+    const summary = JSON.parse(readFileSync(join(outDir, 'summary.json'), 'utf8'));
+    assert.equal(summary.status, 'ok');
+    assert.deepEqual(summary.benchmarks.map(b => b.benchmark), promoted);
+
+    const wallByLabel = new Map();
+    for (const line of res.stdout.split('\n')) {
+      const m = line.match(/^([a-z0-9_-]+): \d+ scenarios in (\d+(?:\.\d+)?) s$/);
+      if (m) wallByLabel.set(m[1], Number(m[2]));
+    }
+
+    for (const b of promoted) {
+      let elapsedUsSum = 0;
+      let wallSecSum = 0;
+      for (const side of ['baseline', 'candidate']) {
+        for (let trial = 1; trial <= 3; trial++) {
+          const label = `${side}-${b}-t${trial}`;
+          const raw = parseRecords(readFileSync(join(outDir, 'raw', `${label}.jsonl`), 'utf8'));
+          const complete = raw.find(r => r.kind === 'complete');
+          assert.ok(complete, `${label} missing complete record`);
+          assert.ok(
+            String(complete.environment?.postgres?.server_version ?? '').startsWith('19.'),
+            `${label} server_version=${complete.environment?.postgres?.server_version}`,
+          );
+          assert.equal(complete.environment?.postgres?.fsync, 'on', `${label} fsync`);
+          assert.equal(complete.environment?.postgres?.synchronous_commit, 'on', `${label} synchronous_commit`);
+          assert.equal(complete.environment?.postgres?.full_page_writes, 'on', `${label} full_page_writes`);
+          if (side === 'candidate') {
+            for (const rec of raw.filter(r => r.kind === 'scenario')) {
+              elapsedUsSum += rec.elapsed_us;
+            }
+            wallSecSum += wallByLabel.get(label) ?? 0;
+          }
+        }
+      }
+      const elapsedSec = elapsedUsSum / 1e6;
+      const benchSummary = summary.benchmarks.find(entry => entry.benchmark === b);
+      assert.ok(benchSummary, `summary missing ${b}`);
+      const cvs = [];
+      for (const s of benchSummary.scenarios) {
+        assert.equal(s.baseline.trials.length, 3, `${b} ${s.scenario} baseline trials`);
+        assert.equal(s.candidate.trials.length, 3, `${b} ${s.scenario} candidate trials`);
+        assert.ok(
+          Number.isFinite(s.baseline.throughput.cv) && s.baseline.throughput.cv <= 0.36,
+          `${b} ${s.scenario} baseline cv=${s.baseline.throughput.cv} > 0.36`,
+        );
+        assert.ok(
+          Number.isFinite(s.candidate.throughput.cv) && s.candidate.throughput.cv <= 0.36,
+          `${b} ${s.scenario} candidate cv=${s.candidate.throughput.cv} > 0.36`,
+        );
+        cvs.push(s.baseline.throughput.cv, s.candidate.throughput.cv);
+      }
+      const medianCv = median(cvs);
+      const minCv = Math.min(...cvs);
+      const maxCv = Math.max(...cvs);
+      console.log(JSON.stringify({
+        part6_live_measurement: b,
+        candidate_wall_s: Number(wallSecSum.toFixed(1)),
+        candidate_elapsed_s: Number(elapsedSec.toFixed(1)),
+        cv_min_pct: Number((minCv * 100).toFixed(1)),
+        cv_median_pct: Number((medianCv * 100).toFixed(1)),
+        cv_max_pct: Number((maxCv * 100).toFixed(1)),
+      }));
+      assert.ok(elapsedSec < 120, `${b} candidate 3-trial elapsed_us sum ${elapsedSec.toFixed(1)}s >= 120s`);
+      assert.ok(wallSecSum > 0 && wallSecSum < 120, `${b} candidate 3-trial wall time ${wallSecSum.toFixed(1)}s >= 120s`);
+      assert.ok(medianCv <= 0.20, `${b} median scenario cv=${medianCv.toFixed(4)} > 0.20`);
+    }
   });
 }

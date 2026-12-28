@@ -200,13 +200,24 @@ export const BINARY = {
 const usesPostgres = benchmark => BENCHMARKS[benchmark]?.postgres !== false;
 
 /**
- * What each mode runs unless --benchmarks says otherwise. The two-commit
- * default stays the set it always was, so a baseline from before
- * tag_read_bench recorded anything still compares, and server comparisons
- * stay on the four PostgreSQL-focused benchmarks by default.
+ * What each mode runs unless --benchmarks says otherwise. Two-commit weekly
+ * comparisons run the fast, stable Postgres-only set covering the core command,
+ * inbound, projection, GraphQL, MCP agent, and cross-context route surfaces,
+ * while server comparisons stay on the four PostgreSQL-focused benchmarks by
+ * default.
  */
 export const DEFAULT_BENCHMARKS = {
-  commits: ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput'],
+  commits: [
+    'command_throughput',
+    'command_options',
+    'inbound_throughput',
+    'inbound_batch',
+    'projection_catch_up_throughput',
+    'projection_instances',
+    'graphql_bench',
+    'agent_bench',
+    'cross_context_route_bench',
+  ],
   servers: ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench'],
 };
 

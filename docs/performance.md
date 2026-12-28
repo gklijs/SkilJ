@@ -329,13 +329,19 @@ unless given `--allow-embedded`; an embedded server is not durable, and
 `--require-durable` (which CI passes) fails any run whose server does not
 report `fsync`, `synchronous_commit` and `full_page_writes` on.
 
-What it runs, by default 2 rounds per run after each benchmark's own warm-up:
+What it runs in `commits` mode by default (`DEFAULT_BENCHMARKS.commits`, 9 fast Postgres-only benchmarks, 2 rounds per run after each benchmark's own warm-up; [docs/architecture.md §288](architecture.md#issue-277-weekly-defaults)):
 
 | benchmark | scenarios | what it measures |
 |---|---|---|
 | `command_throughput` | `spread/8w`, `ind-hot/8w`, `hot/8w`, `hot-snap/8w` | 8 concurrent callers through `POST /v1/commands/trigger` on the in-process router (no network): independent tags with empty and with growing histories, one shared hot tag, and the hot tag decided from a snapshot |
+| `command_options` | `spread-idem/8w`, `spread-blind/8w`, `spread-sync/8w` | `spread-idem` (unique `Idempotency-Key` header, or per-item `idempotencyKey` with `SKILJ_BENCH_BATCH`), `spread-blind` (isolated section-205 `BlindErasure::Keep` blind-tag context without `SensitiveField` or `KeyService`), and `spread-sync` (isolated context with keyed `SyncBalance` synchronous projection) via `command_throughput` (`SKILJ_BENCH_WORKLOADS=spread-idem,spread-blind,spread-sync`, `SKILJ_BENCH_WORKERS=8`) |
 | `inbound_throughput` | `external/1p`, `external/8p`, `trigger/1p`, `trigger/8p` | the two single-message endpoints a broker bridge calls, one message in flight per partition, 1 and 8 partitions (`SKILJ_BENCH_KINDS=external,trigger`; the binary also supports `external-batch`, `SKILJ_BENCH_BATCH`, `SKILJ_BENCH_MESSAGES`, and `SKILJ_BENCH_REQUIRE_DURABLE=1`, docs/architecture.md §285) |
+| `inbound_batch` | `external-batch/1p`, `external-batch/8p` | uniform `POST /v1/events/external/batch` ingestion with `stopAtFirstFailure: true` and per-item `dedupe` cursors via `inbound_throughput` (`SKILJ_BENCH_KINDS=external-batch`, default `SKILJ_BENCH_BATCH=10`, default `SKILJ_BENCH_MESSAGES=400`; messages must be a positive multiple of 8 and batch size must divide `messages / 8`) |
 | `projection_catch_up_throughput` | `total`, `per-account`, `both`, `partitioned` | catching four projection shapes up on 5,000 committed events, back to back with no background task (`SKILJ_BENCH_SCENARIOS=total,per-account,both,partitioned`; the binary also supports `partitioned-2i`, `partitioned-4i`, `SKILJ_BENCH_EVENTS`, and `SKILJ_BENCH_REQUIRE_DURABLE=1`, docs/architecture.md §286) |
+| `projection_instances` | `partitioned`, `partitioned-2i`, `partitioned-4i` | single-pool vs 2-pool and 4-pool concurrent advisory-lock catch-up on `Partitioned` (`PARTITION_COUNT = 4`) via `projection_catch_up_throughput` (`SKILJ_BENCH_SCENARIOS=partitioned,partitioned-2i,partitioned-4i`, `SKILJ_BENCH_EVENTS`, `SKILJ_BENCH_REQUIRE_DURABLE=1`) |
+| `graphql_bench` | `submit-command/1c`, `submit-command/8c`, `projection/1c`, `projection/8c`, `entities/1c`, `entities/8c` | in-process `POST /graphql` (`submitCommand`, `projection`, `_entities`) on `Skilj::graphql_router()` across 4 federated bounded contexts x 8 command types (`32` total) and keyed sync `BenchBalance` with non-superadmin Role JWTs (`SKILJ_BENCH_KINDS`, `SKILJ_BENCH_REQUESTS`, `SKILJ_BENCH_ENTITIES_BATCH`, `SKILJ_BENCH_REQUIRE_DURABLE=1`) |
+| `agent_bench` | `tools-list/1c`, `tools-list/8c`, `tools-call/1c`, `tools-call/8c` | in-process `POST /v1/mcp` on `Skilj::agent_router()` across 4 bounded contexts x 8 `agent_callable` command types (`32` tools total) with a non-superadmin Role JWT; requires `--features mcp` (`features: ['mcp']` in `compare.mjs`, `SKILJ_BENCH_KINDS`, `SKILJ_BENCH_REQUESTS`, `SKILJ_BENCH_REQUIRE_DURABLE=1`) |
+| `cross_context_route_bench` | `single-200`, `concurrent-4x200`, `single-event-tick` | `db::catch_up_cross_context_route` single-route, 4-route concurrent, and single-event tick guard |
 
 How a comparison runs:
 
@@ -401,44 +407,69 @@ scenarios (-51% to -78%). The same commit against itself varied by up to 36%
 has to clear.
 
 `.github/workflows/benchmarks.yml` runs the same comparison weekly, main
-against main as it was 7 days earlier, and on manual dispatch with any two
-commits, a trial count and extra candidate environment. It runs against a
-Postgres 19.0 container (the Debian image; the tag pins the minor) with
-fixed, durable settings, caps each benchmark run at 20 minutes and the job
-at 150, and keeps raw records, logs and summaries as an artifact for 30
-days. Until issue #262 that container was Postgres 17.6: weekly results
-from before the switch are not comparable with later ones. Shared runners
-are noisy: before any threshold is proposed, the same commit's spread over
-several weekly runs needs to be known.
+against main as it was 7 days earlier (clamped to the floor commit
+`2542be3a176b4a41d6a7fdea72837103b9107e3c`, i.e., `2542be3a`, when
+`inputs.baseline` is empty and the 7-day commit is an ancestor of `2542be3a`,
+so weekly runs never select a pre-#277 baseline missing the promoted
+benchmarks), and on manual dispatch with any two commits (explicit
+`inputs.baseline` and pre-floor candidates stay untouched), a trial count and
+extra candidate environment. It runs against a Postgres 19.0 container (the
+Debian image; the tag pins the minor) with fixed, durable settings, caps each
+benchmark run at 20 minutes and the job at 150, and keeps raw records, logs
+and summaries as an artifact for 30 days. Until issue #262 that container was
+Postgres 17.6: weekly results from before the switch are not comparable with
+later ones. Shared runners are noisy: before any threshold is proposed, the
+same commit's spread over several weekly runs needs to be known.
 
 Other options: `--rounds`, `--commands`, `--benchmarks`, `--baseline-env`,
 `--out` and `--binaries` (prebuilt binaries, which `compare.test.mjs` uses);
 `node scripts/bench/compare.mjs --help` lists them.
 
-`DEFAULT_BENCHMARKS.commits` (`command_throughput`, `inbound_throughput`,
-`projection_catch_up_throughput`) and `DEFAULT_BENCHMARKS.servers` (those
-three plus `tag_read_bench`) stay unchanged by default. Pass `--benchmarks`
-to opt into the four #276 recorder benchmarks or the opt-in
-`command_throughput` and `inbound_throughput` presets (`command_batch`,
-`command_instances`, `command_multi`, `command_options`, and `inbound_batch`,
-which share the `command_throughput` and `inbound_throughput` binaries with
-preconfigured environment variables) as well:
+`DEFAULT_BENCHMARKS.commits` promotes the nine fast, stable Postgres-only
+benchmarks listed in the weekly default table above (`command_throughput`,
+`command_options`, `inbound_throughput`, `inbound_batch`,
+`projection_catch_up_throughput`, `projection_instances`, `graphql_bench`,
+`agent_bench`, and `cross_context_route_bench`), while
+`DEFAULT_BENCHMARKS.servers` (`command_throughput`, `inbound_throughput`,
+`projection_catch_up_throughput`, and `tag_read_bench`) stays unchanged.
+Before promotion, all six newly promoted presets were measured over 3 trials
+(`--rounds 2 --require-durable`) against a durable `postgres:19` container
+(`fsync=on`, `synchronous_commit=on`, `full_page_writes=on`,
+`shared_buffers=512MB`, `max_connections=200`); every benchmark completed well
+within the ~2-minute (`120.0 s`) candidate 3-trial wall-clock budget with
+scenario CV <= 36% and median CV <= 20%:
+
+| promoted weekly default | candidate 3-trial wall | candidate 3-trial elapsed | scenario CV range (median) |
+|---|---|---|---|
+| `command_options` | 84.8 s | 21.1 s | 0.5%..3.9% (median 1.9%) |
+| `inbound_batch` | 12.6 s | 2.4 s | 0.3%..2.5% (median 1.4%) |
+| `projection_instances` | 46.9 s | 2.9 s | 2.3%..5.3% (median 3.2%) |
+| `graphql_bench` | 50.9 s | 29.9 s | 0.6%..7.0% (median 2.8%) |
+| `agent_bench` | 46.8 s | 30.4 s | 0.2%..3.2% (median 2.1%) |
+| `cross_context_route_bench` | 47.2 s | 7.0 s | 1.1%..3.4% (median 1.9%) |
+
+The remaining eight heavier, artificial-latency, multi-socket, large-history,
+or non-Postgres container presets stay opt-in via `--benchmarks`:
 
 | opt-in benchmark | scenarios | notes |
 |---|---|---|
 | `command_batch` | `spread/1w/8c`, `spread/8w/8c`, `ind-hot/1w/8c`, `ind-hot/8w/8c`, `hot/1w/8c`, `hot/8w/8c`, `hot-snap/1w/8c`, `hot-snap/8w/8c` | `POST /v1/commands/trigger/batch` via `command_throughput` (`SKILJ_BENCH_WORKLOADS=spread,ind-hot,hot,hot-snap`, `SKILJ_BENCH_WORKERS=0`, `SKILJ_BENCH_BATCH=8`) |
 | `command_instances` | `spread/8w`, `ind-hot/8w`, `hot/8w`, `hot-snap/8w` | 2 instances with +1 ms simulated Postgres round-trip latency via `command_throughput` (`SKILJ_BENCH_WORKLOADS=spread,ind-hot,hot,hot-snap`, `SKILJ_BENCH_WORKERS=8`, `SKILJ_BENCH_INSTANCES=2`, `SKILJ_BENCH_LATENCY_MS=1`) |
 | `command_multi` | `multi/8bc/1w`, `multi/8bc/8w` | 8 concurrent bounded contexts sharing database-wide `NOTIFY` via `command_throughput` (`SKILJ_BENCH_WORKLOADS=multi`) |
-| `command_options` | `spread-idem/8w`, `spread-blind/8w`, `spread-sync/8w` | `spread-idem` (unique `Idempotency-Key` header, or per-item `idempotencyKey` with `SKILJ_BENCH_BATCH`), `spread-blind` (isolated section-205 `BlindErasure::Keep` blind-tag context without `SensitiveField` or `KeyService`), and `spread-sync` (isolated context with keyed `SyncBalance` synchronous projection) via `command_throughput` (`SKILJ_BENCH_WORKLOADS=spread-idem,spread-blind,spread-sync`, `SKILJ_BENCH_WORKERS=8`) |
-| `inbound_batch` | `external-batch/1p`, `external-batch/8p` | uniform `POST /v1/events/external/batch` ingestion with `stopAtFirstFailure: true` and per-item `dedupe` cursors via `inbound_throughput` (`SKILJ_BENCH_KINDS=external-batch`, default `SKILJ_BENCH_BATCH=10`, default `SKILJ_BENCH_MESSAGES=400`; messages must be a positive multiple of 8 and batch size must divide `messages / 8`) |
-| `projection_instances` | `partitioned`, `partitioned-2i`, `partitioned-4i` | single-pool vs 2-pool and 4-pool concurrent advisory-lock catch-up on `Partitioned` (`PARTITION_COUNT = 4`) via `projection_catch_up_throughput` (`SKILJ_BENCH_SCENARIOS=partitioned,partitioned-2i,partitioned-4i`, `SKILJ_BENCH_EVENTS`, `SKILJ_BENCH_REQUIRE_DURABLE=1`) |
 | `peer_notify_bench` | `peer-0sub`, `peer-1sub`, `peer-4sub` | writer `POST /v1/commands/trigger` throughput alongside connected peer `Skilj` instances listening on `skilj_events` with 0, 1, or 4 live `graphql-transport-ws` `allEvents` subscribers (`SKILJ_BENCH_PEERS`, `SKILJ_BENCH_SUBSCRIBERS`, `SKILJ_BENCH_COMMANDS`, `SKILJ_BENCH_REQUIRE_DURABLE=1`) |
-| `graphql_bench` | `submit-command/1c`, `submit-command/8c`, `projection/1c`, `projection/8c`, `entities/1c`, `entities/8c` | in-process `POST /graphql` (`submitCommand`, `projection`, `_entities`) on `Skilj::graphql_router()` across 4 federated bounded contexts x 8 command types (`32` total) and keyed sync `BenchBalance` with non-superadmin Role JWTs (`SKILJ_BENCH_KINDS`, `SKILJ_BENCH_REQUESTS`, `SKILJ_BENCH_ENTITIES_BATCH`, `SKILJ_BENCH_REQUIRE_DURABLE=1`) |
-| `agent_bench` | `tools-list/1c`, `tools-list/8c`, `tools-call/1c`, `tools-call/8c` | in-process `POST /v1/mcp` on `Skilj::agent_router()` across 4 bounded contexts x 8 `agent_callable` command types (`32` tools total) with a non-superadmin Role JWT; requires `--features mcp` (`features: ['mcp']` in `compare.mjs`, `SKILJ_BENCH_KINDS`, `SKILJ_BENCH_REQUESTS`, `SKILJ_BENCH_REQUIRE_DURABLE=1`) |
+| `tag_read_bench` | `tags/short`, `tags/short-2-customers`, `tags/hot`, `tags/hot-after`, `tags/short-after`, `items/short`, `items/hot-latest`, `items/hot-latest-all`, `items/hot-after` | 1,000,000-event (or 100,000-event in server mode) tag and item lookup scans; default in `servers` mode and opt-in in `commits` mode |
 | `blob_storage_bench` | `get-32mib`, `put-32mib` | 32 MiB compressible `PostgresBlobStore` reads and writes |
-| `cross_context_route_bench` | `single-200`, `concurrent-4x200`, `single-event-tick` | `db::catch_up_cross_context_route` single-route, 4-route concurrent, and single-event tick guard |
 | `temporal_ack_bench` | `page-50`, `page-1` | `skilj_temporal::poll_once` against `temporal-test-server` (non-Postgres) |
 | `kafka_commit_bench` | `batched-4p`, `single-off` | `skilj_kafka::run_inbound_until_with` against KRaft Kafka in Docker (non-Postgres) |
+
+Container benchmarks for `skilj-amqp`, `skilj-nats`, and `skilj-blob-s3` (S3)
+are intentionally omitted/deferred: `inbound_throughput` and `inbound_batch`
+together with `kafka_commit_bench` and `cross_context_route_bench` already
+cover SkilJ's inbound HTTP/Postgres surface, shared `skilj-bridge` HTTP
+batching, and cross-context routing without maintaining additional non-weekly
+Docker-only harnesses or unpinned broker tags (such as
+`apache/artemis:latest-alpine`), while S3 object-store container benchmarking
+remains deferred because it requires MinIO or S3Mock.
 
 `temporal_ack_bench` and `kafka_commit_bench` do not use Postgres: in
 `commits` mode `compare.mjs` skips the `DATABASE_URL` requirement when no
