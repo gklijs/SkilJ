@@ -42,7 +42,7 @@ const write = record => appendFileSync(env.SKILJ_BENCH_RECORD, JSON.stringify({ 
 const nineteen = /pg19|:5419/.test(env.DATABASE_URL ?? '');
 const versionNum = env.FAKE_SERVER_VERSION_NUM ?? (nineteen ? '190000' : '180006');
 const lockPass = env.SKILJ_BENCH_LOCK_PASS === '1';
-const appends = ['command_throughput', 'inbound_throughput'].includes(benchmark);
+const appends = ['command_throughput', 'inbound_throughput', 'peer_notify_bench'].includes(benchmark);
 const server = (scenario, ops = 50) => env.SKILJ_BENCH_SERVER_STATS !== '1' ? undefined : {
   wal_bytes: 100000, wal: { records: 500, record_bytes: 60000, fpi_bytes: nineteen ? 30000 : 36000, combined_bytes: 96000 },
   wal_error: null, fpi_share: nineteen ? 0.31 : 0.375, settle: 'idle', settle_ms: 11000, settle_wal_bytes: 128,
@@ -113,6 +113,56 @@ if (benchmark === 'command_throughput') {
       });
     }
   }
+} else if (benchmark === 'projection_catch_up_throughput') {
+  const rawScenarios = env.SKILJ_BENCH_SCENARIOS;
+  const scenarios = (rawScenarios !== undefined ? rawScenarios : 'total,per-account,both,partitioned,partitioned-2i,partitioned-4i')
+    .split(',').filter(Boolean);
+  const allowed = new Set(['total', 'per-account', 'both', 'partitioned', 'partitioned-2i', 'partitioned-4i']);
+  if (scenarios.length === 0 || scenarios.some(s => !allowed.has(s))) {
+    console.error('invalid SKILJ_BENCH_SCENARIOS: ' + rawScenarios);
+    process.exit(101);
+  }
+  const events = Number(env.SKILJ_BENCH_EVENTS ?? 5000);
+  const projMap = {
+    total: ['Total'],
+    'per-account': ['PerAccount'],
+    both: ['Total', 'TotalCopy', 'PerAccount', 'PerAccountCopy'],
+    partitioned: ['Partitioned'],
+    'partitioned-2i': ['Partitioned'],
+    'partitioned-4i': ['Partitioned'],
+  };
+  scenarioItems = scenarios.map(name => {
+    const settings = { projections: projMap[name], events, accounts: 500, ticks: 5 };
+    if (name === 'partitioned-2i') settings.instances = 2;
+    else if (name === 'partitioned-4i') settings.instances = 4;
+    return { name, unit: 'event', operations: events, settings };
+  });
+} else if (benchmark === 'peer_notify_bench') {
+  const peers = Number(env.SKILJ_BENCH_PEERS ?? 1);
+  if (!Number.isInteger(peers) || peers < 1) {
+    console.error('invalid SKILJ_BENCH_PEERS: ' + env.SKILJ_BENCH_PEERS);
+    process.exit(101);
+  }
+  const rawSubs = env.SKILJ_BENCH_SUBSCRIBERS;
+  const subsList = (rawSubs !== undefined ? rawSubs : '0,1,4').split(',').filter(Boolean).map(Number);
+  if (subsList.length === 0 || subsList.some(n => !Number.isInteger(n) || n < 0)) {
+    console.error('invalid SKILJ_BENCH_SUBSCRIBERS: ' + rawSubs);
+    process.exit(101);
+  }
+  const commands = Number(env.SKILJ_BENCH_COMMANDS ?? 400);
+  scenarioItems = subsList.map(subs => ({
+    name: 'peer-' + subs + 'sub',
+    unit: 'command',
+    operations: commands,
+    settings: {
+      peers,
+      verified_peer_listeners: peers,
+      subscribers_per_peer: subs,
+      total_subscribers: peers * subs,
+      workers: 8,
+      commands,
+    },
+  }));
 } else {
   scenarioItems = (env.FAKE_SCENARIOS ?? '').split(',').filter(Boolean).map(name => ({ name, settings: {} }));
 }
@@ -164,7 +214,8 @@ function fakeBinaries(t) {
     mkdirSync(join(dir, 'bin', side), { recursive: true });
     for (const binary of binaries) {
       const path = join(dir, 'bin', side, binary);
-      if (binary === 'command_throughput' || binary === 'inbound_throughput') {
+      if (binary === 'command_throughput' || binary === 'inbound_throughput'
+        || binary === 'projection_catch_up_throughput' || binary === 'peer_notify_bench') {
         writeFileSync(path, `#!/usr/bin/env bash
 FAKE_BINARY=${binary} exec node ${join(dir, 'fake-bench.mjs')} "$@"
 `);
@@ -1363,17 +1414,349 @@ test('opt-in part 3 matrix: SKILJ_BENCH_KINDS, inbound_batch, and command_option
   }
 });
 
+// Issue #277 part 4: projection_instances (multi-instance partitioned catch-up) and peer_notify_bench.
+
+test('opt-in part 4 projection: pins projection_catch_up_throughput, registers projection_instances, deduplicates buildBinaries, and validates settings', t => {
+  assert.ok(compareMod.BINARY, 'BINARY must be exported');
+  assert.equal(compareMod.BINARY.projection_catch_up_throughput, 'projection_catch_up_throughput');
+  assert.equal(compareMod.BINARY.projection_instances, 'projection_catch_up_throughput');
+
+  assert.deepEqual(BENCHMARKS.projection_catch_up_throughput?.env, {
+    SKILJ_BENCH_SCENARIOS: 'total,per-account,both,partitioned',
+  });
+  assert.deepEqual(BENCHMARKS.projection_catch_up_throughput?.scenarios, [
+    'total', 'per-account', 'both', 'partitioned',
+  ]);
+
+  assert.equal(BENCHMARKS.projection_instances?.package, 'skilj-core');
+  assert.equal(BENCHMARKS.projection_instances?.test, 'async_projection_catch_up_throughput');
+  assert.deepEqual(BENCHMARKS.projection_instances?.env, {
+    SKILJ_BENCH_SCENARIOS: 'partitioned,partitioned-2i,partitioned-4i',
+  });
+  assert.deepEqual(BENCHMARKS.projection_instances?.scenarios, [
+    'partitioned', 'partitioned-2i', 'partitioned-4i',
+  ]);
+  assert.notEqual(BENCHMARKS.projection_instances?.postgres, false);
+
+  assert.equal(typeof compareMod.buildBinaries, 'function', 'buildBinaries must be exported');
+  const buildDir = mkdtempSync(join(tmpdir(), 'skilj-bench-build-proj-'));
+  t.after(() => rmSync(buildDir, { recursive: true, force: true }));
+  const builtExe = join(buildDir, 'built-projection_catch_up_throughput');
+  writeFileSync(builtExe, '#!/bin/sh\nexit 0\n');
+  const binDir = join(buildDir, 'bin');
+
+  const cargoCalls = [];
+  const runner = (command, args) => {
+    cargoCalls.push([command, args]);
+    return JSON.stringify({
+      reason: 'compiler-artifact',
+      target: { name: 'projection_catch_up_throughput' },
+      executable: builtExe,
+    }) + '\n';
+  };
+
+  compareMod.buildBinaries(
+    buildDir,
+    'test-projection-build',
+    {
+      benchmarks: ['projection_catch_up_throughput', 'projection_instances'],
+      targetDir: join(buildDir, 'target'),
+    },
+    binDir,
+    runner,
+  );
+
+  assert.equal(cargoCalls.length, 1);
+  assert.equal(cargoCalls[0][0], 'cargo');
+  const args = cargoCalls[0][1];
+  const testFlags = [];
+  for (let i = 0; i < args.length - 1; i++) {
+    if (args[i] === '--test') testFlags.push(args[i + 1]);
+  }
+  assert.deepEqual(testFlags, ['projection_catch_up_throughput']);
+  assert.equal(existsSync(join(binDir, 'projection_catch_up_throughput')), true);
+  assert.equal(existsSync(join(binDir, 'projection_instances')), false);
+
+  const makeProjRecords = recordBenchmark => {
+    const out = BENCHMARKS.projection_instances.scenarios.map(s => ({
+      format: 1,
+      benchmark: recordBenchmark,
+      benchmark_version: 1,
+      kind: 'scenario',
+      scenario: s,
+      round: 1,
+      unit: 'event',
+      operations: 5000,
+      expected_operations: 5000,
+      elapsed_us: 50000,
+      samples_us: [50000],
+    }));
+    out.push({
+      format: 1,
+      benchmark: recordBenchmark,
+      benchmark_version: 1,
+      kind: 'complete',
+      scenarios: out.length,
+    });
+    return out;
+  };
+
+  assert.deepEqual(
+    validateRun(makeProjRecords('projection_catch_up_throughput'), {
+      benchmark: 'projection_instances',
+      recordBenchmark: compareMod.BINARY.projection_instances,
+      scenarios: BENCHMARKS.projection_instances.scenarios,
+      rounds: 1,
+    }),
+    [],
+  );
+  const wrongProj = validateRun(makeProjRecords('command_throughput'), {
+    benchmark: 'projection_instances',
+    recordBenchmark: compareMod.BINARY.projection_instances,
+    scenarios: BENCHMARKS.projection_instances.scenarios,
+    rounds: 1,
+  });
+  assert.ok(wrongProj.length > 0);
+  assert.ok(wrongProj.every(msg => msg.startsWith('projection_instances:')), JSON.stringify(wrongProj));
+  assert.ok(wrongProj.some(msg => /command_throughput/.test(msg)), JSON.stringify(wrongProj));
+
+  const dir = fakeBinaries(t);
+  const projBin = join(dir, 'bin', 'baseline', 'projection_catch_up_throughput');
+  const unsetRecord = join(dir, 'projection-unset.jsonl');
+  const unsetEnv = { ...process.env, SKILJ_BENCH_RECORD: unsetRecord, SKILJ_BENCH_ROUNDS: '1' };
+  delete unsetEnv.SKILJ_BENCH_SCENARIOS;
+  const unsetRes = spawnSync(projBin, [], { encoding: 'utf8', env: unsetEnv });
+  assert.equal(unsetRes.status, 0, unsetRes.stderr);
+  const unsetRecords = parseRecords(readFileSync(unsetRecord, 'utf8'));
+  assert.deepEqual(
+    unsetRecords.filter(r => r.kind === 'scenario').map(r => r.scenario),
+    ['total', 'per-account', 'both', 'partitioned', 'partitioned-2i', 'partitioned-4i'],
+  );
+
+  const badScenarios = spawnSync(projBin, [], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      SKILJ_BENCH_RECORD: join(dir, 'projection-bad.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SCENARIOS: 'bogus',
+    },
+  });
+  assert.notEqual(badScenarios.status, 0, 'invalid SKILJ_BENCH_SCENARIOS must fail');
+
+  const instOnly = compareRun(dir, ['--trials', '1', '--rounds', '1', '--benchmarks', 'projection_instances']);
+  assert.equal(instOnly.status, 0, instOnly.stderr);
+  assert.equal(instOnly.summary.status, 'ok');
+  assert.deepEqual(instOnly.summary.benchmarks.map(b => b.benchmark), ['projection_instances']);
+  assert.deepEqual(
+    instOnly.summary.benchmarks[0].scenarios.map(s => s.scenario),
+    ['partitioned', 'partitioned-2i', 'partitioned-4i'],
+  );
+
+  const bothRun = compareRun(dir, [
+    '--trials', '1', '--rounds', '1',
+    '--benchmarks', 'projection_catch_up_throughput,projection_instances',
+  ]);
+  assert.equal(bothRun.status, 0, bothRun.stderr);
+  assert.equal(bothRun.summary.status, 'ok');
+  assert.deepEqual(
+    bothRun.summary.benchmarks.map(b => b.benchmark),
+    ['projection_catch_up_throughput', 'projection_instances'],
+  );
+
+  for (const side of ['baseline', 'candidate']) {
+    const baseRaw = parseLines(readFileSync(join(bothRun.out, 'raw', `${side}-projection_catch_up_throughput-t1.jsonl`), 'utf8'));
+    const baseScenarios = baseRaw.filter(r => r.kind === 'scenario');
+    assert.deepEqual(baseScenarios.map(r => r.scenario), ['total', 'per-account', 'both', 'partitioned']);
+    for (const r of baseScenarios) {
+      assert.deepEqual(Object.keys(r.settings).sort(), ['accounts', 'events', 'projections', 'ticks']);
+      assert.equal('instances' in r.settings, false, `${r.scenario} must omit settings.instances`);
+    }
+
+    const instRaw = parseLines(readFileSync(join(bothRun.out, 'raw', `${side}-projection_instances-t1.jsonl`), 'utf8'));
+    const instScenarios = instRaw.filter(r => r.kind === 'scenario');
+    assert.deepEqual(instScenarios.map(r => r.scenario), ['partitioned', 'partitioned-2i', 'partitioned-4i']);
+    for (const r of instScenarios) {
+      if (r.scenario === 'partitioned') {
+        assert.deepEqual(Object.keys(r.settings).sort(), ['accounts', 'events', 'projections', 'ticks']);
+        assert.equal('instances' in r.settings, false);
+      } else {
+        assert.equal(r.settings.instances, r.scenario === 'partitioned-2i' ? 2 : 4);
+      }
+    }
+  }
+});
+
+test('opt-in part 4 matrix: peer_notify_bench and projection_instances run individually and combined in commits and servers modes', t => {
+  assert.ok(compareMod.BINARY, 'BINARY must be exported');
+  assert.equal(compareMod.BINARY.peer_notify_bench, 'peer_notify_bench');
+
+  assert.equal(BENCHMARKS.peer_notify_bench?.package, 'skilj');
+  assert.equal(BENCHMARKS.peer_notify_bench?.test, 'peer_notify_bench');
+  assert.deepEqual(BENCHMARKS.peer_notify_bench?.env, {});
+  assert.deepEqual(BENCHMARKS.peer_notify_bench?.scenarios, ['peer-0sub', 'peer-1sub', 'peer-4sub']);
+  assert.notEqual(BENCHMARKS.peer_notify_bench?.postgres, false);
+
+  assert.deepEqual(DEFAULT_BENCHMARKS.commits,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput']);
+  assert.deepEqual(DEFAULT_BENCHMARKS.servers,
+    ['command_throughput', 'inbound_throughput', 'projection_catch_up_throughput', 'tag_read_bench']);
+
+  const dir = fakeBinaries(t);
+  assert.equal(existsSync(join(dir, 'bin', 'baseline', 'peer_notify_bench')), true);
+  assert.equal(existsSync(join(dir, 'bin', 'baseline', 'projection_catch_up_throughput')), true);
+  assert.equal(existsSync(join(dir, 'bin', 'baseline', 'projection_instances')), false);
+
+  const peerAlone = compareRun(dir, ['--trials', '1', '--rounds', '1', '--benchmarks', 'peer_notify_bench']);
+  assert.equal(peerAlone.status, 0, peerAlone.stderr);
+  assert.equal(peerAlone.summary.status, 'ok');
+  assert.deepEqual(peerAlone.summary.benchmarks.map(b => b.benchmark), ['peer_notify_bench']);
+  assert.deepEqual(
+    peerAlone.summary.benchmarks[0].scenarios.map(s => s.scenario),
+    ['peer-0sub', 'peer-1sub', 'peer-4sub'],
+  );
+
+  const pairRun = compareRun(dir, ['--trials', '1', '--rounds', '1', '--benchmarks', 'projection_instances,peer_notify_bench']);
+  assert.equal(pairRun.status, 0, pairRun.stderr);
+  assert.equal(pairRun.summary.status, 'ok');
+  assert.deepEqual(
+    pairRun.summary.benchmarks.map(b => b.benchmark),
+    ['projection_instances', 'peer_notify_bench'],
+  );
+
+  const trio = ['projection_catch_up_throughput', 'projection_instances', 'peer_notify_bench'];
+  const trioRun = compareRun(dir, ['--trials', '3', '--rounds', '1', '--benchmarks', trio.join(',')]);
+  assert.equal(trioRun.status, 0, trioRun.stderr);
+  assert.equal(trioRun.summary.status, 'ok');
+  assert.deepEqual(trioRun.summary.benchmarks.map(b => b.benchmark), trio);
+  for (const bench of trio) {
+    const benchSummary = trioRun.summary.benchmarks.find(b => b.benchmark === bench);
+    assert.deepEqual(benchSummary.scenarios.map(s => s.scenario), BENCHMARKS[bench].scenarios);
+    for (const s of benchSummary.scenarios) {
+      assert.equal(s.baseline.trials.length, 3);
+      assert.equal(s.candidate.trials.length, 3);
+    }
+  }
+
+  const twoPeersRun = compareRun(dir, [
+    '--trials', '1', '--rounds', '1',
+    '--benchmarks', 'peer_notify_bench',
+    '--candidate-env', 'SKILJ_BENCH_PEERS=2',
+  ]);
+  assert.equal(twoPeersRun.status, 0, twoPeersRun.stderr);
+  assert.equal(twoPeersRun.summary.status, 'ok');
+  const candRecords = parseLines(readFileSync(join(twoPeersRun.out, 'raw', 'candidate-peer_notify_bench-t1.jsonl'), 'utf8'));
+  assert.deepEqual(
+    validateRun(candRecords, {
+      benchmark: 'peer_notify_bench',
+      recordBenchmark: compareMod.BINARY.peer_notify_bench,
+      scenarios: ['peer-0sub', 'peer-1sub', 'peer-4sub'],
+      rounds: 1,
+    }),
+    [],
+  );
+  for (const [idx, expectedSubs] of [0, 1, 4].entries()) {
+    const r = candRecords.filter(rec => rec.kind === 'scenario')[idx];
+    assert.equal(r.scenario, `peer-${expectedSubs}sub`);
+    assert.equal(r.settings.peers, 2);
+    assert.equal(r.settings.verified_peer_listeners, 2);
+    assert.equal(r.settings.subscribers_per_peer, expectedSubs);
+    assert.equal(r.settings.total_subscribers, 2 * expectedSubs);
+  }
+
+  const serverRes = serverRun(dir, [
+    '--trials', '1', '--rounds', '1',
+    '--benchmarks', 'projection_instances,peer_notify_bench',
+  ], { ...URLS, SKILJ_BENCH_SERVER_STATS: '1' });
+  assert.equal(serverRes.status, 0, serverRes.stderr);
+  assert.equal(serverRes.summary.status, 'ok');
+  assert.ok(Array.isArray(serverRes.summary.server_stats) && serverRes.summary.server_stats.length > 0,
+    'serverRun must record non-null server_stats');
+  for (const s of ['partitioned', 'partitioned-2i', 'partitioned-4i']) {
+    const row = serverRes.summary.server_stats.find(r => r.benchmark === 'projection_instances' && r.scenario === s);
+    assert.ok(row, `server_stats missing projection_instances ${s}`);
+    assert.equal(row.baseline.per_event_reason, 'no events appended');
+  }
+  for (const s of ['peer-0sub', 'peer-1sub', 'peer-4sub']) {
+    const row = serverRes.summary.server_stats.find(r => r.benchmark === 'peer_notify_bench' && r.scenario === s);
+    assert.ok(row, `server_stats missing peer_notify_bench ${s}`);
+    assert.equal(row.baseline.per_event_reason, null);
+    assert.ok(row.baseline.wal_bytes_per_event?.median > 0);
+  }
+  assert.match(serverRes.markdown, /### Server statistics/);
+});
+
+test('part 4 documentation covers scenarios, knobs, and opt-in presets', () => {
+  const repoRoot = resolve(HERE, '..', '..');
+  const arch = readFileSync(join(repoRoot, 'docs/architecture.md'), 'utf8');
+  const archIndex = readFileSync(join(repoRoot, 'docs/architecture-index.md'), 'utf8');
+  const perf = readFileSync(join(repoRoot, 'docs/performance.md'), 'utf8');
+
+  const sec286Idx = arch.search(/^## 286\./m);
+  assert.ok(sec286Idx >= 0, 'docs/architecture.md must have a ## 286. section');
+  const sec286 = arch.slice(sec286Idx).split(/\n## /)[0];
+  for (const token of [
+    'partitioned-2i',
+    'partitioned-4i',
+    'SKILJ_BENCH_SCENARIOS',
+    'SKILJ_BENCH_EVENTS',
+    'SKILJ_BENCH_REQUIRE_DURABLE',
+    'peer_notify_bench',
+    'peer-0sub',
+    'peer-1sub',
+    'peer-4sub',
+    'SKILJ_BENCH_PEERS',
+    'SKILJ_BENCH_SUBSCRIBERS',
+    'SKILJ_BENCH_COMMANDS',
+    'projection_instances',
+  ]) {
+    assert.ok(sec286.includes(token), `docs/architecture.md §286 missing ${token}`);
+  }
+  assert.match(archIndex, /\[§286\]\(architecture\.md#[a-z0-9-]+\)/,
+    'docs/architecture-index.md must link §286');
+
+  const perfLines = perf.split('\n');
+  const projRow = perfLines.find(l => l.startsWith('| `projection_catch_up_throughput` |'));
+  assert.ok(projRow, 'docs/performance.md missing projection_catch_up_throughput table row');
+  for (const token of [
+    'SKILJ_BENCH_SCENARIOS=total,per-account,both,partitioned',
+    'SKILJ_BENCH_EVENTS',
+    'SKILJ_BENCH_REQUIRE_DURABLE=1',
+  ]) {
+    assert.ok(projRow.includes(token), `projection_catch_up_throughput row missing ${token}`);
+  }
+
+  const projInstRow = perfLines.find(l => l.startsWith('| `projection_instances` |'));
+  assert.ok(projInstRow, 'docs/performance.md missing opt-in projection_instances row');
+  for (const token of ['partitioned', 'partitioned-2i', 'partitioned-4i', 'SKILJ_BENCH_SCENARIOS']) {
+    assert.ok(projInstRow.includes(token), `projection_instances row missing ${token}`);
+  }
+
+  const peerRow = perfLines.find(l => l.startsWith('| `peer_notify_bench` |'));
+  assert.ok(peerRow, 'docs/performance.md missing opt-in peer_notify_bench row');
+  for (const token of [
+    'peer-0sub',
+    'peer-1sub',
+    'peer-4sub',
+    'SKILJ_BENCH_PEERS',
+    'SKILJ_BENCH_SUBSCRIBERS',
+    'SKILJ_BENCH_COMMANDS',
+  ]) {
+    assert.ok(peerRow.includes(token), `peer_notify_bench row missing ${token}`);
+  }
+});
+
 if (process.env.SKILJ_TEST_LIVE_BENCH === '1') {
   const REPO_ROOT = resolve(HERE, '..', '..');
 
-  const runLiveBench = (pkg, binary, env) => {
+  const runLiveBench = (pkg, binary, env, testName = binary) => {
     const childEnv = { ...process.env, ...env };
     for (const [key, value] of Object.entries(env)) {
       if (value === undefined) delete childEnv[key];
     }
     return spawnSync(
       'cargo',
-      ['test', '--release', '-p', pkg, '--test', binary, '--', '--ignored', '--exact', binary,
+      ['test', '--release', '-p', pkg, '--test', binary, '--', '--ignored', '--exact', testName,
         '--nocapture', '--test-threads=1'],
       { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, env: childEnv },
     );
@@ -1873,5 +2256,272 @@ if (process.env.SKILJ_TEST_LIVE_BENCH === '1') {
       assert.equal(r.benchmark_version, 1);
       assert.equal(r.operations, 16);
     }
+  });
+
+  test('live projection_catch_up_throughput part 4: real binary records partitioned-2i, partitioned-4i, preset filters, ServerStats, slowdown, and refusals', t => {
+    assert.ok(compareMod.BINARY, 'BINARY must be exported');
+    assert.ok(BENCHMARKS.projection_instances, 'BENCHMARKS.projection_instances must exist');
+    assert.deepEqual(BENCHMARKS.projection_catch_up_throughput?.env, {
+      SKILJ_BENCH_SCENARIOS: 'total,per-account,both,partitioned',
+    });
+
+    const dir = mkdtempSync(join(tmpdir(), 'skilj-live-277-4-proj-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    // (a) Unset SKILJ_BENCH_SCENARIOS runs all 6 scenarios with ServerStats default 11s settle.
+    const allRecord = join(dir, 'projection_all.jsonl');
+    const allRes = runLiveBench('skilj-core', 'projection_catch_up_throughput', {
+      SKILJ_BENCH_SCENARIOS: undefined,
+      SKILJ_BENCH_RECORD: allRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_EVENTS: '500',
+      SKILJ_BENCH_SLOWDOWN_US: '20',
+      SKILJ_BENCH_SERVER_STATS: '1',
+      SKILJ_BENCH_STATS_SETTLE_MS: undefined,
+    }, 'async_projection_catch_up_throughput');
+    assertRecordedOk(allRes, 'projection_catch_up_throughput (unset SKILJ_BENCH_SCENARIOS)');
+    const allRecords = parseRecords(readFileSync(allRecord, 'utf8'));
+    const allExpected = ['total', 'per-account', 'both', 'partitioned', 'partitioned-2i', 'partitioned-4i'];
+    assert.deepEqual(
+      validateRun(allRecords, {
+        benchmark: 'projection_catch_up_throughput',
+        scenarios: allExpected,
+        rounds: 1,
+      }),
+      [],
+    );
+    const allScenarios = allRecords.filter(r => r.kind === 'scenario');
+    assert.deepEqual(allScenarios.map(r => r.scenario), allExpected);
+    for (const r of allScenarios) {
+      assert.equal(r.benchmark, 'projection_catch_up_throughput');
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.unit, 'event');
+      assert.equal(r.operations, 500);
+      assert.equal(r.expected_operations, 500);
+      assert.equal(r.slowdown_us, 20);
+      assert.ok(r.elapsed_us > 0, `${r.scenario} elapsed_us=${r.elapsed_us} <= 0`);
+      if (r.scenario === 'partitioned-2i' || r.scenario === 'partitioned-4i') {
+        assert.equal(r.settings.instances, r.scenario === 'partitioned-2i' ? 2 : 4);
+      } else {
+        assert.deepEqual(Object.keys(r.settings).sort(), ['accounts', 'events', 'projections', 'ticks']);
+        assert.equal('instances' in r.settings, false, `${r.scenario} must omit settings.instances`);
+        assert.ok(r.elapsed_us >= 500 * 15, `${r.scenario} elapsed_us=${r.elapsed_us} < ${500 * 15}`);
+      }
+      assert.equal(r.server?.settle, 'idle', `${r.scenario} server.settle`);
+      assert.equal(r.server?.settle_ms, 11000, `${r.scenario} server.settle_ms`);
+      assert.equal(r.server?.operations, 500, `${r.scenario} server.operations`);
+      assert.ok(r.server?.wal_bytes > 0, `${r.scenario} server.wal_bytes <= 0`);
+      assert.equal(r.server?.appended_events, 0, `${r.scenario} server.appended_events`);
+      assert.equal(r.server?.per_event, null, `${r.scenario} server.per_event`);
+      assert.equal(r.server?.per_event_reason, 'no events appended', `${r.scenario} server.per_event_reason`);
+    }
+    const allComplete = allRecords.find(r => r.kind === 'complete');
+    assert.equal(allComplete.benchmark_version, 1);
+    assert.ok(
+      typeof allComplete.environment?.postgres?.server_version === 'string'
+        && allComplete.environment.postgres.server_version.length > 0,
+      'projection_catch_up_throughput complete record must report non-empty environment.postgres.server_version',
+    );
+
+    // (b) projection_instances preset.
+    const instRecord = join(dir, 'projection_instances.jsonl');
+    const instRes = runLiveBench('skilj-core', 'projection_catch_up_throughput', {
+      ...BENCHMARKS.projection_instances.env,
+      SKILJ_BENCH_RECORD: instRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_EVENTS: '500',
+    }, 'async_projection_catch_up_throughput');
+    assertRecordedOk(instRes, 'projection_instances');
+    const instRecords = parseRecords(readFileSync(instRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(instRecords, {
+        benchmark: 'projection_instances',
+        recordBenchmark: compareMod.BINARY.projection_instances,
+        scenarios: ['partitioned', 'partitioned-2i', 'partitioned-4i'],
+        rounds: 1,
+      }),
+      [],
+    );
+
+    // (c) projection_catch_up_throughput preset.
+    const baseRecord = join(dir, 'projection_base.jsonl');
+    const baseRes = runLiveBench('skilj-core', 'projection_catch_up_throughput', {
+      ...BENCHMARKS.projection_catch_up_throughput.env,
+      SKILJ_BENCH_RECORD: baseRecord,
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_EVENTS: '500',
+    }, 'async_projection_catch_up_throughput');
+    assertRecordedOk(baseRes, 'projection_catch_up_throughput (preset)');
+    const baseRecords = parseRecords(readFileSync(baseRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(baseRecords, {
+        benchmark: 'projection_catch_up_throughput',
+        recordBenchmark: compareMod.BINARY.projection_catch_up_throughput,
+        scenarios: ['total', 'per-account', 'both', 'partitioned'],
+        rounds: 1,
+      }),
+      [],
+    );
+
+    // Upfront refusal checks before DB connection.
+    const badEvents = runLiveBench('skilj-core', 'projection_catch_up_throughput', {
+      SKILJ_BENCH_RECORD: join(dir, 'proj_bad_events.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_EVENTS: '501',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    }, 'async_projection_catch_up_throughput');
+    assert.notEqual(badEvents.status, 0);
+    assert.match(`${badEvents.stdout}\n${badEvents.stderr}`, /SKILJ_BENCH_EVENTS/);
+
+    const badScenarios = runLiveBench('skilj-core', 'projection_catch_up_throughput', {
+      SKILJ_BENCH_RECORD: join(dir, 'proj_bad_scenarios.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SCENARIOS: 'bogus',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    }, 'async_projection_catch_up_throughput');
+    assert.notEqual(badScenarios.status, 0);
+    assert.match(`${badScenarios.stdout}\n${badScenarios.stderr}`, /SKILJ_BENCH_SCENARIOS/);
+
+    const durableFail = runLiveBench('skilj-core', 'projection_catch_up_throughput', {
+      SKILJ_BENCH_RECORD: join(dir, 'proj_durable.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_REQUIRE_DURABLE: '1',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    }, 'async_projection_catch_up_throughput');
+    assert.notEqual(durableFail.status, 0);
+    assert.match(`${durableFail.stdout}\n${durableFail.stderr}`, /durable benchmark requires a working database; it cannot skip/);
+  });
+
+  test('live peer_notify_bench part 4: unit test, 1-peer and multi-peer live runs, ServerStats, slowdown, and refusals', t => {
+    assert.ok(compareMod.BINARY, 'BINARY must be exported');
+    assert.ok(BENCHMARKS.peer_notify_bench, 'BENCHMARKS.peer_notify_bench must exist');
+    assert.equal(compareMod.BINARY.peer_notify_bench, 'peer_notify_bench');
+
+    const unitRes = spawnSync(
+      'cargo',
+      ['test', '-p', 'skilj', '--test', 'peer_notify_bench', '--', '--nocapture'],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    );
+    assert.equal(unitRes.status, 0, `peer_notify_bench unit test failed:\n${unitRes.stdout}\n${unitRes.stderr}`);
+    assert.match(unitRes.stdout, /test result: ok\. [1-9]\d* passed;/, unitRes.stdout);
+
+    const dir = mkdtempSync(join(tmpdir(), 'skilj-live-277-4-peer-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    // Default 1-peer live run across 0, 1, 4 subscribers.
+    const onePeerRecord = join(dir, 'peer_1p.jsonl');
+    const onePeerRes = runLiveBench('skilj', 'peer_notify_bench', {
+      SKILJ_BENCH_PEERS: undefined,
+      SKILJ_BENCH_SUBSCRIBERS: undefined,
+      SKILJ_BENCH_COMMANDS: '16',
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SLOWDOWN_US: '1000',
+      SKILJ_BENCH_SERVER_STATS: '1',
+      SKILJ_BENCH_STATS_SETTLE_MS: undefined,
+      SKILJ_BENCH_RECORD: onePeerRecord,
+    });
+    assertRecordedOk(onePeerRes, 'peer_notify_bench (1 peer)');
+    const onePeerRecords = parseRecords(readFileSync(onePeerRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(onePeerRecords, {
+        benchmark: 'peer_notify_bench',
+        recordBenchmark: compareMod.BINARY.peer_notify_bench,
+        scenarios: ['peer-0sub', 'peer-1sub', 'peer-4sub'],
+        rounds: 1,
+      }),
+      [],
+    );
+    for (const [idx, expectedSubs] of [0, 1, 4].entries()) {
+      const r = onePeerRecords.filter(rec => rec.kind === 'scenario')[idx];
+      assert.equal(r.scenario, `peer-${expectedSubs}sub`);
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.unit, 'command');
+      assert.equal(r.operations, 16);
+      assert.equal(r.expected_operations, 16);
+      assert.equal(r.samples_us.length, 16);
+      assert.equal(r.slowdown_us, 1000);
+      assert.equal(r.settings.peers, 1);
+      assert.equal(r.settings.verified_peer_listeners, 1);
+      assert.equal(r.settings.subscribers_per_peer, expectedSubs);
+      assert.equal(r.settings.total_subscribers, expectedSubs);
+      assert.equal(r.server?.settle, 'idle', `${r.scenario} server.settle`);
+      assert.equal(r.server?.settle_ms, 11000, `${r.scenario} server.settle_ms`);
+      assert.equal(r.server?.operations, 16, `${r.scenario} server.operations`);
+      assert.ok(r.server?.wal_bytes > 0, `${r.scenario} server.wal_bytes <= 0`);
+      assert.equal(r.server?.appended_events, 16, `${r.scenario} server.appended_events`);
+      assert.notEqual(r.server?.per_event, null, `${r.scenario} server.per_event`);
+      assert.equal(r.server?.per_event_reason, null, `${r.scenario} server.per_event_reason`);
+    }
+
+    // Multi-peer live run (2 peers x 0,2 subscribers).
+    const twoPeerRecord = join(dir, 'peer_2p.jsonl');
+    const twoPeerRes = runLiveBench('skilj', 'peer_notify_bench', {
+      SKILJ_BENCH_PEERS: '2',
+      SKILJ_BENCH_SUBSCRIBERS: '0,2',
+      SKILJ_BENCH_COMMANDS: '16',
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_SERVER_STATS: '1',
+      SKILJ_BENCH_STATS_SETTLE_MS: undefined,
+      SKILJ_BENCH_RECORD: twoPeerRecord,
+    });
+    assertRecordedOk(twoPeerRes, 'peer_notify_bench (2 peers)');
+    const twoPeerRecords = parseRecords(readFileSync(twoPeerRecord, 'utf8'));
+    assert.deepEqual(
+      validateRun(twoPeerRecords, {
+        benchmark: 'peer_notify_bench',
+        recordBenchmark: compareMod.BINARY.peer_notify_bench,
+        scenarios: ['peer-0sub', 'peer-2sub'],
+        rounds: 1,
+      }),
+      [],
+    );
+    for (const [idx, expectedSubs] of [0, 2].entries()) {
+      const r = twoPeerRecords.filter(rec => rec.kind === 'scenario')[idx];
+      assert.equal(r.scenario, `peer-${expectedSubs}sub`);
+      assert.equal(r.benchmark_version, 1);
+      assert.equal(r.unit, 'command');
+      assert.equal(r.operations, 16);
+      assert.equal(r.expected_operations, 16);
+      assert.equal(r.samples_us.length, 16);
+      assert.equal(r.settings.peers, 2);
+      assert.equal(r.settings.verified_peer_listeners, 2);
+      assert.equal(r.settings.subscribers_per_peer, expectedSubs);
+      assert.equal(r.settings.total_subscribers, 2 * expectedSubs);
+      assert.equal(r.server?.settle, 'idle', `${r.scenario} server.settle`);
+      assert.equal(r.server?.settle_ms, 11000, `${r.scenario} server.settle_ms`);
+      assert.equal(r.server?.operations, 16, `${r.scenario} server.operations`);
+      assert.ok(r.server?.wal_bytes > 0, `${r.scenario} server.wal_bytes <= 0`);
+      assert.equal(r.server?.appended_events, 16, `${r.scenario} server.appended_events`);
+      assert.notEqual(r.server?.per_event, null, `${r.scenario} server.per_event`);
+      assert.equal(r.server?.per_event_reason, null, `${r.scenario} server.per_event_reason`);
+    }
+
+    // Upfront refusal checks before DB connection.
+    const badCommands = runLiveBench('skilj', 'peer_notify_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'peer_bad_cmds.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_COMMANDS: '17',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(badCommands.status, 0);
+    assert.match(`${badCommands.stdout}\n${badCommands.stderr}`, /SKILJ_BENCH_COMMANDS/);
+
+    const badPeers = runLiveBench('skilj', 'peer_notify_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'peer_bad_peers.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_PEERS: '0',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(badPeers.status, 0);
+    assert.match(`${badPeers.stdout}\n${badPeers.stderr}`, /SKILJ_BENCH_PEERS/);
+
+    const durableFail = runLiveBench('skilj', 'peer_notify_bench', {
+      SKILJ_BENCH_RECORD: join(dir, 'peer_durable.jsonl'),
+      SKILJ_BENCH_ROUNDS: '1',
+      SKILJ_BENCH_REQUIRE_DURABLE: '1',
+      DATABASE_URL: 'postgres://postgres:postgres@127.0.0.1:1/postgres',
+    });
+    assert.notEqual(durableFail.status, 0);
+    assert.match(`${durableFail.stdout}\n${durableFail.stderr}`, /durable benchmark requires a working database; it cannot skip/);
   });
 }

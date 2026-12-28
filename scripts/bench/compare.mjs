@@ -105,8 +105,20 @@ export const BENCHMARKS = {
   projection_catch_up_throughput: {
     package: 'skilj-core',
     test: 'async_projection_catch_up_throughput',
-    env: {},
+    env: { SKILJ_BENCH_SCENARIOS: 'total,per-account,both,partitioned' },
     scenarios: ['total', 'per-account', 'both', 'partitioned'],
+  },
+  projection_instances: {
+    package: 'skilj-core',
+    test: 'async_projection_catch_up_throughput',
+    env: { SKILJ_BENCH_SCENARIOS: 'partitioned,partitioned-2i,partitioned-4i' },
+    scenarios: ['partitioned', 'partitioned-2i', 'partitioned-4i'],
+  },
+  peer_notify_bench: {
+    package: 'skilj',
+    test: 'peer_notify_bench',
+    env: {},
+    scenarios: ['peer-0sub', 'peer-1sub', 'peer-4sub'],
   },
   tag_read_bench: {
     package: 'skilj',
@@ -143,8 +155,8 @@ export const BENCHMARKS = {
   },
 };
 // The test binary is named after its file; the projection benchmark's test
-// function is not, and opt-in presets reuse `command_throughput` and
-// `inbound_throughput`.
+// function is not, and opt-in presets reuse `command_throughput`,
+// `inbound_throughput`, and `projection_catch_up_throughput`.
 export const BINARY = {
   command_throughput: 'command_throughput',
   command_batch: 'command_throughput',
@@ -154,6 +166,8 @@ export const BINARY = {
   inbound_throughput: 'inbound_throughput',
   inbound_batch: 'inbound_throughput',
   projection_catch_up_throughput: 'projection_catch_up_throughput',
+  projection_instances: 'projection_catch_up_throughput',
+  peer_notify_bench: 'peer_notify_bench',
   tag_read_bench: 'tag_read_bench',
   blob_storage_bench: 'blob_storage_bench',
   cross_context_route_bench: 'cross_context_route_bench',

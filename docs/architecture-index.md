@@ -297,3 +297,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§283](architecture.md#issue-277-recorder-benchmarks) Recorder-backed #276 benchmarks and opt-in `compare.mjs` support (issue #277, part 1)
 - [§284](architecture.md#issue-277-command-throughput-knobs) Opt-in `command_throughput` presets in `compare.mjs` (issue #277, part 2)
 - [§285](architecture.md#issue-277-inbound-and-command-options) Batch inbound and command-option benchmarks (issue #277, part 3)
+- [§286](architecture.md#issue-277-multi-instance-projection-and-peer-notify) Multi-instance partitioned projection catch-up and peer `pg_notify` benchmarks (issue #277, part 4)
