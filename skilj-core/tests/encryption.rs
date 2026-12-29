@@ -9,7 +9,9 @@
 use jiff::Timestamp;
 use skilj_core::access_control::{AccessLevel, Role, RoleAccessMapping, RoleStatus};
 use skilj_core::bootstrap::ContextCreator;
-use skilj_core::encryption::{self, EncryptionMasterKey};
+use skilj_core::encryption::{
+    self, EncryptionMasterKey, KeyFileProvider, KeyProvider, WrappedDataKey,
+};
 use skilj_core::error::SkiljRejection;
 use skilj_core::event_store::{
     self, BoundedContext, BoundedContextStatus, Command, CommandType, EncryptionKey,
@@ -1035,4 +1037,135 @@ fn try_protect_sensitive_fields_with_snapshot_encrypts_a_valid_multi_field_decla
         encryption::decrypt_leaf(&data_key, parsed["ssn"].as_str().unwrap()).unwrap(),
         "123-45-6789"
     );
+}
+
+// --- KeyFileProvider: malformed hex and version ceiling ---
+
+struct TempKeyFile {
+    dir: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
+impl TempKeyFile {
+    fn write(contents: &str) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "skilj-encryption-test-{}-{id}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keys.json");
+        std::fs::write(&path, contents).unwrap();
+        Self { dir, path }
+    }
+
+    fn write_keyring(version: u32, key: &str) -> Self {
+        let json = serde_json::json!({
+            "versions": [{ "version": version, "key": key }],
+            "min_decryption_version": version,
+        });
+        Self::write(&json.to_string())
+    }
+}
+
+impl Drop for TempKeyFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[tokio::test]
+async fn key_file_provider_refuses_non_boundary_utf8_and_signed_hex_keys() {
+    let utf8_start = format!("a€{}", "a".repeat(60));
+    assert_eq!(utf8_start.len(), 64);
+    let utf8_end = format!("{}a€", "a".repeat(60));
+    assert_eq!(utf8_end.len(), 64);
+    let plus_f = "+f".repeat(32);
+    let minus_zero = "-0".repeat(32);
+    let single_plus = format!("+f{}", "aa".repeat(31));
+    let non_hex = "zz".repeat(32);
+    let too_short = "aa".repeat(31);
+    let too_long = "aa".repeat(33);
+    let dummy_wrapped = WrappedDataKey {
+        version: 1,
+        ciphertext: vec![0u8; 32],
+    };
+
+    for (label, bad_hex) in [
+        ("utf8 across byte 2", utf8_start.as_str()),
+        ("utf8 across byte 62", utf8_end.as_str()),
+        ("leading plus pairs", plus_f.as_str()),
+        ("leading minus pairs", minus_zero.as_str()),
+        ("single leading plus pair", single_plus.as_str()),
+        ("non-hex ascii", non_hex.as_str()),
+        ("62 hex chars", too_short.as_str()),
+        ("66 hex chars", too_long.as_str()),
+        ("empty key", ""),
+    ] {
+        let temp = TempKeyFile::write_keyring(1, bad_hex);
+        let provider = KeyFileProvider::open(&temp.path).unwrap();
+
+        let wrap_err = provider.wrap(&[0x42; 32]).await.unwrap_err();
+        assert!(
+            matches!(wrap_err, encryption::Error::ProviderRefused { .. }),
+            "{label}: wrap returned {wrap_err:?}, expected ProviderRefused"
+        );
+
+        let unwrap_err = provider.unwrap(&dummy_wrapped).await.unwrap_err();
+        assert!(
+            matches!(unwrap_err, encryption::Error::ProviderRefused { .. }),
+            "{label}: unwrap returned {unwrap_err:?}, expected ProviderRefused"
+        );
+    }
+
+    // Valid 64-character mixed-case ASCII hex covering 0..=9, a..=f, and A..=F.
+    let valid_hex = "0123456789abcdefABCDEF0123456789abcdefABCDEF0123456789abcdef0123";
+    assert_eq!(valid_hex.len(), 64);
+    let temp = TempKeyFile::write_keyring(1, valid_hex);
+    let provider = KeyFileProvider::open(&temp.path).unwrap();
+    let data_key = [0x5a; 32];
+    let wrapped = provider.wrap(&data_key).await.unwrap();
+    assert_eq!(wrapped.version, 1);
+    assert_eq!(provider.unwrap(&wrapped).await.unwrap(), data_key);
+}
+
+#[tokio::test]
+async fn key_file_provider_refuses_rotate_at_i32_max_and_u32_max() {
+    let valid_hex = "0123456789abcdefABCDEF0123456789abcdefABCDEF0123456789abcdef0123";
+    assert_eq!(valid_hex.len(), 64);
+
+    let near_max = i32::MAX as u32 - 1;
+    let temp = TempKeyFile::write_keyring(near_max, valid_hex);
+    let provider = KeyFileProvider::open(&temp.path).unwrap();
+    assert_eq!(provider.rotate().await.unwrap(), i32::MAX as u32);
+    let data_key = [0x33; 32];
+    let wrapped = provider.wrap(&data_key).await.unwrap();
+    assert_eq!(wrapped.version, i32::MAX as u32);
+    assert_eq!(provider.unwrap(&wrapped).await.unwrap(), data_key);
+
+    let bytes_at_max = std::fs::read(&temp.path).unwrap();
+    let err = provider.rotate().await.unwrap_err();
+    assert!(
+        matches!(err, encryption::Error::ProviderRefused { .. }),
+        "rotate past i32::MAX returned {err:?}, expected ProviderRefused"
+    );
+    assert_eq!(std::fs::read(&temp.path).unwrap(), bytes_at_max);
+    assert_eq!(provider.versions().await.unwrap().latest, i32::MAX as u32);
+
+    let temp_u32_max = TempKeyFile::write_keyring(u32::MAX, valid_hex);
+    let provider_u32_max = KeyFileProvider::open(&temp_u32_max.path).unwrap();
+    let bytes_at_u32_max = std::fs::read(&temp_u32_max.path).unwrap();
+    let err = provider_u32_max.rotate().await.unwrap_err();
+    assert!(
+        matches!(err, encryption::Error::ProviderRefused { .. }),
+        "rotate past u32::MAX returned {err:?}, expected ProviderRefused"
+    );
+    assert_eq!(std::fs::read(&temp_u32_max.path).unwrap(), bytes_at_u32_max);
+    assert_eq!(provider_u32_max.versions().await.unwrap().latest, u32::MAX);
 }

@@ -276,15 +276,25 @@ fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn from_hex(text: &str) -> Option<[u8; 32]> {
     if text.len() != 64 {
         return None;
     }
     let mut out = [0u8; 32];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    let mut bytes = text.as_bytes().iter().copied();
+    for dst in &mut out {
+        *dst = (hex_nibble(bytes.next()?)? << 4) | hex_nibble(bytes.next()?)?;
     }
-    Some(out)
+    bytes.next().is_none().then_some(out)
 }
 
 impl Keyring {
@@ -366,7 +376,14 @@ impl Keyring {
     }
 
     fn rotate(&mut self) -> Result<u32, Error> {
-        let version = self.latest() + 1;
+        let version = self
+            .latest()
+            .checked_add(1)
+            .filter(|v| i32::try_from(*v).is_ok())
+            .ok_or_else(|| Error::ProviderRefused {
+                provider: "local".into(),
+                message: format!("cannot rotate past version {}", i32::MAX),
+            })?;
         self.versions.push(StoredVersion {
             version,
             key: Some(to_hex(&random_bytes::<32>()?)),
@@ -1181,5 +1198,104 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(&dir);
         });
+    }
+
+    #[test]
+    fn from_hex_decodes_valid_ascii_hex_and_rejects_utf8_and_signed_pairs() {
+        let lower = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        let upper = "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F";
+        let mixed = "0123456789abcdefABCDEF0123456789abcdefABCDEF0123456789abcdef0123";
+        let expected: [u8; 32] = std::array::from_fn(|i| i as u8);
+        assert_eq!(from_hex(lower), Some(expected));
+        assert_eq!(from_hex(upper), Some(expected));
+        assert_eq!(from_hex(&to_hex(&expected)), Some(expected));
+        assert_eq!(
+            from_hex(mixed),
+            Some([
+                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45,
+                0x67, 0x89, 0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab,
+                0xcd, 0xef, 0x01, 0x23,
+            ])
+        );
+
+        let utf8_start = format!("a€{}", "a".repeat(60));
+        assert_eq!(utf8_start.len(), 64);
+        let utf8_end = format!("{}a€", "a".repeat(60));
+        assert_eq!(utf8_end.len(), 64);
+        for bad in [
+            utf8_start,
+            utf8_end,
+            "+f".repeat(32),
+            "-0".repeat(32),
+            format!("+f{}", "aa".repeat(31)),
+            "zz".repeat(32),
+            "aa".repeat(31),
+            "aa".repeat(33),
+            String::new(),
+        ] {
+            assert_eq!(from_hex(&bad), None, "expected None for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn keyring_refuses_malformed_hex_and_caps_rotate_at_i32_max() {
+        let dummy_wrapped = WrappedDataKey {
+            version: 1,
+            ciphertext: vec![0u8; 32],
+        };
+        for bad_hex in [format!("a€{}", "a".repeat(60)), "+f".repeat(32)] {
+            let keyring = Keyring {
+                versions: vec![StoredVersion {
+                    version: 1,
+                    key: Some(bad_hex),
+                }],
+                min_decryption_version: 1,
+            };
+            assert!(matches!(
+                keyring.wrap(&[0x42; 32]),
+                Err(Error::ProviderRefused { .. })
+            ));
+            assert!(matches!(
+                keyring.unwrap(&dummy_wrapped),
+                Err(Error::ProviderRefused { .. })
+            ));
+        }
+
+        let valid_hex = to_hex(&[0x11; 32]);
+        let near_max = i32::MAX as u32 - 1;
+        let mut keyring = Keyring {
+            versions: vec![StoredVersion {
+                version: near_max,
+                key: Some(valid_hex.clone()),
+            }],
+            min_decryption_version: near_max,
+        };
+        assert_eq!(keyring.rotate().unwrap(), i32::MAX as u32);
+        let data_key = [0x22; 32];
+        let wrapped = keyring.wrap(&data_key).unwrap();
+        assert_eq!(wrapped.version, i32::MAX as u32);
+        assert_eq!(keyring.unwrap(&wrapped).unwrap(), data_key);
+
+        let len_at_max = keyring.versions.len();
+        assert!(matches!(
+            keyring.rotate(),
+            Err(Error::ProviderRefused { .. })
+        ));
+        assert_eq!(keyring.versions.len(), len_at_max);
+        assert_eq!(keyring.latest(), i32::MAX as u32);
+
+        let mut at_u32_max = Keyring {
+            versions: vec![StoredVersion {
+                version: u32::MAX,
+                key: Some(valid_hex),
+            }],
+            min_decryption_version: u32::MAX,
+        };
+        assert!(matches!(
+            at_u32_max.rotate(),
+            Err(Error::ProviderRefused { .. })
+        ));
+        assert_eq!(at_u32_max.versions.len(), 1);
+        assert_eq!(at_u32_max.latest(), u32::MAX);
     }
 }

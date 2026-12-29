@@ -10,7 +10,9 @@ use proptest::prelude::*;
 use skilj_core::event_store::{
     self, BoundedContext, BoundedContextStatus, Event, EventOrigin, EventType,
 };
-use skilj_core::shared::{Filter, FilterOperator, Metadata, SensitiveField, TagMapping};
+use skilj_core::shared::{
+    Filter, FilterOperator, Metadata, PrivateField, PrivateFieldKind, SensitiveField, TagMapping,
+};
 
 fn timestamp(secs: i64) -> jiff::Timestamp {
     Timestamp::new(secs, 0).unwrap()
@@ -1104,5 +1106,302 @@ proptest! {
         exercise_all_operators(&two_char_payload, &two_char_filter);
         exercise_all_operators("#FF0000", &two_char_filter);
         exercise_all_operators(&two_char_payload, "#FF0000,10");
+    }
+}
+
+// ---------------------------------------------------------------------
+// $ref alias cycles and recursion depth cap
+// ---------------------------------------------------------------------
+
+fn assert_all_validators_reject(schema: &str, field: &str, op: FilterOperator) {
+    let et = EventType {
+        schema: schema.into(),
+        ..event_type()
+    };
+    assert!(
+        !event_store::valid_filters(&et, &[filter(field, op, "x")]),
+        "valid_filters must reject {field}"
+    );
+    assert!(
+        !event_store::valid_tag_mappings(
+            schema,
+            &[TagMapping {
+                key: "k".into(),
+                field: field.into(),
+                blind: false,
+            }]
+        ),
+        "valid_tag_mappings must reject {field}"
+    );
+    assert!(
+        !event_store::valid_sensitive_fields(
+            schema,
+            &[SensitiveField {
+                field: field.into(),
+                subject_key: "user".into(),
+                subject_field: "plain".into(),
+            }]
+        ),
+        "valid_sensitive_fields (field) must reject {field}"
+    );
+    assert!(
+        !event_store::valid_sensitive_fields(
+            schema,
+            &[SensitiveField {
+                field: "plain".into(),
+                subject_key: "user".into(),
+                subject_field: field.into(),
+            }]
+        ),
+        "valid_sensitive_fields (subject_field) must reject {field}"
+    );
+    assert!(
+        !event_store::valid_private_fields(
+            schema,
+            &[PrivateField {
+                field: field.into(),
+                kind: PrivateFieldKind::Own,
+                capability: None,
+                addressee_field: None,
+            }]
+        ),
+        "valid_private_fields (Own) must reject {field}"
+    );
+    assert!(
+        !event_store::valid_private_fields(
+            schema,
+            &[PrivateField {
+                field: "plain".into(),
+                kind: PrivateFieldKind::Addressed,
+                capability: None,
+                addressee_field: Some(field.into()),
+            }]
+        ),
+        "valid_private_fields (Addressed) must reject {field}"
+    );
+}
+
+#[test]
+fn ref_alias_cycles_are_rejected_without_stack_overflow_across_validators() {
+    let direct_cycle = serde_json::json!({
+        "properties": {
+            "plain": { "type": "string" },
+            "x": { "$ref": "#/definitions/A" },
+            "box": { "$ref": "#/definitions/Box" }
+        },
+        "definitions": {
+            "A": { "$ref": "#/definitions/A" },
+            "Box": {
+                "type": "object",
+                "properties": {
+                    "x": { "$ref": "#/definitions/A" }
+                }
+            }
+        }
+    })
+    .to_string();
+
+    let indirect_cycle = serde_json::json!({
+        "properties": {
+            "plain": { "type": "string" },
+            "x": { "$ref": "#/definitions/A" },
+            "box": { "$ref": "#/definitions/Box" }
+        },
+        "definitions": {
+            "A": { "$ref": "#/definitions/B" },
+            "B": { "$ref": "#/definitions/A" },
+            "Box": {
+                "type": "object",
+                "properties": {
+                    "x": { "$ref": "#/definitions/A" }
+                }
+            }
+        }
+    })
+    .to_string();
+
+    // `jsonschema` 0.60.2 compiles recursive `$ref` targets lazily via
+    // `PendingSchemaNode`, so `valid_schema` accepts pure `$ref` alias
+    // cycles; the depth cap in `classify` is what protects every
+    // registration and filter validator from overflowing the stack.
+    assert!(
+        event_store::valid_schema(&direct_cycle),
+        "documents jsonschema 0.60.2 PendingSchemaNode accepting direct $ref cycle"
+    );
+    assert!(
+        event_store::valid_schema(&indirect_cycle),
+        "documents jsonschema 0.60.2 PendingSchemaNode accepting indirect $ref cycle"
+    );
+
+    for (label, schema) in [("direct", &direct_cycle), ("indirect", &indirect_cycle)] {
+        for field in ["x", "box.x"] {
+            assert_all_validators_reject(schema, field, FilterOperator::Equals);
+            assert!(
+                !event_store::valid_filters(
+                    &EventType {
+                        schema: schema.clone(),
+                        ..event_type()
+                    },
+                    &[filter(field, FilterOperator::Contains, "x")]
+                ),
+                "{label} cycle {field} must be rejected for Contains"
+            );
+        }
+    }
+}
+
+fn ref_chain_schema(hops: usize, leaf: serde_json::Value) -> String {
+    assert!(hops >= 1);
+    let mut definitions = serde_json::Map::new();
+    for i in 0..hops - 1 {
+        definitions.insert(
+            format!("D{i}"),
+            serde_json::json!({ "$ref": format!("#/definitions/D{}", i + 1) }),
+        );
+    }
+    definitions.insert(format!("D{}", hops - 1), leaf);
+    definitions.insert(
+        "Box".into(),
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "x": { "$ref": "#/definitions/D0" }
+            }
+        }),
+    );
+    serde_json::json!({
+        "properties": {
+            "plain": { "type": "string" },
+            "x": { "$ref": "#/definitions/D0" },
+            "box": { "$ref": "#/definitions/Box" }
+        },
+        "definitions": definitions
+    })
+    .to_string()
+}
+
+#[test]
+fn ref_chains_respect_depth_cap_of_eight_across_validators() {
+    let scalar_leaf = serde_json::json!({ "type": "string" });
+    let list_leaf = serde_json::json!({ "type": "array", "items": { "type": "string" } });
+
+    // 7 hops (< 8) reach the leaf at depth 7 and continue to resolve.
+    let scalar_7 = ref_chain_schema(7, scalar_leaf.clone());
+    let et_scalar_7 = EventType {
+        schema: scalar_7.clone(),
+        ..event_type()
+    };
+    for field in ["x", "box.x"] {
+        assert!(event_store::valid_filters(
+            &et_scalar_7,
+            &[filter(field, FilterOperator::Equals, "a")]
+        ));
+        assert!(event_store::valid_tag_mappings(
+            &scalar_7,
+            &[TagMapping {
+                key: "k".into(),
+                field: field.into(),
+                blind: false,
+            }]
+        ));
+        assert!(event_store::valid_sensitive_fields(
+            &scalar_7,
+            &[SensitiveField {
+                field: field.into(),
+                subject_key: "user".into(),
+                subject_field: "plain".into(),
+            }]
+        ));
+        assert!(event_store::valid_sensitive_fields(
+            &scalar_7,
+            &[SensitiveField {
+                field: "plain".into(),
+                subject_key: "user".into(),
+                subject_field: field.into(),
+            }]
+        ));
+        assert!(event_store::valid_private_fields(
+            &scalar_7,
+            &[PrivateField {
+                field: field.into(),
+                kind: PrivateFieldKind::Own,
+                capability: None,
+                addressee_field: None,
+            }]
+        ));
+        assert!(event_store::valid_private_fields(
+            &scalar_7,
+            &[PrivateField {
+                field: "plain".into(),
+                kind: PrivateFieldKind::Addressed,
+                capability: None,
+                addressee_field: Some(field.into()),
+            }]
+        ));
+    }
+
+    let list_7 = ref_chain_schema(7, list_leaf.clone());
+    let et_list_7 = EventType {
+        schema: list_7.clone(),
+        ..event_type()
+    };
+    for field in ["x", "box.x"] {
+        assert!(event_store::valid_filters(
+            &et_list_7,
+            &[filter(field, FilterOperator::Contains, "a")]
+        ));
+        assert!(event_store::valid_tag_mappings(
+            &list_7,
+            &[TagMapping {
+                key: "k".into(),
+                field: field.into(),
+                blind: false,
+            }]
+        ));
+        // List-of-scalar is valid as `subject_field`, never as encrypted `field`.
+        assert!(!event_store::valid_sensitive_fields(
+            &list_7,
+            &[SensitiveField {
+                field: field.into(),
+                subject_key: "user".into(),
+                subject_field: "plain".into(),
+            }]
+        ));
+        assert!(event_store::valid_sensitive_fields(
+            &list_7,
+            &[SensitiveField {
+                field: "plain".into(),
+                subject_key: "user".into(),
+                subject_field: field.into(),
+            }]
+        ));
+        assert!(event_store::valid_private_fields(
+            &list_7,
+            &[PrivateField {
+                field: field.into(),
+                kind: PrivateFieldKind::Own,
+                capability: None,
+                addressee_field: None,
+            }]
+        ));
+        assert!(event_store::valid_private_fields(
+            &list_7,
+            &[PrivateField {
+                field: "plain".into(),
+                kind: PrivateFieldKind::Addressed,
+                capability: None,
+                addressee_field: Some(field.into()),
+            }]
+        ));
+    }
+
+    // 8 and 9 hops (>= 8) stop at `FieldKind::Other` and are rejected by every validator.
+    for hops in [8, 9] {
+        let scalar = ref_chain_schema(hops, scalar_leaf.clone());
+        let list = ref_chain_schema(hops, list_leaf.clone());
+        for field in ["x", "box.x"] {
+            assert_all_validators_reject(&scalar, field, FilterOperator::Equals);
+            assert_all_validators_reject(&list, field, FilterOperator::Contains);
+        }
     }
 }

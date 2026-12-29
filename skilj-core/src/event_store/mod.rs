@@ -1155,7 +1155,11 @@ fn json_type_str(type_value: &serde_json::Value) -> Option<&str> {
 fn classify(
     schema: &serde_json::Value,
     definitions: Option<&serde_json::Map<String, serde_json::Value>>,
+    depth: u8,
 ) -> FieldKind {
+    if depth >= 8 {
+        return FieldKind::Other;
+    }
     if let Some(def_name) = schema
         .get("$ref")
         .and_then(|v| v.as_str())
@@ -1163,33 +1167,28 @@ fn classify(
     {
         return definitions
             .and_then(|defs| defs.get(def_name))
-            .map(|resolved| classify(resolved, definitions))
-            .unwrap_or(FieldKind::Other);
+            .map_or(FieldKind::Other, |r| classify(r, definitions, depth + 1));
     }
-    match schema.get("type").and_then(json_type_str) {
-        Some(t @ ("string" | "integer" | "number" | "boolean")) => FieldKind::Scalar {
-            // Interned via a small match, not the borrowed &str - FieldKind::Scalar
-            // needs 'static so it can be constructed without carrying schema's own lifetime.
-            json_type: match t {
-                "string" => "string",
-                "integer" => "integer",
-                "number" => "number",
-                _ => "boolean",
-            },
-            format: schema
-                .get("format")
-                .and_then(|f| f.as_str())
-                .map(String::from),
-        },
-        Some("array") => match schema
-            .get("items")
-            .and_then(|i| i.get("type"))
-            .and_then(json_type_str)
-        {
-            Some("string" | "integer" | "number" | "boolean") => FieldKind::ListOfScalar,
-            _ => FieldKind::Other, // an array of non-scalar items - not a target either
-        },
-        _ => FieldKind::Other, // "object" (incl. a $ref resolved to one), unknown, or absent
+    // Interned via a small match, not the borrowed &str - FieldKind::Scalar
+    // needs 'static so it can be constructed without carrying schema's own lifetime.
+    let json_type = match schema.get("type").and_then(json_type_str) {
+        Some("string") => "string",
+        Some("integer") => "integer",
+        Some("number") => "number",
+        Some("boolean") => "boolean",
+        Some("array") => {
+            let item = schema.get("items").and_then(|i| i.get("type"));
+            return match item.and_then(json_type_str) {
+                Some("string" | "integer" | "number" | "boolean") => FieldKind::ListOfScalar,
+                _ => FieldKind::Other, // an array of non-scalar items - not a target either
+            };
+        }
+        _ => return FieldKind::Other, // "object" (incl. a $ref resolved to one), unknown, or absent
+    };
+    let format = schema.get("format").and_then(serde_json::Value::as_str);
+    FieldKind::Scalar {
+        json_type,
+        format: format.map(String::from),
     }
 }
 
@@ -1201,10 +1200,9 @@ fn resolve_field_kind(
     definitions: Option<&serde_json::Map<String, serde_json::Value>>,
     field: &str,
 ) -> Option<FieldKind> {
-    match classify(resolve_field(properties, definitions, field)?, definitions) {
-        FieldKind::Other => None,
-        kind => Some(kind),
-    }
+    let field = resolve_field(properties, definitions, field)?;
+    let kind = classify(field, definitions, 0);
+    (kind != FieldKind::Other).then_some(kind)
 }
 
 /// The type-to-operator matrix (see the note above rule `FetchEvents`:
