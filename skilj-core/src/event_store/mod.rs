@@ -2022,32 +2022,32 @@ fn geo_distance_within(payload: &str, filter_value: &str) -> bool {
 /// comment on `FilterOperator::SimilarColor` says so too, so a caller
 /// isn't misled about what "similar" means here.
 fn color_similarity_within(payload: &str, filter_value: &str) -> bool {
-    fn parse_hex(s: &str) -> Option<(f64, f64, f64)> {
-        let s = s.trim().strip_prefix('#')?;
-        if s.len() != 6 {
-            return None;
+    fn hex(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
         }
-        let r = u8::from_str_radix(&s[0..2], 16).ok()? as f64;
-        let g = u8::from_str_radix(&s[2..4], 16).ok()? as f64;
-        let b = u8::from_str_radix(&s[4..6], 16).ok()? as f64;
-        Some((r, g, b))
     }
-    let Some((r1, g1, b1)) = parse_hex(payload) else {
+    fn parse_hex(s: &str) -> Option<(f64, f64, f64)> {
+        let &[r1, r2, g1, g2, b1, b2] = s.trim().strip_prefix('#')?.as_bytes() else {
+            return None;
+        };
+        let byte = |hi, lo| Some(f64::from((hex(hi)? << 4) | hex(lo)?));
+        Some((byte(r1, r2)?, byte(g1, g2)?, byte(b1, b2)?))
+    }
+    let Some((color_str, max_distance_str)) = filter_value.split_once(',') else {
         return false;
     };
-    let mut filter_parts = filter_value.splitn(2, ',');
-    let (Some(color_str), Some(max_distance_str)) = (filter_parts.next(), filter_parts.next())
-    else {
+    let (Some((r1, g1, b1)), Some((r2, g2, b2)), Ok(max_distance)) = (
+        parse_hex(payload),
+        parse_hex(color_str),
+        max_distance_str.trim().parse::<f64>(),
+    ) else {
         return false;
     };
-    let Some((r2, g2, b2)) = parse_hex(color_str) else {
-        return false;
-    };
-    let Ok(max_distance) = max_distance_str.trim().parse::<f64>() else {
-        return false;
-    };
-    let distance = ((r1 - r2).powi(2) + (g1 - g2).powi(2) + (b1 - b2).powi(2)).sqrt();
-    distance <= max_distance
+    ((r1 - r2).powi(2) + (g1 - g2).powi(2) + (b1 - b2).powi(2)).sqrt() <= max_distance
 }
 
 /// `FilterOperator::InSubnet` - `payload` is a stored IPv4/IPv6 address

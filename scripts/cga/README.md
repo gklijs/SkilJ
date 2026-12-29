@@ -71,6 +71,15 @@ successful `skilj_core` artifact/build completion fails the check, even
 with `--record`. Logs and the current findings are in `target/cga-report`
 and uploaded by CI even when comparison fails.
 
+Two panic classes are not covered by this check:
+
+- **`&str` range slicing and indexing** (`&s[a..b]`): `str` slice panics on
+  non-char-boundary or out-of-bounds byte offsets are not reported by CGA, so
+  string parsing must avoid fixed-offset `&str` slicing directly.
+- **Integer overflow**: `[profile.cga]` inherits from `release`, where
+  runtime overflow checks are disabled, so checked arithmetic or explicit
+  bounds checks remain necessary wherever overflow would be a bug.
+
 ## Reducing findings
 
 The chrono → jiff switch (RUSTSEC-2026-0543, docs/architecture.md §254)

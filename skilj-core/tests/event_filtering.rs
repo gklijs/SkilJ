@@ -6,6 +6,7 @@
 //! only, no DB.
 
 use jiff::Timestamp;
+use proptest::prelude::*;
 use skilj_core::event_store::{
     self, BoundedContext, BoundedContextStatus, Event, EventOrigin, EventType,
 };
@@ -545,6 +546,112 @@ fn matches_filters_similar_color_distance() {
 }
 
 #[test]
+fn matches_filters_similar_color_rejects_non_ascii_and_non_hex_without_panicking() {
+    let valid_red = event(PAYLOAD);
+    // Multi-byte UTF-8 filter whose bytes after '#' total 6 (3 bytes per '€').
+    assert!(!event_store::matches_filters(
+        &valid_red,
+        &[filter("color", FilterOperator::SimilarColor, "#€€,10")]
+    ));
+    // Multi-byte UTF-8 stored payload against a valid filter.
+    assert!(!event_store::matches_filters(
+        &event(r##"{"color": "#€€"}"##),
+        &[filter("color", FilterOperator::SimilarColor, "#FF0000,10")]
+    ));
+    // 6-byte UTF-8 values straddling byte offsets 2 and 4.
+    assert!(!event_store::matches_filters(
+        &valid_red,
+        &[filter("color", FilterOperator::SimilarColor, "#a€aa,10")]
+    ));
+    assert!(!event_store::matches_filters(
+        &event(r##"{"color": "#a€aa"}"##),
+        &[filter("color", FilterOperator::SimilarColor, "#FF0000,10")]
+    ));
+    assert!(!event_store::matches_filters(
+        &valid_red,
+        &[filter("color", FilterOperator::SimilarColor, "#aaa€,10")]
+    ));
+    assert!(!event_store::matches_filters(
+        &event(r##"{"color": "#aaa€"}"##),
+        &[filter("color", FilterOperator::SimilarColor, "#FF0000,10")]
+    ));
+    // Non-6-byte UTF-8 value.
+    assert!(!event_store::matches_filters(
+        &valid_red,
+        &[filter("color", FilterOperator::SimilarColor, "#a€b,10")]
+    ));
+    // Leading-sign hex must not be accepted as valid hex digits.
+    assert!(!event_store::matches_filters(
+        &valid_red,
+        &[filter("color", FilterOperator::SimilarColor, "#+F+F+F,500")]
+    ));
+    assert!(!event_store::matches_filters(
+        &event(r##"{"color": "#+F+F+F"}"##),
+        &[filter("color", FilterOperator::SimilarColor, "#FF0000,500")]
+    ));
+    assert!(!event_store::matches_filters(
+        &valid_red,
+        &[filter("color", FilterOperator::SimilarColor, "#-0+0+0,500")]
+    ));
+    // Valid uppercase and lowercase 6-digit ASCII hex still behave as expected.
+    assert!(event_store::matches_filters(
+        &valid_red,
+        &[filter("color", FilterOperator::SimilarColor, "#FF0000,10")]
+    ));
+    assert!(event_store::matches_filters(
+        &valid_red,
+        &[filter("color", FilterOperator::SimilarColor, "#ff0000,10")]
+    ));
+    assert!(!event_store::matches_filters(
+        &valid_red,
+        &[filter("color", FilterOperator::SimilarColor, "#0000FF,10")]
+    ));
+}
+
+#[test]
+fn matches_filters_similar_color_decodes_all_ascii_hex_digits_and_letters() {
+    // Cross-check digits '9' and '0' against hex letter 'A' at exact distance 6.
+    assert!(event_store::matches_filters(
+        &event(r##"{"color": "#9A0000"}"##),
+        &[filter("color", FilterOperator::SimilarColor, "#A00000,6")]
+    ));
+    assert!(!event_store::matches_filters(
+        &event(r##"{"color": "#9A0000"}"##),
+        &[filter("color", FilterOperator::SimilarColor, "#A00000,5")]
+    ));
+
+    // Exercise all ASCII digits '0'..='9' across exact distance 3 and a wide gap.
+    let digits = event(r##"{"color": "#123456"}"##);
+    assert!(event_store::matches_filters(
+        &digits,
+        &[filter("color", FilterOperator::SimilarColor, "#123459,3")]
+    ));
+    assert!(!event_store::matches_filters(
+        &digits,
+        &[filter("color", FilterOperator::SimilarColor, "#123459,2")]
+    ));
+    assert!(!event_store::matches_filters(
+        &digits,
+        &[filter("color", FilterOperator::SimilarColor, "#789000,10")]
+    ));
+
+    // Exercise lowercase 'a'..='f' and uppercase 'A'..='F' asymmetrically.
+    let lower = event(r##"{"color": "#abcdef"}"##);
+    assert!(event_store::matches_filters(
+        &lower,
+        &[filter("color", FilterOperator::SimilarColor, "#ABCDEF,0")]
+    ));
+    assert!(!event_store::matches_filters(
+        &lower,
+        &[filter("color", FilterOperator::SimilarColor, "#fedcba,10")]
+    ));
+    assert!(!event_store::matches_filters(
+        &event(r##"{"color": "#ABCDEF"}"##),
+        &[filter("color", FilterOperator::SimilarColor, "#FEDCBA,10")]
+    ));
+}
+
+#[test]
 fn matches_filters_in_subnet() {
     let e = event(PAYLOAD);
     // Payload's own "ip" is "192.168.1.42".
@@ -949,4 +1056,53 @@ fn valid_query_tags_bounds_the_tag_count() {
     let err =
         event_store::valid_query_tags(Some(&tags(event_store::MAX_QUERY_TAGS + 1))).unwrap_err();
     assert!(err.to_string().contains("at most 32 tags"), "{err}");
+}
+
+const ALL_OPERATORS: [FilterOperator; 9] = [
+    FilterOperator::Equals,
+    FilterOperator::Contains,
+    FilterOperator::IsLike,
+    FilterOperator::GreaterThan,
+    FilterOperator::LessThan,
+    FilterOperator::Near,
+    FilterOperator::SimilarColor,
+    FilterOperator::InSubnet,
+    FilterOperator::In,
+];
+
+fn exercise_all_operators(payload_val: &str, filter_val: &str) {
+    let json_payload = serde_json::json!({
+        "s": payload_val,
+        "arr": [payload_val],
+    })
+    .to_string();
+    let structured = event(&json_payload);
+    let raw = event(payload_val);
+    for op in ALL_OPERATORS {
+        let _ = event_store::matches_filters(&structured, &[filter("s", op, filter_val)]);
+        let _ = event_store::matches_filters(&structured, &[filter("arr", op, filter_val)]);
+        let _ = event_store::matches_filters(&raw, &[filter("s", op, filter_val)]);
+    }
+}
+
+proptest! {
+    #[test]
+    fn matches_filters_never_panics_for_arbitrary_unicode_across_all_operators(
+        payload_val in "\\PC*",
+        filter_val in "\\PC*",
+        c1 in any::<char>(),
+        c2 in any::<char>(),
+        hash_payload in "#\\PC{1,6}",
+        hash_filter in "#\\PC{1,6}",
+    ) {
+        exercise_all_operators(&payload_val, &filter_val);
+        let hash_filter_with_dist = format!("{hash_filter},10");
+        exercise_all_operators(&hash_payload, &hash_filter);
+        exercise_all_operators(&hash_payload, &hash_filter_with_dist);
+        let two_char_payload = format!("#{c1}{c2}");
+        let two_char_filter = format!("#{c1}{c2},10");
+        exercise_all_operators(&two_char_payload, &two_char_filter);
+        exercise_all_operators("#FF0000", &two_char_filter);
+        exercise_all_operators(&two_char_payload, "#FF0000,10");
+    }
 }
