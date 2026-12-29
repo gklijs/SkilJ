@@ -13932,10 +13932,13 @@ is there and differs is still `approval_index_foreign`. The build's own
 predicate check, under the index's build lock, still refuses a vanished
 index, which its callers skip when the bounded context is gone (§157).
 `a_bounded_context_deleted_during_the_approval_index_check_is_skipped` runs
-the check, on a one-thread runtime that another task blocks for 3 ms at a
-time as a loaded host does, against four tasks creating and hard-deleting
-bounded contexts. Without the fix it failed within 50 checks in each of three
-runs, with this error; with it, it passes after 200 deletions.
+16 coordinated overlap rounds of three pre-seeded bounded contexts
+(48 deletions total) with the check on a one-thread runtime that another
+task blocks for 3 ms at a time as a loaded host does. Each round pauses the
+checker just after its catalog shape read of the first context to
+hard-delete it between the two reads (16 between-read deletions) and
+staggers the hard deletes of the remaining two contexts alongside the
+walk.
 
 **A bounded context deleted during the inspection (issue #257).** The
 inspection (§249) reads in one `REPEATABLE READ` snapshot, which still lists

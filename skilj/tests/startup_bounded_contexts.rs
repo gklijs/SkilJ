@@ -60,8 +60,8 @@ async fn test_database() -> Option<(String, Pool)> {
 /// waits on the held table, not the task under test.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn seed_bounded_context(pool: &Pool) -> String {
-    let name = format!("doomed_{}", generate_token_id());
+async fn seed_bounded_context_with_prefix(pool: &Pool, prefix: &str) -> String {
+    let name = format!("{prefix}_{}", generate_token_id());
     db::insert_bounded_context(
         pool,
         &BoundedContext {
@@ -81,6 +81,10 @@ async fn seed_bounded_context(pool: &Pool) -> String {
     .await
     .unwrap();
     name
+}
+
+async fn seed_bounded_context(pool: &Pool) -> String {
+    seed_bounded_context_with_prefix(pool, "doomed").await
 }
 
 /// Another instance's hard delete of `name`, holding its `table` until
@@ -219,91 +223,279 @@ fn a_bounded_context_deleted_while_forgetting_a_subject_is_skipped() {
 /// context's open proposal index twice: its shape from the catalog, then
 /// its predicate. A bounded context another instance hard-deletes between
 /// the two reads is skipped, not reported as an index with an unexpected
-/// definition. Builds and hard deletes run side by side wherever tests or
-/// instances share a database; this runs the check against a stream of
-/// bounded contexts being created and deleted until 200 of them have gone.
-/// Before the fix it failed within the first 50 checks in each of three
-/// runs, with "command_proposals_open_idempotency has an unexpected
-/// definition"; the check on a starved runtime is what makes the window
-/// wide enough to hit, as a loaded CI host does.
+/// definition. This runs 16 coordinated overlap rounds of three pre-seeded
+/// bounded contexts (48 deletions total) on a starved single-thread runtime:
+/// each round pauses the checker immediately after its catalog read of the
+/// first context so that context is hard-deleted between the two reads,
+/// then unblocks the checker into the predicate read while the other two
+/// contexts are hard-deleted in a staggered overlap with the walk.
 #[test]
 fn a_bounded_context_deleted_during_the_approval_index_check_is_skipped() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    struct StartRound {
+        stop: Arc<AtomicBool>,
+        intercepted: Arc<AtomicBool>,
+        probe_tx: tokio::sync::mpsc::UnboundedSender<std::sync::mpsc::SyncSender<()>>,
+        done: tokio::sync::oneshot::Sender<(u32, Result<(), String>)>,
+    }
+
     runtime().block_on(async {
         let Some((url, pool)) = test_database().await else {
             return;
         };
         let _serial = SERIAL.lock().await;
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let deleted = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let churn: Vec<_> = (0..4)
-            .map(|_| {
-                let pool = pool.clone();
-                let stop = stop.clone();
-                let deleted = deleted.clone();
-                tokio::spawn(async move {
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        let name = seed_bounded_context(&pool).await;
-                        db::hard_delete_bounded_context(&pool, &name).await.unwrap();
-                        deleted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                })
-            })
-            .collect();
-        // The check runs on a runtime of its own, one thread shared with a
-        // task that blocks it now and then, as a busy host does: the time
-        // between the check's two reads of one index grows from a round
-        // trip to milliseconds, and a deletion commits inside it.
-        let checker = std::thread::spawn({
-            let deleted = deleted.clone();
-            move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
+        let (round_tx, mut round_rx) = tokio::sync::mpsc::channel::<StartRound>(1);
+        let (pid_tx, pid_rx) = tokio::sync::oneshot::channel::<i32>();
+
+        // Run the check on a dedicated single-thread runtime shared with a
+        // blocking task that stalls it for 3 ms at a time, matching a loaded
+        // host so the window between the catalog read and predicate read is
+        // reliably widened for interception.
+        let checker = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let checker_pool = db::connect_with(
+                    &url,
+                    db::PgPoolOptions::new()
+                        .min_connections(1)
+                        .max_connections(1),
+                )
+                .await
+                .unwrap();
+                let checker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                    .fetch_one(&checker_pool)
+                    .await
                     .unwrap();
-                rt.block_on(async move {
-                    let pool = db::connect(&url).await.unwrap();
-                    let hog = tokio::spawn(async {
-                        loop {
-                            std::thread::sleep(std::time::Duration::from_millis(3));
-                            tokio::task::yield_now().await;
+                pid_tx.send(checker_pid).unwrap();
+
+                while let Some(StartRound {
+                    stop,
+                    intercepted,
+                    probe_tx,
+                    done,
+                }) = round_rx.recv().await
+                {
+                    sqlx::query("SELECT 1")
+                        .execute(&checker_pool)
+                        .await
+                        .unwrap();
+                    let hog = tokio::spawn({
+                        let intercepted = Arc::clone(&intercepted);
+                        async move {
+                            loop {
+                                std::thread::sleep(Duration::from_millis(3));
+                                if !intercepted.load(Ordering::Acquire) {
+                                    let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+                                    if probe_tx.send(ack_tx).is_err() {
+                                        break;
+                                    }
+                                    if ack_rx.recv().is_err() {
+                                        break;
+                                    }
+                                }
+                                tokio::task::yield_now().await;
+                            }
                         }
                     });
-                    let started = std::time::Instant::now();
-                    let mut checks = 0u32;
+                    let round_started = Instant::now();
+                    let mut round_checks = 0u32;
                     let outcome = loop {
-                        if let Err(err) = db::check_required_approval_indexes(&pool, true).await {
-                            break Err(err);
+                        if let Err(err) =
+                            db::check_required_approval_indexes(&checker_pool, true).await
+                        {
+                            break Err(err.to_string());
                         }
-                        checks += 1;
-                        if deleted.load(std::sync::atomic::Ordering::Relaxed) >= 200
-                            || started.elapsed() > std::time::Duration::from_secs(60)
+                        round_checks += 1;
+                        if intercepted.load(Ordering::Acquire)
+                            && stop.load(Ordering::Acquire)
+                            && round_checks >= 1
                         {
                             break Ok(());
                         }
+                        if round_started.elapsed() > Duration::from_secs(30) {
+                            break Err(format!(
+                                "timed out waiting for round completion after {round_checks} checks"
+                            ));
+                        }
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                        if !intercepted.load(Ordering::Acquire) {
+                            sqlx::query("SELECT 1")
+                                .execute(&checker_pool)
+                                .await
+                                .unwrap();
+                        }
                     };
                     hog.abort();
-                    pool.close().await;
-                    (checks, outcome.map_err(|err| err.to_string()))
-                })
-            }
+                    let _ = hog.await;
+                    let _ = done.send((round_checks, outcome));
+                }
+
+                checker_pool.close().await;
+            });
         });
-        let (checks, outcome) = tokio::task::spawn_blocking(move || checker.join().unwrap())
+
+        let checker_pid = pid_rx.await.unwrap();
+        let mut checks = 0u32;
+        let mut deleted = 0u32;
+        let mut between_reads_deletes = 0u32;
+        let mut outcome: Result<(), String> = Ok(());
+
+        for round in 0..16 {
+            let (c0, c1, c2) = tokio::join!(
+                seed_bounded_context_with_prefix(&pool, "a00_doomed"),
+                seed_bounded_context_with_prefix(&pool, "a00_doomed"),
+                seed_bounded_context_with_prefix(&pool, "a00_doomed"),
+            );
+            let mut contexts = [c0, c1, c2];
+            contexts.sort();
+            let [c0, c1, c2] = contexts;
+
+            let listed: Vec<String> = sqlx::query_scalar(
+                "SELECT bc.name FROM bounded_contexts bc
+                 JOIN pg_namespace n ON n.nspname = 'bc_' || bc.name
+                 JOIN pg_class p ON p.relnamespace = n.oid AND p.relname = 'command_proposals'
+                     AND p.relkind IN ('r', 'p')
+                 ORDER BY bc.name
+                 LIMIT 3",
+            )
+            .fetch_all(&pool)
             .await
             .unwrap();
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        for task in churn {
-            task.await.unwrap();
+            assert_eq!(listed, vec![c0.clone(), c1.clone(), c2.clone()]);
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let intercepted = Arc::new(AtomicBool::new(false));
+            let (probe_tx, mut probe_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            round_tx
+                .send(StartRound {
+                    stop: Arc::clone(&stop),
+                    intercepted: Arc::clone(&intercepted),
+                    probe_tx,
+                    done: done_tx,
+                })
+                .await
+                .unwrap();
+
+            let probe_started = Instant::now();
+            let ack_tx = loop {
+                let remaining = Duration::from_secs(30).saturating_sub(probe_started.elapsed());
+                let recv = tokio::time::timeout(remaining, probe_rx.recv()).await;
+                let Some(ack_tx) = recv.ok().flatten() else {
+                    break None;
+                };
+                let matched: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM pg_stat_activity
+                        WHERE pid = $1 AND query LIKE '%unnest(x.indkey%'
+                    )",
+                )
+                .bind(checker_pid)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                if !matched {
+                    let _ = ack_tx.send(());
+                    continue;
+                }
+                let idle_started = Instant::now();
+                loop {
+                    let state: Option<String> = sqlx::query_scalar(
+                        "SELECT state FROM pg_stat_activity
+                         WHERE pid = $1 AND query LIKE '%unnest(x.indkey%'",
+                    )
+                    .bind(checker_pid)
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap();
+                    if state.as_deref() == Some("idle") {
+                        break;
+                    }
+                    assert!(
+                        idle_started.elapsed() <= Duration::from_secs(30),
+                        "checker pid {checker_pid} did not become idle on catalog read \
+                         (state: {state:?})"
+                    );
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                break Some(ack_tx);
+            };
+
+            let Some(ack_tx) = ack_tx else {
+                let (round_checks, round_outcome) = done_rx.await.unwrap();
+                checks += round_checks;
+                outcome = Err(round_outcome.err().unwrap_or_else(|| {
+                    format!("round {round} finished before intercepting catalog read")
+                }));
+                break;
+            };
+
+            db::hard_delete_bounded_context(&pool, &c0).await.unwrap();
+            deleted += 1;
+            between_reads_deletes += 1;
+            intercepted.store(true, Ordering::Release);
+
+            let del_c1 = tokio::spawn({
+                let pool = pool.clone();
+                let c1 = c1.clone();
+                async move {
+                    db::hard_delete_bounded_context(&pool, &c1).await.unwrap();
+                }
+            });
+            let del_c2 = tokio::spawn({
+                let pool = pool.clone();
+                let c2 = c2.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_millis(4)).await;
+                    db::hard_delete_bounded_context(&pool, &c2).await.unwrap();
+                }
+            });
+            let _ = ack_tx.send(());
+
+            del_c1.await.unwrap();
+            del_c2.await.unwrap();
+            deleted += 2;
+            stop.store(true, Ordering::Release);
+
+            let (round_checks, round_outcome) = done_rx.await.unwrap();
+            checks += round_checks;
+            if let Err(err) = round_outcome {
+                outcome = Err(err);
+                break;
+            }
         }
-        let deleted = deleted.load(std::sync::atomic::Ordering::Relaxed);
+
+        drop(round_tx);
+        tokio::task::spawn_blocking(move || checker.join().unwrap())
+            .await
+            .unwrap();
+
+        eprintln!(
+            "a_bounded_context_deleted_during_the_approval_index_check_is_skipped: \
+             {deleted} bounded contexts deleted across 16 rounds \
+             ({between_reads_deletes} between catalog and predicate reads, {checks} checks)"
+        );
+
         if let Err(err) = outcome {
             panic!(
                 "the check failed on a deleted bounded context after {checks} checks and \
                  {deleted} deletions: {err}"
             );
         }
-        assert!(
-            deleted >= 100,
-            "only {deleted} bounded contexts were deleted during {checks} checks"
+        assert_eq!(
+            deleted, 48,
+            "expected 48 bounded contexts deleted during {checks} checks"
+        );
+        assert!(checks >= 16, "expected at least 16 checks, got {checks}");
+        assert_eq!(
+            between_reads_deletes, 16,
+            "expected 16 deletions between catalog and predicate reads, got {between_reads_deletes}"
         );
     });
 }
