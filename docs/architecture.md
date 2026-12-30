@@ -9534,7 +9534,7 @@ Every background task `SkiljBuilder::build` spawns (async projection and snapsho
 Fix: `contain_panic(task, unit, work)` wraps each unit (per bounded context, route, or deadline schedule) in `catch_unwind`. A panic is logged at `error` with the task, unit and panic message, and counted as `skilj.background_task.errors{task, reason="panicked"}`; the unit's open transaction rolls back when dropped during the unwind, so the next tick retries it, exactly like a unit that returned an error. A deterministic bug in one projection therefore panics once per tick in its own bounded context - loud, but contained - and nothing else is affected.
 
 Checked and left alone:
-- **The cross-instance listener** runs no application code (it refetches events and rebuilds the GraphQL schema from registered metadata), so it isn't wrapped.
+- **The cross-instance listener** runs no application code (it refetches events and rebuilds the GraphQL schema from registered metadata). Its schema rebuild dispatch is now wrapped in `contain_panic` ([§289](#issue-327-invalid-nested-projection)) so an unexpected schema-build panic cannot end the listener or skip cache refresh, epoch observation, and gap signalling.
 - **The request path.** A decider or sync projection that panics while `CommandBatcher` is running a batch drops the batch's reply senders, so followers get a retryable `BatchFailed` rather than hanging, and `LeaderGuard` empties the queue on unwind so the next caller becomes leader (§59). The panicking request's own connection is dropped by the server; the process keeps running.
 - **The Kafka/AMQP/NATS/Temporal bridges** run their own loops outside this crate and aren't covered here.
 
@@ -14700,6 +14700,30 @@ Part 6 of issue #277 ([§287](#issue-277-graphql-and-agent-benchmarks)) closes o
 
 4. **Tests and documentation.**
    - `scripts/bench/compare.test.mjs` verifies the nine-entry `DEFAULT_BENCHMARKS.commits`, unchanged `DEFAULT_BENCHMARKS.servers`, two-call `--features mcp` deduplicated `buildBinaries`, full three-trial default `compareRun`, `.github/workflows/benchmarks.yml` `2542be3a` baseline-floor resolution, `docs/performance.md` / `docs/architecture.md` `§288` documentation, and a `SKILJ_TEST_LIVE_BENCH=1` three-trial durable `postgres:19` verification run. Historical [§287](#issue-277-graphql-and-agent-benchmarks) remains intact.
+
+<a id="issue-327-invalid-nested-projection"></a>
+## 289. Invalid nested projection objects, schema build error, and cross-instance panic containment (issue #327)
+
+When a nested `$ref`/`$defs` (or draft-07 `definitions`) object inside a projection schema contained only invalid or colliding GraphQL field names (for example `total-amount`), `object_from_schema_value` in `skilj-graphql/src/projection_types.rs` still returned `Some(Object)` with zero fields. `schema::build` in `skilj-graphql/src/schema.rs` then called `.finish().expect(...)`, panicking during startup, scoped schema builds, and cross-instance rebuilds. Because `cross_instance_listener::dispatch_batch_with` did not wrap schema rebuild dispatch in `contain_panic`, the panic also terminated the `cross_instance` listener task and stopped later registrations from reaching peer instances.
+
+1. **Nested object fallback (`skilj-graphql/src/projection_types.rs`).**
+   - `object_from_schema_value` counts surviving fields added to the object and returns `None` when `depth > 0 && added == 0`, before the top-level `asOfSequence` insertion.
+   - `build_field`'s existing fallthrough degrades the `$ref` field to opaque JSON `String` without pushing anything into `extra_objects` or `extra_enums`. Nested objects with at least one valid field keep their surviving fields, and top-level objects (`depth == 0`) remain unchanged because `asOfSequence` guarantees at least one field.
+
+2. **Structured schema validation error (`skilj-graphql/src/schema.rs`, `skilj/src/error_codes.md`, `scripts/agent-guides/check.mjs`).**
+   - `schema::build` now calls a private `finish_schema` helper that maps `async_graphql::dynamic::SchemaBuilder::finish()` failures to `skilj_core::Error::Configuration { code: "graphql_schema_invalid", message: format!("GraphQL schema failed validation: {err:?}") }` instead of panicking.
+   - `skilj/src/error_codes.md` records `graphql_schema_invalid` (`graphql, startup`), and `scripts/agent-guides/check.mjs` extends its `Configuration { code: ... }` producer scan to `skilj-graphql/src/schema.rs`.
+
+3. **Cross-instance rebuild panic containment (`skilj/src/cross_instance_listener.rs`).**
+   - `dispatch_batch_with` imports `crate::contain_panic` (leaving `skilj/src/lib.rs` unchanged) and wraps `rebuild().await` in `contain_panic("cross_instance", "schema_rebuild".to_string(), rebuild()).await`.
+   - A panic inside schema rebuild is therefore logged and counted under `skilj.background_task.errors{task="cross_instance", reason="panicked"}` without ending the listener or skipping template cache refresh, failover epoch observation, and gap signalling on `resync`.
+
+4. **Tests.**
+   - `skilj-graphql/src/projection_types.rs`: `nested_object_all_invalid_fields_falls_back_to_string`, `nested_object_mixed_valid_and_invalid_keeps_valid`, `nested_object_duplicate_camel_case_and_invalid_keeps_one`, and `nested_object_direct_depth_one_returns_none`.
+   - `skilj-graphql/src/schema.rs`: `finish_schema_returns_configuration_error`.
+   - `skilj/src/cross_instance_listener.rs`: `dispatch_batch_with_contains_rebuild_panic` (calling `dispatch_batch_with` directly without a test-side `contain_panic` wrapper).
+   - `skilj/tests/cross_instance.rs`: `cross_instance_rebuild_survives_invalid_nested_defs_field`.
+   - `scripts/agent-guides/check.test.mjs`: `Configuration in skilj-graphql/src/schema.rs is scanned as a producer` and `error_codes.md documents graphql_schema_invalid`.
 
 
 

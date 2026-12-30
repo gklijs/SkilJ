@@ -141,6 +141,7 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `grant_bounded_context_mismatch` | graphql, rest |  |  |
 | `grant_not_active` | graphql, rest |  |  |
 | `grant_scope_mismatch` | graphql, rest |  |  |
+| `graphql_schema_invalid` | graphql, startup |  |  |
 | `idempotency_key_too_long` | graphql, rest |  |  |
 | `insufficient_access_level` | graphql, rest |  |  |
 | `insufficient_approval_role` | graphql, rest |  |  |

@@ -1160,3 +1160,274 @@ fn a_promoted_rebuild_refreshes_the_graphql_schema_on_every_instance() {
         }
     });
 }
+
+/// Issue #327: a nested `$ref`/`$defs` object whose fields are all invalid
+/// GraphQL names (such as `total-amount`) used to produce a zero-field object
+/// type, causing `SchemaBuilder::finish().expect(...)` to panic inside the
+/// `cross_instance` listener's rebuild task and stop later registrations from
+/// reaching instance B.
+#[test]
+fn cross_instance_rebuild_survives_invalid_nested_defs_field() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let admin_subject = unique_name("admin");
+        let admin_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: admin_subject.clone(),
+            name: "Admin".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &admin_role)
+            .await
+            .unwrap();
+
+        let bc_name = unique_name("nested");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: admin_role.clone(),
+                bounded_context: bc.clone(),
+                level: AccessLevel::Admin,
+                can_read_sensitive: false,
+                scope: None,
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let build_instance = || async {
+            let (skilj, report) = Skilj::builder(database_url.clone())
+                .identity_provider(IdpConfig::new(
+                    jwks_url.parse().unwrap(),
+                    TEST_ISSUER,
+                    TEST_AUDIENCE,
+                    SigningAlgorithm::Rs256,
+                ))
+                .bounded_context(bc_name.clone())
+                .event_type::<MoneyDeposited>()
+                .command_type::<DepositMoney>()
+                .projection::<Ledger>()
+                .reconciliation_role(admin_subject.clone())
+                .async_projection_poll_interval(Duration::from_millis(50))
+                .build()
+                .await
+                .unwrap();
+            assert_eq!(report.skipped_no_access, Vec::<String>::new());
+            skilj
+        };
+
+        let wait_for_listener = |started_at: jiff_sqlx::Timestamp, label: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let mut listening = false;
+                for _ in 0..100 {
+                    let (count,): (i64,) = sqlx::query_as(
+                        "SELECT count(*) FROM pg_stat_activity \
+                         WHERE datname = current_database() AND query ILIKE 'LISTEN%' \
+                         AND backend_start >= $1",
+                    )
+                    .bind(started_at)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    if count >= 1 {
+                        listening = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert!(
+                    listening,
+                    "instance {label}'s cross_instance listener never started"
+                );
+            }
+        };
+
+        let (built_a_at,): (jiff_sqlx::Timestamp,) = sqlx::query_as("SELECT clock_timestamp()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let skilj_a = build_instance().await;
+        wait_for_listener(built_a_at, "A").await;
+
+        let (built_b_at,): (jiff_sqlx::Timestamp,) = sqlx::query_as("SELECT clock_timestamp()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let skilj_b = build_instance().await;
+        wait_for_listener(built_b_at, "B").await;
+
+        let (router_a, _) = serve(&skilj_a).await;
+        let (router_b, _) = serve(&skilj_b).await;
+        let admin_jwt = sign_jwt(&admin_subject);
+
+        let invalid_schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+                "badNested": { "$ref": "#/$defs/BadNested" },
+                "mixedNested": { "$ref": "#/$defs/MixedNested" },
+                "dupNested": { "$ref": "#/$defs/DupNested" },
+            },
+            "$defs": {
+                "BadNested": {
+                    "type": "object",
+                    "properties": {
+                        "total-amount": { "type": "integer" },
+                    },
+                },
+                "MixedNested": {
+                    "type": "object",
+                    "properties": {
+                        "city": { "type": "string" },
+                        "street-name": { "type": "string" },
+                    },
+                },
+                "DupNested": {
+                    "type": "object",
+                    "properties": {
+                        "total_amount": { "type": "integer" },
+                        "totalAmount": { "type": "integer" },
+                        "net-amount": { "type": "integer" },
+                    },
+                },
+            },
+        })
+        .to_string();
+        let response = graphql_request(
+            &router_a,
+            Some(&admin_jwt),
+            "mutation($bc: String!, $schema: String!) { \
+                registerProjection(boundedContext: $bc, name: \"NestedInvalid\", schema: $schema, \
+                    sync: true, consumedEventTypes: [\"MoneyDeposited\"]) { outcome } \
+            }",
+            json!({ "bc": bc_name, "schema": invalid_schema }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors registering NestedInvalid: {response:?}"
+        );
+
+        let nested_type = format!("{bc_name}_NestedInvalid");
+        let mut nested_fields = None;
+        for _ in 0..50 {
+            let introspect = graphql_request(
+                &router_b,
+                Some(&admin_jwt),
+                "query($t: String!) { __type(name: $t) { fields { name type { kind name } } } }",
+                json!({ "t": nested_type }),
+            )
+            .await;
+            if let Some(fields) = introspect["data"]["__type"]["fields"].as_array() {
+                nested_fields = Some(fields.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let nested_fields = nested_fields.unwrap_or_else(|| {
+            panic!(
+                "instance B must rebuild and expose `{nested_type}` even when a nested $defs \
+                 object contains only invalid GraphQL field names"
+            )
+        });
+        let bad_nested = nested_fields
+            .iter()
+            .find(|f| f["name"] == "badNested")
+            .unwrap_or_else(|| panic!("missing badNested field on `{nested_type}`: {nested_fields:?}"));
+        assert_eq!(
+            bad_nested["type"]["kind"], "SCALAR",
+            "badNested must degrade to scalar String: {bad_nested:?}"
+        );
+        assert_eq!(
+            bad_nested["type"]["name"], "String",
+            "badNested must degrade to scalar String: {bad_nested:?}"
+        );
+
+        let bad_nested_type = format!("{nested_type}_badNested");
+        let bad_type_introspect = graphql_request(
+            &router_b,
+            Some(&admin_jwt),
+            "query($t: String!) { __type(name: $t) { name } }",
+            json!({ "t": bad_nested_type }),
+        )
+        .await;
+        assert!(
+            bad_type_introspect["data"]["__type"].is_null(),
+            "no extra object type may be registered for `{bad_nested_type}`: {bad_type_introspect:?}"
+        );
+
+        let mixed_type = format!("{nested_type}_mixedNested");
+        let mixed_fields = type_fields(&router_b, &admin_jwt, &mixed_type).await;
+        assert_eq!(
+            mixed_fields,
+            vec!["city".to_string()],
+            "`{mixed_type}` must keep only valid field `city` and drop `street-name`"
+        );
+
+        let dup_type = format!("{nested_type}_dupNested");
+        let dup_fields = type_fields(&router_b, &admin_jwt, &dup_type).await;
+        assert_eq!(
+            dup_fields,
+            vec!["totalAmount".to_string()],
+            "`{dup_type}` must deduplicate to a single `totalAmount` and drop `net-amount`"
+        );
+
+        let balance_schema = json!({
+            "$schema": "https://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": { "balance": { "type": "integer" } },
+        })
+        .to_string();
+        let response = graphql_request(
+            &router_a,
+            Some(&admin_jwt),
+            REGISTER_PROJECTION_MUTATION,
+            json!({ "bc": bc_name, "schema": balance_schema }),
+        )
+        .await;
+        assert!(
+            response.get("errors").is_none(),
+            "unexpected errors registering Balance: {response:?}"
+        );
+
+        let balance_type = format!("{bc_name}_Balance");
+        let mut balance_fields = Vec::new();
+        for _ in 0..50 {
+            balance_fields = type_fields(&router_b, &admin_jwt, &balance_type).await;
+            if balance_fields.contains(&"balance".to_string()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            balance_fields.contains(&"balance".to_string()),
+            "instance B's cross_instance listener must survive NestedInvalid and expose \
+             `{balance_type}` without a restart: {balance_fields:?}"
+        );
+    });
+}

@@ -998,9 +998,9 @@ async fn build(
     let mut builder = static_builder(n, federated, projection_types.is_some(), reach);
 
     // ProjectionQuery's own per-projection types (§5.1) - data-dependent,
-    // unlike everything registered above, which is why this is the one
-    // part of this function that can genuinely fail at runtime (see the
-    // .expect() below, which no longer covers this).
+    // unlike everything registered above, which is why schema validation
+    // in `finish_schema` below returns `graphql_schema_invalid` instead of
+    // panicking (docs/architecture.md §289).
     if let Some((objects, enums, union, admitted)) = projection_types {
         for object in objects {
             builder = builder.register(object);
@@ -1033,12 +1033,18 @@ async fn build(
             &state.naming,
         ));
 
-    Ok(builder.data(state).finish().expect(
-        "every type registered above this point is fixed at compile time; every one \
-         registered from projection_types is named via projection_types::graphql_type_name, \
-         the single source both registration and resolution agree on - a SchemaError here \
-         would mean a bug in one of those two modules, not a runtime condition",
-    ))
+    finish_schema(builder.data(state))
+}
+
+fn finish_schema(
+    builder: async_graphql::dynamic::SchemaBuilder,
+) -> skilj_core::error::Result<Schema> {
+    builder
+        .finish()
+        .map_err(|err| skilj_core::Error::Configuration {
+            code: "graphql_schema_invalid",
+            message: format!("GraphQL schema failed validation: {err:?}"),
+        })
 }
 
 #[cfg(test)]
@@ -1476,5 +1482,24 @@ mod tests {
             .scoped_with(mk_vis("cancel"), |_| async { Ok(mk_schema()) })
             .await
             .is_ok());
+    }
+
+    #[test]
+    fn finish_schema_returns_configuration_error() {
+        use skilj_core::error::SkiljRejection;
+
+        let builder = Schema::build("Query", None, None).register(Object::new("Query"));
+        let err = finish_schema(builder).expect_err("zero-field Query must fail validation");
+        assert_eq!(err.code(), "graphql_schema_invalid");
+        match err {
+            skilj_core::Error::Configuration { code, message } => {
+                assert_eq!(code, "graphql_schema_invalid");
+                assert!(
+                    message.starts_with("GraphQL schema failed validation: "),
+                    "unexpected message: {message}"
+                );
+            }
+            other => panic!("expected Error::Configuration, got {other:?}"),
+        }
     }
 }

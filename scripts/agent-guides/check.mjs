@@ -60,7 +60,8 @@
 //                                            `%"lit"`, or a delegating
 //                                            `%e.code()`
 //              Configuration { code: X, .. } (skilj-core, skilj/src/lib.rs,
-//                                            skilj/src/config_refusals.rs)
+//                                            skilj/src/config_refusals.rs,
+//                                            skilj-graphql/src/schema.rs)
 //                                            the literal; `code` in its
 //                                            fn code arm delegates to them
 //              Refusal { code: X, .. }, Refusal::new(X, ..) (skilj-core,
@@ -785,7 +786,7 @@ export function producers(root = ROOT, files = tracked(root)) {
         }
       }
     }
-    if (crate === 'skilj-core' || builderSource(file)) {
+    if (crate === 'skilj-core' || builderSource(file) || file === 'skilj-graphql/src/schema.rs') {
       // A configuration refusal's and a preflight refusal's literal code.
       for (const match of masked.matchAll(/\b(Configuration|Refusal)\s*\{\s*code\s*:/g)) {
         const start = match.index + match[0].length;

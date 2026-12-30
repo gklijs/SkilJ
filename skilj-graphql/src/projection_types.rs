@@ -367,6 +367,7 @@ fn object_from_schema_value(
 
     let mut object = Object::new(type_name.to_string());
     let mut field_names = std::collections::HashSet::new();
+    let mut added = 0usize;
     // The federation entity key (docs/architecture.md §194), reserved
     // whether or not this schema is a subgraph, so turning federation on
     // never changes which of a state's fields its type has.
@@ -402,6 +403,13 @@ fn object_from_schema_value(
             extra_enums,
         );
         object = object.field(field);
+        added += 1;
+    }
+    // A nested object with zero surviving fields would fail GraphQL schema
+    // validation; return `None` so `build_field` degrades it to opaque JSON
+    // `String` instead (docs/architecture.md §289).
+    if depth > 0 && added == 0 {
+        return None;
     }
     // docs/architecture.md §237: which events the served state reflects, for a
     // recipient to refer back to. A state's own field of this name stays.
@@ -1391,5 +1399,223 @@ mod tests {
             !published.contains("type Subscription {\n\tb: Int\n}"),
             "published SDL contains the fake Subscription block:\n{published}"
         );
+    }
+
+    #[test]
+    fn nested_object_all_invalid_fields_falls_back_to_string() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "details": { "$ref": "#/$defs/Details" }
+            },
+            "$defs": {
+                "Details": {
+                    "type": "object",
+                    "properties": {
+                        "total-amount": { "type": "integer" },
+                        "1invalid": { "type": "string" },
+                        "bad field": { "type": "boolean" }
+                    }
+                }
+            }
+        });
+        let mut extra = Vec::new();
+        let mut extra_enums = Vec::new();
+        let object = object_from_schema_value(
+            "shop_Order",
+            &schema,
+            &schema,
+            0,
+            &mut extra,
+            &mut extra_enums,
+        )
+        .expect("top-level schema includes asOfSequence");
+        assert!(
+            extra.is_empty(),
+            "all-invalid nested object must not be registered: {extra:?}"
+        );
+        assert!(extra_enums.is_empty());
+        let mut builder = Schema::build("Query", None, None)
+            .register(Object::new("Query").field(Field::new(
+                "order",
+                TypeRef::named("shop_Order"),
+                |_| FieldFuture::new(async { Ok(None::<FieldValue>) }),
+            )))
+            .register(object);
+        for nested in extra {
+            builder = builder.register(nested);
+        }
+        let sdl = builder
+            .finish()
+            .expect("schema must validate when nested object degrades to String")
+            .sdl();
+        assert!(sdl.contains("details: String"), "{sdl}");
+        assert!(!sdl.contains("shop_Order_details"), "{sdl}");
+    }
+
+    #[test]
+    fn nested_object_mixed_valid_and_invalid_keeps_valid() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "address": { "$ref": "#/$defs/Address" }
+            },
+            "$defs": {
+                "Address": {
+                    "type": "object",
+                    "properties": {
+                        "country": { "type": "string" },
+                        "zip-code": { "type": "string" }
+                    }
+                }
+            }
+        });
+        let mut extra = Vec::new();
+        let mut extra_enums = Vec::new();
+        let object = object_from_schema_value(
+            "shop_Order",
+            &schema,
+            &schema,
+            0,
+            &mut extra,
+            &mut extra_enums,
+        )
+        .expect("top-level schema includes asOfSequence");
+        assert_eq!(extra.len(), 1);
+        assert!(extra_enums.is_empty());
+        let mut builder = Schema::build("Query", None, None)
+            .register(Object::new("Query").field(Field::new(
+                "order",
+                TypeRef::named("shop_Order"),
+                |_| FieldFuture::new(async { Ok(None::<FieldValue>) }),
+            )))
+            .register(object);
+        for nested in extra {
+            builder = builder.register(nested);
+        }
+        let sdl = builder.finish().expect("schema must validate").sdl();
+        assert!(sdl.contains("address: shop_Order_address"), "{sdl}");
+        assert!(sdl.contains("country: String"), "{sdl}");
+        assert!(!sdl.contains("zip-code"), "{sdl}");
+        assert!(!sdl.contains("zipCode"), "{sdl}");
+    }
+
+    #[test]
+    fn nested_object_duplicate_camel_case_and_invalid_keeps_one() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "totals": { "$ref": "#/$defs/Totals" }
+            },
+            "$defs": {
+                "Totals": {
+                    "type": "object",
+                    "properties": {
+                        "total_amount": { "type": "integer" },
+                        "totalAmount": { "type": "integer" },
+                        "net-amount": { "type": "integer" }
+                    }
+                }
+            }
+        });
+        let mut extra = Vec::new();
+        let mut extra_enums = Vec::new();
+        let object = object_from_schema_value(
+            "shop_Order",
+            &schema,
+            &schema,
+            0,
+            &mut extra,
+            &mut extra_enums,
+        )
+        .expect("top-level schema includes asOfSequence");
+        assert_eq!(extra.len(), 1);
+        assert!(extra_enums.is_empty());
+        let mut builder = Schema::build("Query", None, None)
+            .register(Object::new("Query").field(Field::new(
+                "order",
+                TypeRef::named("shop_Order"),
+                |_| FieldFuture::new(async { Ok(None::<FieldValue>) }),
+            )))
+            .register(object);
+        for nested in extra {
+            builder = builder.register(nested);
+        }
+        let sdl = builder.finish().expect("schema must validate").sdl();
+        assert!(sdl.contains("totals: shop_Order_totals"), "{sdl}");
+        assert!(sdl.contains("totalAmount: Int"), "{sdl}");
+        assert_eq!(sdl.matches("totalAmount").count(), 1, "{sdl}");
+        assert!(!sdl.contains("net"), "{sdl}");
+    }
+
+    #[test]
+    fn nested_object_direct_depth_one_returns_none() {
+        let def_schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "total-amount": { "type": "integer" }
+            }
+        });
+        let root = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "details": { "$ref": "#/$defs/Details" }
+            },
+            "$defs": {
+                "Details": def_schema.clone()
+            }
+        });
+        let mut extra = Vec::new();
+        let mut extra_enums = Vec::new();
+        let nested = object_from_schema_value(
+            "shop_Order_details",
+            &def_schema,
+            &root,
+            1,
+            &mut extra,
+            &mut extra_enums,
+        );
+        assert!(
+            nested.is_none(),
+            "depth > 0 with zero surviving fields must return None"
+        );
+        assert!(extra.is_empty());
+        assert!(extra_enums.is_empty());
+    }
+
+    #[test]
+    fn top_level_object_all_invalid_fields_keeps_as_of_sequence() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "total-amount": { "type": "integer" }
+            }
+        });
+        let mut extra = Vec::new();
+        let mut extra_enums = Vec::new();
+        let object = object_from_schema_value(
+            "shop_Order",
+            &schema,
+            &schema,
+            0,
+            &mut extra,
+            &mut extra_enums,
+        )
+        .expect("depth == 0 must stay Some and keep asOfSequence when all properties are invalid");
+        assert!(extra.is_empty());
+        assert!(extra_enums.is_empty());
+        let sdl = Schema::build("Query", None, None)
+            .register(Object::new("Query").field(Field::new(
+                "order",
+                TypeRef::named("shop_Order"),
+                |_| FieldFuture::new(async { Ok(None::<FieldValue>) }),
+            )))
+            .register(object)
+            .finish()
+            .expect("top-level object with asOfSequence must validate")
+            .sdl();
+        assert!(sdl.contains("asOfSequence: Int"), "{sdl}");
+        assert!(!sdl.contains("total-amount"), "{sdl}");
+        assert!(!sdl.contains("totalAmount"), "{sdl}");
     }
 }

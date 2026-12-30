@@ -1,7 +1,7 @@
 //! Cross-instance Postgres `LISTEN`/`NOTIFY` dispatch loop
 //! (docs/architecture.md §83, §176, §272, §278).
 
-use crate::{observe_epoch, StopSignal, BACKGROUND_TASK_ERRORS};
+use crate::{contain_panic, observe_epoch, StopSignal, BACKGROUND_TASK_ERRORS};
 use opentelemetry::KeyValue;
 use skilj_core::access_control::RevocationBroadcaster;
 use skilj_core::cross_instance::Message;
@@ -290,7 +290,7 @@ async fn dispatch_batch_with<R, RFut, T, TFut, O, OFut>(
     }
 
     if reg_changed || resync {
-        rebuild().await;
+        contain_panic("cross_instance", "schema_rebuild".to_string(), rebuild()).await;
         // issue #13 - see the note in `SkiljBuilder::build` for why this
         // shares the same notification `schema_registry.rebuild` does.
         refresh().await;
@@ -814,5 +814,48 @@ mod tests {
             .expect_err("a reader panic is re-raised");
         assert_eq!(raised.downcast_ref::<&str>(), Some(&"reader boom"));
         reader_ended(Ok(()));
+    }
+
+    #[tokio::test]
+    async fn dispatch_batch_with_contains_rebuild_panic() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/unused")
+            .unwrap();
+        let eb = EventBroadcaster::new(8);
+        let rb = RevocationBroadcaster::new();
+        let ev_gaps = eb.subscribe_gaps();
+        let rev_gaps = rb.subscribe_gaps();
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let observes = Arc::new(AtomicUsize::new(0));
+
+        dispatch_batch_with(
+            &pool,
+            &eb,
+            &rb,
+            Vec::new(),
+            true,
+            true,
+            || async {
+                panic!("rebuild boom");
+            },
+            {
+                let refreshes = refreshes.clone();
+                move || async move {
+                    refreshes.fetch_add(1, Ordering::AcqRel);
+                }
+            },
+            {
+                let observes = observes.clone();
+                move || async move {
+                    observes.fetch_add(1, Ordering::AcqRel);
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(refreshes.load(Ordering::Acquire), 1);
+        assert_eq!(observes.load(Ordering::Acquire), 1);
+        assert!(ev_gaps.has_changed().unwrap());
+        assert!(rev_gaps.has_changed().unwrap());
     }
 }

@@ -854,6 +854,30 @@ test("the template's AGENTS.md: each variant checked, only the domain tags rende
   assert.match(found, /`\{% endfor %\}` is no Liquid tag/);
 });
 
+test('Configuration in skilj-graphql/src/schema.rs is scanned as a producer', t => {
+  const found = inventory(t, {
+    'skilj-graphql/src/schema.rs': `
+fn finish_schema() -> Result<Schema> {
+    Err(skilj_core::Error::Configuration {
+        code: "graphql_schema_invalid",
+        message: "invalid".into(),
+    })
+}`,
+  });
+  assert.deepEqual(codesOf(found), ['graphql_schema_invalid']);
+  assert.deepEqual(found.unclassified, []);
+});
+
+test('error_codes.md documents graphql_schema_invalid', () => {
+  const rows = codeTable(readFileSync(join(ROOT, CODE_TABLE), 'utf8'));
+  const row = rows.find(entry => entry.code === 'graphql_schema_invalid');
+  assert.ok(row, `${CODE_TABLE} must document graphql_schema_invalid`);
+  assert.equal(row.section, 'GraphQL and REST error codes');
+  assert.equal(row.where, 'graphql, startup');
+  assert.equal(row.hint, null);
+  assert.equal(row.guide, null);
+});
+
 test('the committed guides and both renderings of the template AGENTS.md pass', () => {
   assert.deepEqual(check(), []);
 });
