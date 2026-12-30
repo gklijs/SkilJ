@@ -14787,6 +14787,36 @@ Nine `.expect(...)` calls panicked when nullable database columns lacked a `CHEC
    - `skilj-core/tests/submit_command.rs`: `decision_history_with_null_wrapped_key_returns_provider_refused`.
    - `skilj/tests/parked_deliveries_graphql.rs`: `retrying_a_parked_delivery_missing_required_column_errors_gracefully` (six poison rows covering `CrossContextRoute` and `Deadline` missing `target_bounded_context` or `target_command_type`, and `ExternalEvent` and `CommandTrigger` missing `access_token_id`).
 
+<a id="remaining-low-severity-panic-paths"></a>
+## 292. Remaining low-severity panic paths (issue #331)
+
+This change removes the remaining low-severity panic paths from the 0.5.0 panic audit without modifying `skilj-core` or breaking public APIs. Master-key rotation timestamp overflow from the original #331 audit moved to issue #329 (§290).
+
+1. **Scheduled payload and projection/snapshot state serialization (`skilj/src/lib.rs`, `skilj/src/config_refusals.rs`, `skilj/src/error_codes.md`, `skilj/agent-guides/skilj/references/event-type.md`).**
+   - `RegisteredProjection::default_state_json` and `RegisteredSnapshot::default_state_json` now store `Result<String, String>` instead of panicking inside `registered_projection` and `registered_snapshot` when `T::State::default()` fails JSON serialization. `ProjectionDispatcherImpl::default_state` and `SnapshotDispatcherImpl::default_state` return `.as_ref().ok().cloned()`.
+   - The `project` and `fold` closures map `serde_json::to_string(&state)` failures to `EventStoreError::PayloadDecodeFailed(e.to_string()).into()` instead of panicking.
+   - `RegisteredEventType::scheduled_payload` keeps its existing `Box<dyn Fn() -> String + Send + Sync>` signature so `EventDispatcher` stays unchanged.
+   - `SkiljBuilder::refusals` appends three deterministic configuration checks regardless of `blob_fields`: (1) sorted `(bounded_context, name)` event types with `system_triggered_allowed() == true`, probed unconditionally (even when schedule or policy refusals are also present, so every issue is reported in one run) via `std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (registered.scheduled_payload)()))` and refusing with `scheduled_payload_missing` (extracting `&str`, `String`, or `"non-string panic payload"`); (2) sorted projections whose `default_state_json` is `Err`, refusing with `invalid_default_state`; and (3) sorted snapshots whose `default_state_json` is `Err`, refusing with `invalid_default_state`.
+   - Probing `T::scheduled_payload()` executes application code during `build()` and `doctor`, relies on unwinding (`panic = "unwind"`, since `catch_unwind` does not catch aborts under `panic = "abort"`), and lets the process panic hook run before catching a missing override or serialization panic because `std::panic::set_hook` is process-global and racy across threads.
+   - `skilj/src/error_codes.md` documents `scheduled_payload_missing` and `invalid_default_state` under `## Startup and doctor codes` (with empty hint/guide columns so `skilj_core::error::GUIDANCE` stays unchanged), and `skilj/agent-guides/skilj/references/event-type.md` notes the startup and `doctor` probe while leaving the trait block intact because calling the default directly still panics.
+
+2. **TUI endpoint scheme validation (`skilj-tui/src/cli.rs`, `skilj-tui/src/graphql.rs`).**
+   - A private `parse_endpoint` function wired via clap's `value_parser = parse_endpoint` on `Args::endpoint` validates both `--endpoint` and `SKILJ_GRAPHQL_URL` at parse time, accepting only `"http"` and `"https"` schemes.
+   - `to_websocket_url` keeps its existing signature; its `.expect(...)` message now accurately states that `http(s)` and `ws(s)` are both special schemes in `url`, so swapping between them succeeds.
+
+3. **GraphQL resolver errors (`skilj-graphql/src/resolvers/bounded_context_creation.rs`, `skilj-graphql/src/resolvers/parked_deliveries.rs`).**
+   - `addBoundedContext` imports `not_found` and maps a missing read-back row to `not_found("BoundedContext", &name)` instead of panicking, matching `bounded_context_archival.rs` in case a trigger or out-of-band delete removes the row between insert and reload.
+   - `retryParkedDelivery` maps a closed `GraphqlState::parked_delivery_retry_permits` acquire error to `crate::error::coded("error", "parked delivery retry semaphore is closed")` instead of panicking, noting that `Skilj` never closes the public `Arc<Semaphore>` but a caller could.
+
+4. **MCP agent tool definitions (`skilj-mcp/src/agent.rs`).**
+   - `renamed` replaces `definition["name"] = Value::String(name)` with `definition.as_object_mut()`, omitting non-object definitions (including `null`, which indexing would coerce into an object) and logging a `tracing::warn!` instead of panicking.
+
+5. **Tests.**
+   - `skilj/tests/doctor.rs`: `static_breakages` rows for `scheduled_payload_missing` and `invalid_default_state` (projection and snapshot); `scheduled_payload()` overrides on `NoSchedule`, `NoPolicy`, and `ThreeProblems` so existing tests keep their exact refusal codes; `non_scheduled_event_type_skips_scheduled_payload_probe`, `panicking_scheduled_payload_serializer_is_refused`, and `project_and_fold_map_state_serialization_errors_to_err`.
+   - `skilj-tui/tests/cli.rs`: `endpoint_scheme_is_validated_at_parse_time`.
+   - `skilj-graphql/tests/resolver_errors.rs`: `add_bounded_context_missing_read_back_returns_not_found` and `retry_parked_delivery_closed_semaphore_returns_graphql_error`.
+   - `skilj-mcp/tests/agent_tool_definition.rs`: `non_object_tool_definition_is_omitted_with_warning`.
+
 
 
 

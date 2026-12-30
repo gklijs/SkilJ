@@ -101,6 +101,89 @@ impl JsonSchema for BrokenState {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct UnserializableDefaultState {
+    total: i64,
+}
+
+impl Serialize for UnserializableDefaultState {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom(format!(
+            "default state cannot serialize: {}",
+            self.total
+        )))
+    }
+}
+
+impl JsonSchema for UnserializableDefaultState {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "UnserializableDefaultState".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "properties": { "total": { "type": "integer" } }
+        })
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct FailWhenNonEmpty {
+    count: i64,
+}
+
+impl Serialize for FailWhenNonEmpty {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        if self.count > 0 {
+            return Err(serde::ser::Error::custom(
+                "state cannot serialize once non-empty",
+            ));
+        }
+        let mut s = serializer.serialize_struct("FailWhenNonEmpty", 1)?;
+        s.serialize_field("count", &self.count)?;
+        s.end()
+    }
+}
+
+impl JsonSchema for FailWhenNonEmpty {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "FailWhenNonEmpty".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "properties": { "count": { "type": "integer" } }
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UnserializablePayload {
+    id: String,
+}
+
+impl Serialize for UnserializablePayload {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom(format!(
+            "scheduled payload cannot serialize: {}",
+            self.id
+        )))
+    }
+}
+
+impl JsonSchema for UnserializablePayload {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "UnserializablePayload".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "properties": { "id": { "type": "string" } }
+        })
+    }
+}
+
 /// The events no test's decide or fold reads.
 struct NoEvent;
 
@@ -342,6 +425,14 @@ event_type!(NoSchedule, "NoSchedule", Item, {
     fn missed_occurrence_policy() -> Option<skilj_core::event_store::MissedOccurrencePolicy> {
         Some(skilj_core::event_store::MissedOccurrencePolicy::Skip)
     }
+    fn scheduled_payload() -> Self::Payload {
+        Item {
+            id: "i".into(),
+            email: "e".into(),
+            owner: "o".into(),
+            amount: 0,
+        }
+    }
 });
 event_type!(NoPolicy, "NoPolicy", Item, {
     fn system_triggered_allowed() -> bool {
@@ -350,7 +441,64 @@ event_type!(NoPolicy, "NoPolicy", Item, {
     fn system_triggered_schedule() -> Option<String> {
         Some("0 * * * * *".into())
     }
+    fn scheduled_payload() -> Self::Payload {
+        Item {
+            id: "i".into(),
+            email: "e".into(),
+            owner: "o".into(),
+            amount: 0,
+        }
+    }
 });
+event_type!(ScheduledWithoutPayload, "ScheduledWithoutPayload", Item, {
+    fn system_triggered_allowed() -> bool {
+        true
+    }
+    fn system_triggered_schedule() -> Option<String> {
+        Some("0 * * * * *".into())
+    }
+    fn missed_occurrence_policy() -> Option<skilj_core::event_store::MissedOccurrencePolicy> {
+        Some(skilj_core::event_store::MissedOccurrencePolicy::Skip)
+    }
+});
+event_type!(
+    ScheduledBadSerializer,
+    "ScheduledBadSerializer",
+    UnserializablePayload,
+    {
+        fn system_triggered_allowed() -> bool {
+            true
+        }
+        fn system_triggered_schedule() -> Option<String> {
+            Some("0 * * * * *".into())
+        }
+        fn missed_occurrence_policy() -> Option<skilj_core::event_store::MissedOccurrencePolicy> {
+            Some(skilj_core::event_store::MissedOccurrencePolicy::Skip)
+        }
+        fn scheduled_payload() -> Self::Payload {
+            UnserializablePayload { id: "i".into() }
+        }
+    }
+);
+event_type!(UnscheduledNoPayload, "UnscheduledNoPayload", Item, {});
+projection!(
+    BadDefaultProjection,
+    "BadDefaultProjection",
+    UnserializableDefaultState,
+    {
+        fn consumed_event_types() -> Vec<&'static str> {
+            vec!["Created"]
+        }
+    }
+);
+struct BadDefaultSnapshot;
+impl Snapshot for BadDefaultSnapshot {
+    type State = UnserializableDefaultState;
+    type Event = NoEvent;
+    const NAME: &'static str = "BadDefaultSnapshot";
+    const TAG_KEY: &'static str = "item";
+    const VERSION: u64 = 1;
+}
 
 struct Email;
 impl BlindTag for Email {
@@ -653,6 +801,9 @@ event_type!(ThreeProblems, "ThreeProblems", Broken, {
     }
     fn system_triggered_allowed() -> bool {
         true
+    }
+    fn scheduled_payload() -> Self::Payload {
+        Broken { id: "i".into() }
     }
 });
 
@@ -1135,6 +1286,24 @@ fn static_breakages() -> Vec<(&'static str, &'static str, Make)> {
             "no missed-occurrence policy",
             "missing_schedule_or_policy",
             |b| b.event_type::<NoPolicy>(),
+        ),
+        (
+            "scheduled payload missing",
+            "scheduled_payload_missing",
+            |b| b.event_type::<ScheduledWithoutPayload>(),
+        ),
+        (
+            "projection: unserializable default state",
+            "invalid_default_state",
+            |b| {
+                b.event_type::<Created>()
+                    .projection::<BadDefaultProjection>()
+            },
+        ),
+        (
+            "snapshot: unserializable default state",
+            "invalid_default_state",
+            |b| b.event_type::<Created>().snapshot::<BadDefaultSnapshot>(),
         ),
         ("blind owner key", "invalid_blind_tag_mapping", |b| {
             b.blind_tag::<Email>()
@@ -3303,5 +3472,280 @@ fn preflight_refusals_are_reported_with_their_codes() {
         assert_has(&report, Severity::Error, "duplicate_open_proposals");
         assert_eq!(refused, Err("schema_upgrade_required".into()), "{report}");
         pool.close().await;
+    });
+}
+
+#[test]
+fn non_scheduled_event_type_skips_scheduled_payload_probe() {
+    runtime().block_on(async {
+        let bc = context();
+        let report = offline(base("", &bc).event_type::<UnscheduledNoPayload>()).await;
+        assert_no_errors(&report);
+
+        let Some(url) = database().await else {
+            return;
+        };
+        let role = admin(&url, &[&bc]).await;
+        let built = build(
+            base(&url, &bc)
+                .reconciliation_role(&role)
+                .event_type::<UnscheduledNoPayload>(),
+        )
+        .await;
+        assert!(built.is_ok(), "unexpected refusal: {built:?}");
+    });
+}
+
+#[test]
+fn panicking_scheduled_payload_serializer_is_refused() {
+    runtime().block_on(async {
+        let bc = context();
+        let report = offline(base("", &bc).event_type::<ScheduledBadSerializer>()).await;
+        assert_has(&report, Severity::Error, "scheduled_payload_missing");
+
+        let Some(url) = database().await else {
+            return;
+        };
+        let role = admin(&url, &[&bc]).await;
+        let refused = build(
+            base(&url, &bc)
+                .reconciliation_role(&role)
+                .event_type::<ScheduledBadSerializer>(),
+        )
+        .await;
+        assert_eq!(refused, Err("scheduled_payload_missing".into()));
+        let report = online(
+            base(&url, &bc)
+                .reconciliation_role(&role)
+                .event_type::<ScheduledBadSerializer>(),
+        )
+        .await;
+        assert_has(&report, Severity::Error, "scheduled_payload_missing");
+    });
+}
+
+#[test]
+fn project_and_fold_map_state_serialization_errors_to_err() {
+    enum OneEvent {
+        Created(Item),
+    }
+
+    impl BoundedContextEvent for OneEvent {
+        fn try_from_event(event: &Event) -> Option<Result<Self, serde_json::Error>> {
+            match event.event_type.name.as_str() {
+                "Created" => Some(serde_json::from_str(&event.payload).map(Self::Created)),
+                _ => None,
+            }
+        }
+    }
+
+    struct FailAfterEventProjection;
+    impl Projection for FailAfterEventProjection {
+        type State = FailWhenNonEmpty;
+        type Event = OneEvent;
+        const NAME: &'static str = "FailAfterEventProjection";
+
+        fn consumed_event_types() -> Vec<&'static str> {
+            vec!["Created"]
+        }
+
+        fn project(state: &mut Self::State, event: &Self::Event, _: &str) {
+            let OneEvent::Created(item) = event;
+            state.count += item.amount;
+        }
+    }
+
+    struct FailAfterEventSnapshot;
+    impl Snapshot for FailAfterEventSnapshot {
+        type State = FailWhenNonEmpty;
+        type Event = OneEvent;
+        const NAME: &'static str = "FailAfterEventSnapshot";
+        const TAG_KEY: &'static str = "item";
+        const VERSION: u64 = 1;
+
+        fn fold(state: &mut Self::State, event: &Self::Event) {
+            let OneEvent::Created(item) = event;
+            state.count += item.amount;
+        }
+    }
+
+    runtime().block_on(async {
+        let Some(url) = database().await else {
+            return;
+        };
+        let bc = context();
+        let role = admin(&url, &[&bc]).await;
+        let (skilj, _) = base(&url, &bc)
+            .reconciliation_role(&role)
+            .event_type::<Created>()
+            .projection::<FailAfterEventProjection>()
+            .snapshot::<FailAfterEventSnapshot>()
+            .build()
+            .await
+            .expect("empty FailWhenNonEmpty state should build cleanly");
+
+        let now = jiff::Timestamp::now();
+        let bounded_context = skilj_core::event_store::BoundedContext {
+            name: bc.clone(),
+            status: skilj_core::event_store::BoundedContextStatus::Active,
+            created_at: now,
+            created_by: skilj_core::bootstrap::ContextCreator::SystemCreator,
+            template: None,
+        };
+        let event = Event {
+            bounded_context: bounded_context.clone(),
+            event_type: skilj_core::event_store::EventType {
+                bounded_context,
+                name: "Created".into(),
+                schema: "{}".into(),
+                schema_version: 1,
+                tag_mappings: Vec::new(),
+                owner_tag_key: None,
+                sensitive_fields: Vec::new(),
+                private_fields: Vec::new(),
+                blob_fields: Vec::new(),
+                external_creation_allowed: false,
+                direct_creation_allowed: false,
+                system_triggered_allowed: false,
+                system_triggered_schedule: None,
+                missed_occurrence_policy: None,
+                schedule_position: None,
+                last_fired_at: None,
+                event_read_allowed: false,
+            },
+            payload: r#"{"id":"i1","email":"e@example.com","owner":"o1","amount":10}"#.into(),
+            metadata: skilj_core::shared::Metadata {
+                r#type: "Created".into(),
+                version: 1,
+                client_id: "doctor-test".into(),
+                created_at: now,
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence: 1,
+            tags: Vec::new(),
+            encryption_keys: Vec::new(),
+            origin: skilj_core::event_store::EventOrigin::DirectlyCreated,
+        };
+
+        assert_eq!(
+            skilj
+                .projection_dispatcher()
+                .default_state(&bc, "FailAfterEventProjection")
+                .as_deref(),
+            Some(r#"{"count":0}"#)
+        );
+        assert_eq!(
+            skilj
+                .snapshot_dispatcher()
+                .default_state(&bc, "FailAfterEventSnapshot")
+                .as_deref(),
+            Some(r#"{"count":0}"#)
+        );
+
+        let proj_result = skilj.projection_dispatcher().project(
+            &bc,
+            "FailAfterEventProjection",
+            r#"{"count":0}"#,
+            &event,
+            "i1",
+        );
+        match proj_result {
+            Some(Err(err)) => assert_eq!(SkiljRejection::code(&err), "payload_decode_failed"),
+            other => panic!("expected Some(Err(payload_decode_failed)), got {other:?}"),
+        }
+
+        let snap_result = skilj.snapshot_dispatcher().fold(
+            &bc,
+            "FailAfterEventSnapshot",
+            r#"{"count":0}"#,
+            &event,
+        );
+        match snap_result {
+            Some(Err(err)) => assert_eq!(SkiljRejection::code(&err), "payload_decode_failed"),
+            other => panic!("expected Some(Err(payload_decode_failed)), got {other:?}"),
+        }
+
+        skilj.shutdown(std::time::Duration::from_secs(5)).await;
+    });
+}
+
+#[test]
+fn scheduled_payload_refusal_reports_panic_reason() {
+    event_type!(ScheduledStrPanic, "ScheduledStrPanic", Item, {
+        fn system_triggered_allowed() -> bool {
+            true
+        }
+        fn system_triggered_schedule() -> Option<String> {
+            Some("0 * * * * *".into())
+        }
+        fn missed_occurrence_policy() -> Option<skilj_core::event_store::MissedOccurrencePolicy> {
+            Some(skilj_core::event_store::MissedOccurrencePolicy::Skip)
+        }
+        fn scheduled_payload() -> Self::Payload {
+            panic!("static str panic reason")
+        }
+    });
+    event_type!(ScheduledNonStringPanic, "ScheduledNonStringPanic", Item, {
+        fn system_triggered_allowed() -> bool {
+            true
+        }
+        fn system_triggered_schedule() -> Option<String> {
+            Some("0 * * * * *".into())
+        }
+        fn missed_occurrence_policy() -> Option<skilj_core::event_store::MissedOccurrencePolicy> {
+            Some(skilj_core::event_store::MissedOccurrencePolicy::Skip)
+        }
+        fn scheduled_payload() -> Self::Payload {
+            std::panic::panic_any(42_u32)
+        }
+    });
+
+    fn refusal_message(report: &Report, name: &str) -> String {
+        report
+            .findings
+            .iter()
+            .find(|f| {
+                f.severity == Severity::Error
+                    && f.code == "scheduled_payload_missing"
+                    && f.name.as_deref() == Some(name)
+            })
+            .unwrap_or_else(|| {
+                panic!("no Error scheduled_payload_missing for {name} in:\n{report}")
+            })
+            .message
+            .clone()
+    }
+
+    runtime().block_on(async {
+        let bc = context();
+        let default_report = offline(base("", &bc).event_type::<ScheduledWithoutPayload>()).await;
+        let default_msg = refusal_message(&default_report, "ScheduledWithoutPayload");
+        assert!(
+            default_msg.contains("not implemented"),
+            "expected 'not implemented' in: {default_msg}"
+        );
+
+        let serializer_report = offline(base("", &bc).event_type::<ScheduledBadSerializer>()).await;
+        let serializer_msg = refusal_message(&serializer_report, "ScheduledBadSerializer");
+        assert!(
+            serializer_msg.contains("scheduled payload cannot serialize"),
+            "expected 'scheduled payload cannot serialize' in: {serializer_msg}"
+        );
+
+        let str_report = offline(base("", &bc).event_type::<ScheduledStrPanic>()).await;
+        let str_msg = refusal_message(&str_report, "ScheduledStrPanic");
+        assert!(
+            str_msg.contains("static str panic reason"),
+            "expected 'static str panic reason' in: {str_msg}"
+        );
+
+        let non_string_report =
+            offline(base("", &bc).event_type::<ScheduledNonStringPanic>()).await;
+        let non_string_msg = refusal_message(&non_string_report, "ScheduledNonStringPanic");
+        assert!(
+            non_string_msg.contains("non-string panic payload"),
+            "expected 'non-string panic payload' in: {non_string_msg}"
+        );
     });
 }

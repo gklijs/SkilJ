@@ -5,6 +5,16 @@
 
 use clap::Parser;
 
+fn parse_endpoint(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw).map_err(|err| err.to_string())?;
+    match url.scheme() {
+        "http" | "https" => Ok(url),
+        scheme => Err(format!(
+            "unsupported endpoint scheme {scheme:?}; expected \"http\" or \"https\""
+        )),
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "skilj-tui",
@@ -12,7 +22,7 @@ use clap::Parser;
 )]
 pub struct Args {
     /// The skilj-graphql endpoint, e.g. http://localhost:8080/graphql.
-    #[arg(long, env = "SKILJ_GRAPHQL_URL")]
+    #[arg(long, env = "SKILJ_GRAPHQL_URL", value_parser = parse_endpoint)]
     pub endpoint: reqwest::Url,
 
     /// A bearer JWT for a Role with (at least) Admin access to

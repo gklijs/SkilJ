@@ -467,11 +467,16 @@ pub fn retry_parked_delivery_field(n: &Naming) -> Field {
 
                 // Taken before the lock's connection, and held until this
                 // resolver returns - see `parked_delivery_retry_permits`.
+                // `GraphqlState::parked_delivery_retry_permits` is a public
+                // `Arc<Semaphore>` that `Skilj` never closes, but return a
+                // GraphQL error rather than panicking if a caller closes it.
                 let _permit = state
                     .parked_delivery_retry_permits
                     .acquire()
                     .await
-                    .expect("parked_delivery_retry_permits is never closed");
+                    .map_err(|_| {
+                        crate::error::coded("error", "parked delivery retry semaphore is closed")
+                    })?;
                 // Held until this resolver returns - see
                 // `try_lock_parked_delivery_for_retry`. The row is read
                 // only once the lock is ours, so a retry that lost a race

@@ -757,11 +757,11 @@ impl skilj_core::plugin::ProjectionDispatcher for ProjectionDispatcherImpl {
     }
 
     fn default_state(&self, bounded_context: &str, projection_name: &str) -> Option<String> {
-        Some(
-            self.registered(bounded_context, projection_name)?
-                .default_state_json
-                .clone(),
-        )
+        self.registered(bounded_context, projection_name)?
+            .default_state_json
+            .as_ref()
+            .ok()
+            .cloned()
     }
 
     fn owner_tag_key(
@@ -929,7 +929,7 @@ impl skilj_core::plugin::SnapshotDispatcher for SnapshotDispatcherImpl {
         let registered = self
             .snapshots
             .get(&(bounded_context, snapshot_name.to_string()))?;
-        Some(registered.default_state_json.clone())
+        registered.default_state_json.as_ref().ok().cloned()
     }
 
     fn partition_count(&self, bounded_context: &str, snapshot_name: &str) -> Option<u32> {
@@ -2587,7 +2587,7 @@ struct RegisteredProjection {
     schema: String,
     consumed_event_types: Vec<&'static str>,
     sync: bool,
-    default_state_json: String,
+    default_state_json: Result<String, String>,
     owner_tag_key: Option<&'static str>,
     subject_key: Option<&'static str>,
     live_fold_compatible: bool,
@@ -2602,8 +2602,7 @@ fn registered_projection<T: Projection + 'static>() -> RegisteredProjection {
     let consumed_event_types = T::consumed_event_types();
     let consumed_for_keys = consumed_event_types.clone();
     let consumed_for_project = consumed_event_types.clone();
-    let default_state_json = serde_json::to_string(&T::State::default())
-        .expect("JSON serialization of a Default::default() State is infallible");
+    let default_state_json = serde_json::to_string(&T::State::default()).map_err(|e| e.to_string());
     RegisteredProjection {
         schema: serde_json::to_string(&schema).expect("JSON Schema serialization is infallible"),
         consumed_event_types,
@@ -2651,7 +2650,8 @@ fn registered_projection<T: Projection + 'static>() -> RegisteredProjection {
             let converted =
                 converted.map_err(|e| EventStoreError::PayloadDecodeFailed(e.to_string()))?;
             T::project(&mut state, &converted, key);
-            Ok(serde_json::to_string(&state).expect("JSON serialization of State is infallible"))
+            serde_json::to_string(&state)
+                .map_err(|e| EventStoreError::PayloadDecodeFailed(e.to_string()).into())
         }),
     }
 }
@@ -2690,13 +2690,12 @@ struct RegisteredSnapshot {
     owner_tag_key: Option<&'static str>,
     version: u64,
     partition_count: u32,
-    default_state_json: String,
+    default_state_json: Result<String, String>,
     fold: SnapshotFoldFn,
 }
 
 fn registered_snapshot<T: Snapshot + 'static>() -> RegisteredSnapshot {
-    let default_state_json = serde_json::to_string(&T::State::default())
-        .expect("JSON serialization of a Default::default() State is infallible");
+    let default_state_json = serde_json::to_string(&T::State::default()).map_err(|e| e.to_string());
     RegisteredSnapshot {
         name: T::NAME,
         tag_key: T::TAG_KEY,
@@ -2721,7 +2720,8 @@ fn registered_snapshot<T: Snapshot + 'static>() -> RegisteredSnapshot {
                 Some(value) => T::fold_for(&mut state, value, &converted),
                 None => T::fold(&mut state, &converted),
             }
-            Ok(serde_json::to_string(&state).expect("JSON serialization of State is infallible"))
+            serde_json::to_string(&state)
+                .map_err(|e| EventStoreError::PayloadDecodeFailed(e.to_string()).into())
         }),
     }
 }

@@ -91,9 +91,10 @@ see `common-mistakes.md`):
 
 When `system_triggered_allowed` is `true`, override `scheduled_payload()`
 too - it's called once per eligible occurrence to produce the event's
-payload. Leaving it un-overridden panics the first time the scheduler
-actually needs it, not at registration time - a genuine programming
-error, not something to handle gracefully.
+payload. `SkiljBuilder::build()` and `doctor` probe `scheduled_payload()`
+under `std::panic::catch_unwind` and refuse with `scheduled_payload_missing` when it
+panics (including the un-overridden default) or fails to serialize;
+calling the trait default directly still panics.
 
 ## `tag_mappings` - promoting a payload field to a DCB consistency tag
 

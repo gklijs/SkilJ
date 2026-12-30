@@ -241,7 +241,14 @@ fn renamed(definition: &Value, name: String) -> Option<Value> {
         return None;
     }
     let mut definition = definition.clone();
-    definition["name"] = Value::String(name);
+    let Some(object) = definition.as_object_mut() else {
+        tracing::warn!(
+            tool = name,
+            "an agent tool is left out: its definition isn't a JSON object"
+        );
+        return None;
+    };
+    object.insert("name".to_string(), Value::String(name));
     Some(definition)
 }
 

@@ -90,6 +90,14 @@ impl SkiljBuilder {
                 message: "projection_query_wait_timeout must not exceed 1 day (86400s)".into(),
             }));
         }
+        // Probe order (docs/architecture.md §292):
+        // 1. Sorted event types with `system_triggered_allowed() == true`
+        //    (checked even when schedule/policy refusals are also present, so
+        //    every problem is reported in a single run).
+        // 2. Sorted projections' serialized `State::default()`.
+        // 3. Sorted snapshots' serialized `State::default()`.
+        refusals.extend(validate_scheduled_payloads(&self.event_types));
+        refusals.extend(validate_default_states(&self.projections, &self.snapshots));
         // docs/architecture.md §239.
         if blob_fields {
             for ((bc, name), t) in &self.event_types {
@@ -693,6 +701,104 @@ fn consistency_query_refusals<'a>(
                     ));
                 }
             }
+        }
+    }
+    refusals
+}
+
+/// Extracts a readable message from a caught panic payload.
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
+
+/// Probes `T::scheduled_payload()` for every event type with
+/// `system_triggered_allowed() == true` in sorted `(bounded_context, name)`
+/// order (docs/architecture.md §292).
+///
+/// This executes user code during `build()` and `doctor`. `catch_unwind`
+/// requires unwinding (`panic = "unwind"`); it does not catch aborts under
+/// `panic = "abort"`, and the process panic hook still runs before the panic
+/// is caught because `std::panic::set_hook` is process-global and racy across
+/// threads.
+fn validate_scheduled_payloads(
+    event_types: &HashMap<(String, String), RegisteredEventType>,
+) -> Vec<ConfigRefusal> {
+    let mut events: Vec<_> = event_types.iter().collect();
+    events.sort_by_key(|(key, _)| *key);
+    let mut refusals = Vec::new();
+    for ((bc, name), registered) in events {
+        if !registered.system_triggered_allowed {
+            continue;
+        }
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (registered.scheduled_payload)()
+        })) {
+            let reason = panic_message(payload);
+            refusals.push(ConfigRefusal::at(
+                skilj_core::Error::Configuration {
+                    code: "scheduled_payload_missing",
+                    message: format!(
+                        "event type {name} in bounded context {bc} allows system-triggered \
+                         scheduling, but scheduled_payload() failed: {reason}"
+                    ),
+                },
+                bc,
+                "event_type",
+                name,
+            ));
+        }
+    }
+    refusals
+}
+
+/// Reports projections and snapshots whose `State::default()` failed JSON
+/// serialization at registration time, in sorted `(bounded_context, name)`
+/// order with projections before snapshots (docs/architecture.md §292).
+fn validate_default_states(
+    projections: &HashMap<(String, String), RegisteredProjection>,
+    snapshots: &HashMap<(String, String), RegisteredSnapshot>,
+) -> Vec<ConfigRefusal> {
+    let mut refusals = Vec::new();
+    let mut projs: Vec<_> = projections.iter().collect();
+    projs.sort_by_key(|(key, _)| *key);
+    for ((bc, name), registered) in projs {
+        if let Err(err) = &registered.default_state_json {
+            refusals.push(ConfigRefusal::at(
+                skilj_core::Error::Configuration {
+                    code: "invalid_default_state",
+                    message: format!(
+                        "projection {name} in bounded context {bc}: default state failed to \
+                         serialize: {err}"
+                    ),
+                },
+                bc,
+                "projection",
+                name,
+            ));
+        }
+    }
+    let mut snaps: Vec<_> = snapshots.iter().collect();
+    snaps.sort_by_key(|(key, _)| *key);
+    for ((bc, name), registered) in snaps {
+        if let Err(err) = &registered.default_state_json {
+            refusals.push(ConfigRefusal::at(
+                skilj_core::Error::Configuration {
+                    code: "invalid_default_state",
+                    message: format!(
+                        "snapshot {name} in bounded context {bc}: default state failed to \
+                         serialize: {err}"
+                    ),
+                },
+                bc,
+                "snapshot",
+                name,
+            ));
         }
     }
     refusals

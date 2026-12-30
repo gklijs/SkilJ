@@ -341,7 +341,7 @@ pub fn to_websocket_url(endpoint: &reqwest::Url) -> reqwest::Url {
         _ => "ws",
     };
     ws.set_scheme(scheme)
-        .expect("http(s)/ws(s) are both non-special-cased schemes to swap");
+        .expect("http(s) and ws(s) are both special schemes, so swapping between them succeeds");
     ws
 }
 
