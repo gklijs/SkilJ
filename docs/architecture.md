@@ -14762,6 +14762,31 @@ Extreme configured `Duration` values could overflow `std::time::Instant` or `tok
    - `skilj/tests/doctor.rs` and `scripts/agent-guides/check.test.mjs`: `invalid_graphql_limits` in `build()`, online/offline doctor, boundary acceptance at 1 day, and `skilj/src/error_codes.md`.
    - `skilj/tests/master_key_rotation.rs`: `scheduled_rotation_with_extreme_due_or_rotated_at_does_not_panic`.
 
+<a id="poison-row-expect-replacements"></a>
+## 291. Graceful errors for malformed nullable database rows (issue #330)
+
+Nine `.expect(...)` calls panicked when nullable database columns lacked a `CHECK` constraint guaranteeing non-`NULL`: four in `skilj-core/src/db/events.rs`, one in `skilj-core/src/db/encryption_keys.rs`, and four in `skilj-graphql/src/resolvers/parked_deliveries.rs`. This change handles all nine strictly in Rust at read and redrive time, with no SQL DDL changes and no changes to `skilj-core/src/db/sql/bounded_context_shape.txt` or `skilj_core::preflight::SCHEMA_LEVEL`.
+
+1. **Event origin decoding (`skilj-core/src/db/events.rs`).**
+   - A private `DecodedOrigin` enum (`Ready(EventOrigin)` or `Command(i64)`) and `decode_event_origin` helper decode `origin_kind`, `origin_source_content`, `origin_source_context`, and `origin_command_id` before any command lookup.
+   - Missing `origin_source_content` for `external_triggered` or missing `origin_command_id` for `command_triggered` returns `sqlx::Error::Decode` naming the bounded context, sequence, origin kind, and missing column (matching `skilj-core/src/db/access.rs`'s decode-error precedent). `directly_created`, `system_triggered`, `skilj_recorded`, and `EventOrigin::Unknown { kind }` keep their existing mapping.
+   - `event_origin_from_row` takes `sequence: i64` from `get_event_by_sequence` and delegates to `decode_event_origin`. `hydrate_events_with_commands` takes `mut rows` and collapses its previous origin-kind scan and decode loops into one pre-query loop calling `decode_event_origin` with `Option::take()` on `origin_source_content` and `origin_source_context`, avoiding extra `String` clones. The foreign-key-backed lookup `.expect(...)` for a resolved `command_id` remains unchanged.
+
+2. **Active encryption key wraps (`skilj-core/src/db/encryption_keys.rs`, `skilj-core/src/db/decision_history.rs`).**
+   - `stored_wrap` now returns `Result<encryption::StoredWrap<'_>, encryption::Error>`. A `NULL` `wrapped_key` on an active row returns `encryption::Error::ProviderRefused` naming the row id (following `version_column`'s precedent), using `row.key_provider.as_deref().unwrap_or("?")` as the provider label.
+   - `unwrap_row` propagates the error with `?`. In `decision_history.rs`, the Phase 2 `join_all` closure returns `Some(Err(error))` directly without calling `KeyService::unwrap`, so the existing history-order loop propagates `encryption_key_provider_refused` on both the `join_all` path (`unreadable_since IS NULL`) and the `unwrap_row` path (`unreadable_since IS NOT NULL`).
+
+3. **Parked delivery redrive columns (`skilj-graphql/src/resolvers/parked_deliveries.rs`, `specs/skilj.allium`).**
+   - A private `missing_delivery_column` helper returns `skilj_core::event_store::Error::InvalidParkedDeliveryRequest` naming the delivery id, `ParkedDeliveryKind` (`Debug`), and missing column.
+   - The four `.expect(...)` calls for `target_bounded_context`, `target_command_type` (shared by `CrossContextRoute` and `Deadline`), and `access_token_id` (in `ExternalEvent` and `CommandTrigger`) now propagate that error. `retry_parked_delivery_field`'s `Err` arm records the failure via `record_parked_delivery_retry_failure`, returns GraphQL error code `invalid_parked_delivery_request`, and leaves the row parked. The redrive-identity `.expect(...)` calls after command validation remain unchanged.
+   - `specs/skilj.allium`'s `RetryParkedDelivery` rule now branches in `ensures:` so invalid stored rows record failure metadata and remain parked instead of unconditionally ensuring `ParkedDelivery.removed`, and its `@guidance` mentions missing per-kind target or token columns alongside undecodable requests.
+
+4. **Static analysis and tests.**
+   - `scripts/cga/baseline.json` is re-recorded to drop the four `std::option::Option::<T>::expect` findings in `skilj-core/src/db/events.rs` (and the two `Option::clone` findings removed by `Option::take()`); `skilj-core/src/db/encryption_keys.rs:655`'s `.expect(...)` was absent from the prior baseline. CGA conservatively adds entries for `decode_event_origin`, `DecodedOrigin` storage/drops, `IterMut::next`, `Option<String>` drops, and the new error string drop in `encryption_keys.rs`, shifting the recorded total from 8,006 to 8,005 potential panics with 3,354 analysis gaps unchanged.
+   - `skilj-core/tests/persistence.rs`: `origin_without_companion_column_external_triggered_returns_decode_error`, `origin_without_companion_column_command_triggered_returns_decode_error`, `active_encryption_key_without_wrapped_key_returns_provider_refused`, and the existing `an_origin_kind_from_a_newer_version_reads_back_as_unknown`.
+   - `skilj-core/tests/submit_command.rs`: `decision_history_with_null_wrapped_key_returns_provider_refused`.
+   - `skilj/tests/parked_deliveries_graphql.rs`: `retrying_a_parked_delivery_missing_required_column_errors_gracefully` (six poison rows covering `CrossContextRoute` and `Deadline` missing `target_bounded_context` or `target_command_type`, and `ExternalEvent` and `CommandTrigger` missing `access_token_id`).
+
 
 
 

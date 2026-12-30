@@ -302,3 +302,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§288](architecture.md#issue-277-weekly-defaults) Weekly default benchmark promotion and baseline floor (issue #277, part 6)
 - [§289](architecture.md#issue-327-invalid-nested-projection) Invalid nested projection objects, schema build error, and cross-instance panic containment (issue #327)
 - [§290](architecture.md#bounded-wait-durations) Bounded wait durations, GraphQL limit validation, and master-key rotation overflow (issues #329, #331)
+- [§291](architecture.md#poison-row-expect-replacements) Graceful errors for malformed nullable database rows (issue #330)

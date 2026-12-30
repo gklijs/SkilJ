@@ -2890,6 +2890,48 @@ fn get_or_create_encryption_key_provisions_once_then_reuses_the_same_row() {
     });
 }
 
+/// An active `encryption_keys` row whose `wrapped_key` is NULL (no CHECK
+/// constraint forbids it) must return `ProviderRefused` naming the row id
+/// instead of panicking inside `stored_wrap`.
+#[test]
+fn active_encryption_key_without_wrapped_key_returns_provider_refused() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        let master = KeyService::new(InMemoryKeyProvider::from_bytes([1u8; 32]));
+
+        let (_key, key_id, _data_key) =
+            db::get_or_create_encryption_key(&pool, &bc.name, "user", "42", &master)
+                .await
+                .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.encryption_keys SET wrapped_key = NULL WHERE id = $1"
+        )))
+        .bind(key_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let err = match db::get_active_data_key(&pool, &bc.name, "user", "42", &master).await {
+            Err(err) => err,
+            Ok(_) => panic!("expected ProviderRefused error for NULL wrapped_key, got Ok"),
+        };
+        let expected_id = key_id.to_string();
+        assert!(
+            matches!(
+                &err,
+                skilj_core::error::Error::Encryption(
+                    skilj_core::encryption::Error::ProviderRefused { message, .. }
+                ) if message.contains(&expected_id) && message.contains("wrapped key")
+            ),
+            "expected ProviderRefused naming row id {key_id} and 'wrapped key'; got: {err:?}"
+        );
+    });
+}
+
 #[test]
 fn get_active_encryption_key_is_none_for_an_unknown_subject() {
     runtime().block_on(async {
@@ -4084,6 +4126,120 @@ fn an_origin_kind_from_a_newer_version_reads_back_as_unknown() {
             ),
             "{refused:?}"
         );
+    });
+}
+
+/// An `external_triggered` event row with `origin_source_content` set to NULL
+/// must return `sqlx::Error::Decode` naming the bounded context, sequence,
+/// origin kind, and missing column on both single-row and batched reads,
+/// instead of panicking. Uses an unprotected event type from `seed_event_type`
+/// (no sensitive, private, or subject-scoped blob fields) so the
+/// `protect_external_source` trigger leaves `origin_source_content` NULL.
+#[test]
+fn origin_without_companion_column_external_triggered_returns_decode_error() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.events (sequence, event_type_name, payload, metadata_type, \
+             metadata_version, metadata_client_id, metadata_created_at, tags, origin_kind, \
+             origin_source_content) \
+             VALUES (1, $1, '{{\"amount\":1}}', 'test', 1, 'system', now(), '[]', \
+             'external_triggered', NULL)"
+        )))
+        .bind(&et.name)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let single_err = db::get_event_by_sequence(&pool, &bc.name, 1)
+            .await
+            .unwrap_err();
+        let list_err = db::list_events_for_bounded_context(&pool, &bc.name)
+            .await
+            .unwrap_err();
+        for (reader, err) in [
+            ("get_event_by_sequence", single_err),
+            ("list_events_for_bounded_context", list_err),
+        ] {
+            assert!(
+                matches!(
+                    &err,
+                    skilj_core::error::Error::Database(sqlx::Error::Decode(msg))
+                        if {
+                            let text = msg.to_string();
+                            text.contains(&bc.name)
+                                && text.contains("event sequence 1 ")
+                                && text.contains("external_triggered")
+                                && text.contains("origin_source_content")
+                        }
+                ),
+                "{reader}: expected Decode error naming bounded context '{}', sequence 1, \
+                 'external_triggered', and 'origin_source_content'; got: {err:?}",
+                bc.name
+            );
+        }
+    });
+}
+
+/// A `command_triggered` event row with `origin_command_id` set to NULL must
+/// return `sqlx::Error::Decode` naming the bounded context, sequence, origin
+/// kind, and missing column on both single-row and batched reads, instead of
+/// panicking.
+#[test]
+fn origin_without_companion_column_command_triggered_returns_decode_error() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let et = seed_event_type(&pool, &bc).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.events (sequence, event_type_name, payload, metadata_type, \
+             metadata_version, metadata_client_id, metadata_created_at, tags, origin_kind, \
+             origin_command_id) \
+             VALUES (1, $1, '{{\"amount\":1}}', 'test', 1, 'system', now(), '[]', \
+             'command_triggered', NULL)"
+        )))
+        .bind(&et.name)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let single_err = db::get_event_by_sequence(&pool, &bc.name, 1)
+            .await
+            .unwrap_err();
+        let list_err = db::list_events_for_bounded_context(&pool, &bc.name)
+            .await
+            .unwrap_err();
+        for (reader, err) in [
+            ("get_event_by_sequence", single_err),
+            ("list_events_for_bounded_context", list_err),
+        ] {
+            assert!(
+                matches!(
+                    &err,
+                    skilj_core::error::Error::Database(sqlx::Error::Decode(msg))
+                        if {
+                            let text = msg.to_string();
+                            text.contains(&bc.name)
+                                && text.contains("event sequence 1 ")
+                                && text.contains("command_triggered")
+                                && text.contains("origin_command_id")
+                        }
+                ),
+                "{reader}: expected Decode error naming bounded context '{}', sequence 1, \
+                 'command_triggered', and 'origin_command_id'; got: {err:?}",
+                bc.name
+            );
+        }
     });
 }
 

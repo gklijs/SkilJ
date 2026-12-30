@@ -831,6 +831,156 @@ fn retrying_a_delivery_with_a_malformed_stored_request_errors_gracefully() {
     });
 }
 
+/// Parked delivery rows missing a required kind-specific column (no CHECK
+/// constraint forbids NULL) must fail `retryParkedDelivery` with
+/// `invalid_parked_delivery_request` naming the row id, kind, and missing
+/// column while leaving every row parked, instead of panicking.
+#[test]
+fn retrying_a_parked_delivery_missing_required_column_errors_gracefully() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, jwt, _access_token_id) = setup().await;
+        let router = skilj.graphql_router().await.unwrap();
+
+        let cases = [
+            (
+                "route-missing-bc",
+                db::ParkedDeliveryKind::CrossContextRoute,
+                "poison-route-missing-bc",
+                None,
+                Some("Deposit"),
+                json!({ "amount": 1 }),
+                "CrossContextRoute",
+                "target_bounded_context",
+            ),
+            (
+                "route-missing-cmd",
+                db::ParkedDeliveryKind::CrossContextRoute,
+                "poison-route-missing-cmd",
+                Some(bc_name.as_str()),
+                None,
+                json!({ "amount": 2 }),
+                "CrossContextRoute",
+                "target_command_type",
+            ),
+            (
+                "deadline:missing-bc",
+                db::ParkedDeliveryKind::Deadline,
+                "poison-deadline-missing-bc",
+                None,
+                Some("Deposit"),
+                json!({ "amount": 3 }),
+                "Deadline",
+                "target_bounded_context",
+            ),
+            (
+                "deadline:missing-cmd",
+                db::ParkedDeliveryKind::Deadline,
+                "poison-deadline-missing-cmd",
+                Some(bc_name.as_str()),
+                None,
+                json!({ "amount": 4 }),
+                "Deadline",
+                "target_command_type",
+            ),
+            (
+                "kafka-inbound",
+                db::ParkedDeliveryKind::ExternalEvent,
+                "poison-external-missing-token",
+                None,
+                None,
+                json!({
+                    "payload": { "amount": 5 },
+                    "sourceContent": "kafka-msg"
+                }),
+                "ExternalEvent",
+                "access_token_id",
+            ),
+            (
+                "command-trigger",
+                db::ParkedDeliveryKind::CommandTrigger,
+                "poison-trigger-missing-token",
+                None,
+                None,
+                json!({
+                    "payload": { "amount": 6 }
+                }),
+                "CommandTrigger",
+                "access_token_id",
+            ),
+        ];
+
+        let mut seeded_ids = Vec::with_capacity(cases.len());
+        for (source, kind, identifier, target_bc, target_cmd, request, expected_kind, expected_col)
+            in cases
+        {
+            let seeded = db::insert_parked_delivery(
+                &pool,
+                &bc_name,
+                source,
+                kind,
+                identifier,
+                None,
+                target_bc,
+                target_cmd,
+                &request,
+                "injected poison row",
+                1,
+                test_now(),
+                test_now(),
+            )
+            .await
+            .unwrap();
+            seeded_ids.push(seeded.id.clone());
+
+            let response = graphql_request(
+                &router,
+                Some(&jwt),
+                "mutation($bc: String!, $id: String!) { retryParkedDelivery(boundedContext: $bc, id: $id) { id } }",
+                json!({ "bc": bc_name, "id": seeded.id }),
+            )
+            .await;
+            assert_eq!(
+                response["errors"][0]["extensions"]["code"], "invalid_parked_delivery_request",
+                "{identifier}: {response:?}"
+            );
+            let message = response["errors"][0]["message"].as_str().unwrap_or("");
+            assert!(
+                message.contains(&seeded.id)
+                    && message.contains(expected_kind)
+                    && message.contains(expected_col),
+                "{identifier}: expected message naming id '{}', kind '{expected_kind}', \
+                 and column '{expected_col}'; got: {message:?}",
+                seeded.id
+            );
+        }
+
+        let response = graphql_request(
+            &router,
+            Some(&jwt),
+            "query($bc: String!) { parkedDeliveries(boundedContext: $bc) { id } }",
+            json!({ "bc": bc_name }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "unexpected errors: {response:?}");
+        let parked: Vec<&str> = response["data"]["parkedDeliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(parked.len(), 6, "all 6 poison rows must remain parked: {parked:?}");
+        for id in &seeded_ids {
+            assert!(
+                parked.contains(&id.as_str()),
+                "poison row {id} missing from parkedDeliveries: {parked:?}"
+            );
+        }
+    });
+}
+
 /// Two `retryParkedDelivery` calls for the same row racing each other (a
 /// double-clicked button, two operators, a client retrying after a
 /// timeout) must redrive it once, not once each. The `ExternalEvent`

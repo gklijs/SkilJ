@@ -389,6 +389,50 @@ pub async fn latest_sequence(
 
 // --- Event ---
 
+enum DecodedOrigin {
+    Ready(EventOrigin),
+    Command(i64),
+}
+
+/// Decodes an event row's `origin_*` columns before any command lookup.
+/// Missing companion columns return `sqlx::Error::Decode` naming the bounded
+/// context, sequence, origin kind, and column instead of panicking; unknown
+/// origin kinds stay `EventOrigin::Unknown`.
+fn decode_event_origin(
+    bounded_context: &str,
+    sequence: i64,
+    kind: &str,
+    source_content: Option<String>,
+    source_context: Option<String>,
+    command_id: Option<i64>,
+) -> crate::error::Result<DecodedOrigin> {
+    let missing = |column: &str| -> crate::error::Error {
+        sqlx::Error::Decode(
+            format!(
+                "bounded context {bounded_context} event sequence {sequence} \
+                 has origin_kind '{kind}' without {column}"
+            )
+            .into(),
+        )
+        .into()
+    };
+    Ok(match kind {
+        "external_triggered" => DecodedOrigin::Ready(EventOrigin::ExternalTriggered {
+            source_content: source_content.ok_or_else(|| missing("origin_source_content"))?,
+            source_context,
+        }),
+        "directly_created" => DecodedOrigin::Ready(EventOrigin::DirectlyCreated),
+        "system_triggered" => DecodedOrigin::Ready(EventOrigin::SystemTriggered),
+        "skilj_recorded" => DecodedOrigin::Ready(EventOrigin::SkiljRecorded),
+        "command_triggered" => {
+            DecodedOrigin::Command(command_id.ok_or_else(|| missing("origin_command_id"))?)
+        }
+        other => DecodedOrigin::Ready(EventOrigin::Unknown {
+            kind: other.to_string(),
+        }),
+    })
+}
+
 /// One row's origin, for `get_event_by_sequence`'s single-row read -
 /// reads of many rows resolve origins in one batch through
 /// `events_from_rows` instead (docs/architecture.md §125). Async, unlike
@@ -399,32 +443,28 @@ pub async fn latest_sequence(
 pub(super) async fn event_origin_from_row(
     pool: &Pool,
     bounded_context: &str,
+    sequence: i64,
     kind: &str,
     source_content: Option<String>,
     source_context: Option<String>,
     command_id: Option<i64>,
 ) -> crate::error::Result<EventOrigin> {
-    Ok(match kind {
-        "external_triggered" => EventOrigin::ExternalTriggered {
-            source_content: source_content
-                .expect("external_triggered event row without origin_source_content"),
-            source_context,
-        },
-        "directly_created" => EventOrigin::DirectlyCreated,
-        "system_triggered" => EventOrigin::SystemTriggered,
-        "skilj_recorded" => EventOrigin::SkiljRecorded,
-        "command_triggered" => {
-            let command_id =
-                command_id.expect("command_triggered event row without origin_command_id");
+    match decode_event_origin(
+        bounded_context,
+        sequence,
+        kind,
+        source_content,
+        source_context,
+        command_id,
+    )? {
+        DecodedOrigin::Ready(origin) => Ok(origin),
+        DecodedOrigin::Command(command_id) => {
             let command = require_command(pool, bounded_context, command_id).await?;
-            EventOrigin::CommandTriggered {
+            Ok(EventOrigin::CommandTriggered {
                 command: Box::new(command),
-            }
+            })
         }
-        other => EventOrigin::Unknown {
-            kind: other.to_string(),
-        },
-    })
+    }
 }
 
 /// Every `Event` currently stored for one `(bounded_context, event_type)`
@@ -1310,7 +1350,7 @@ pub(super) async fn events_from_rows(
 pub(super) async fn hydrate_events_with_commands(
     conn: &mut sqlx::PgConnection,
     bc: &BoundedContext,
-    rows: Vec<EventRowAnyType>,
+    mut rows: Vec<EventRowAnyType>,
     known_event_types: Option<&std::collections::HashMap<String, EventType>>,
     extra_command_ids: &[i64],
 ) -> crate::error::Result<(Vec<Event>, std::collections::HashMap<i64, Command>)> {
@@ -1366,14 +1406,22 @@ pub(super) async fn hydrate_events_with_commands(
     // per row, concurrent or not.
     let origin_lookup_started = std::time::Instant::now();
     let mut command_ids: Vec<i64> = Vec::new();
-    for row in &rows {
-        if row.origin_kind == "command_triggered" {
-            if let Some(id) = row.origin_command_id {
-                if !command_ids.contains(&id) {
-                    command_ids.push(id);
-                }
+    let mut decoded_origins = Vec::with_capacity(rows.len());
+    for row in &mut rows {
+        let decoded = decode_event_origin(
+            &bc.name,
+            row.sequence,
+            &row.origin_kind,
+            row.origin_source_content.take(),
+            row.origin_source_context.take(),
+            row.origin_command_id,
+        )?;
+        if let DecodedOrigin::Command(id) = decoded {
+            if !command_ids.contains(&id) {
+                command_ids.push(id);
             }
         }
+        decoded_origins.push(decoded);
     }
     for id in extra_command_ids {
         if !command_ids.contains(id) {
@@ -1381,23 +1429,11 @@ pub(super) async fn hydrate_events_with_commands(
         }
     }
     let commands_by_id = get_commands_by_ids_with_bc(conn, bc, &command_ids).await?;
-    let mut origins = Vec::with_capacity(rows.len());
-    for row in &rows {
-        origins.push(match row.origin_kind.as_str() {
-            "external_triggered" => EventOrigin::ExternalTriggered {
-                source_content: row
-                    .origin_source_content
-                    .clone()
-                    .expect("external_triggered event row without origin_source_content"),
-                source_context: row.origin_source_context.clone(),
-            },
-            "directly_created" => EventOrigin::DirectlyCreated,
-            "system_triggered" => EventOrigin::SystemTriggered,
-            "skilj_recorded" => EventOrigin::SkiljRecorded,
-            "command_triggered" => {
-                let command_id = row
-                    .origin_command_id
-                    .expect("command_triggered event row without origin_command_id");
+    let mut origins = Vec::with_capacity(decoded_origins.len());
+    for decoded in decoded_origins {
+        origins.push(match decoded {
+            DecodedOrigin::Ready(origin) => origin,
+            DecodedOrigin::Command(command_id) => {
                 // `commands_by_id` came from `get_commands_by_ids_with_bc`
                 // (see its own sibling note in `get_commands_by_ids_with_bc`
                 // above) - a `bc`-in-hand, no-recheck batch query, so a
@@ -1412,9 +1448,6 @@ pub(super) async fn hydrate_events_with_commands(
                     command: Box::new(command.clone()),
                 }
             }
-            other => EventOrigin::Unknown {
-                kind: other.to_string(),
-            },
         });
     }
     let origin_lookup_elapsed = origin_lookup_started.elapsed();
@@ -1521,6 +1554,7 @@ pub async fn get_event_by_sequence(
     let origin = event_origin_from_row(
         pool,
         bounded_context,
+        row.sequence,
         &row.origin_kind,
         row.origin_source_content,
         row.origin_source_context,

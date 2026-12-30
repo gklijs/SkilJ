@@ -180,7 +180,10 @@ pub(super) async fn decision_history<'a>(
             if row.unreadable_since.is_some() {
                 return None;
             }
-            let stored = stored_wrap(row);
+            let stored = match stored_wrap(row) {
+                Ok(stored) => stored,
+                Err(error) => return Some(Err(error)),
+            };
             Some(if locked {
                 service.unwrap_holding_write_lock(stored).await
             } else {

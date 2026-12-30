@@ -71,6 +71,14 @@ fn decode_request<T: serde::de::DeserializeOwned>(
     })
 }
 
+fn missing_delivery_column(delivery: &ParkedDelivery, column: &str) -> skilj_core::error::Error {
+    skilj_core::event_store::Error::InvalidParkedDeliveryRequest(format!(
+        "parked delivery {} ({:?}) has no {column}",
+        delivery.id, delivery.kind
+    ))
+    .into()
+}
+
 /// Redrives one [`ParkedDelivery`] through the same core function its
 /// original attempt would have called. `Ok(())` covers every outcome
 /// that means "this delivery is no longer stuck" - a business rejection
@@ -88,14 +96,14 @@ async fn redrive_parked_delivery(
         // like a parked route delivery - its command, under the identity
         // `parked_delivery_redrive_identity` gives it.
         ParkedDeliveryKind::CrossContextRoute | ParkedDeliveryKind::Deadline => {
-            let target_bounded_context = delivery.target_bounded_context.as_deref().expect(
-                "CrossContextRoute/Deadline-kind ParkedDelivery always carries \
-                 target_bounded_context",
-            );
-            let target_command_type_name = delivery.target_command_type.as_deref().expect(
-                "CrossContextRoute/Deadline-kind ParkedDelivery always carries \
-                 target_command_type",
-            );
+            let target_bounded_context = delivery
+                .target_bounded_context
+                .as_deref()
+                .ok_or_else(|| missing_delivery_column(delivery, "target_bounded_context"))?;
+            let target_command_type_name = delivery
+                .target_command_type
+                .as_deref()
+                .ok_or_else(|| missing_delivery_column(delivery, "target_command_type"))?;
             // `CommandType` rows are never hard-deleted individually
             // (only ever added to - see docs/architecture.md's own
             // additive-only-schema-evolution write-up) - but the *whole*
@@ -180,7 +188,7 @@ async fn redrive_parked_delivery(
             let access_token_id = delivery
                 .access_token_id
                 .as_deref()
-                .expect("ExternalEvent-kind ParkedDelivery always carries access_token_id");
+                .ok_or_else(|| missing_delivery_column(delivery, "access_token_id"))?;
             // Access tokens themselves are only ever revoked (a status
             // flip `create_and_insert_external_event`'s own
             // `TokenNotActive` check below catches, once we have the row
@@ -268,7 +276,7 @@ async fn redrive_parked_delivery(
             let access_token_id = delivery
                 .access_token_id
                 .as_deref()
-                .expect("CommandTrigger-kind ParkedDelivery always carries access_token_id");
+                .ok_or_else(|| missing_delivery_column(delivery, "access_token_id"))?;
             // See the identical `ExternalEvent` branch above for why this
             // is an ordinary `Err`, not a panic.
             let token = db::get_command_token(&state.pool, access_token_id)

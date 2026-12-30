@@ -3823,3 +3823,205 @@ fn submit_command_batch_multi_subject_encrypted_decision_history() {
         let _ = carol_seq;
     });
 }
+
+/// An active `encryption_keys` row with `wrapped_key = NULL` encountered in
+/// decision history must reject with `encryption_key_provider_refused` naming
+/// the row id on both Phase 2 paths: the `join_all` path (`unreadable_since IS
+/// NULL`) and the `unwrap_row` path (`unreadable_since IS NOT NULL`).
+#[test]
+fn decision_history_with_null_wrapped_key_returns_provider_refused() {
+    use skilj_core::encryption::{InMemoryKeyProvider, KeyService};
+    use skilj_core::error::SkiljRejection;
+    use skilj_core::shared::SensitiveField;
+
+    struct SecretHistoryDispatcher {
+        key_service: KeyService,
+    }
+
+    impl CommandDispatcher for SecretHistoryDispatcher {
+        fn key_service(&self) -> Option<&KeyService> {
+            Some(&self.key_service)
+        }
+        fn dispatch(
+            &self,
+            _bc: &str,
+            _ct: &str,
+            _payload: &str,
+            _matching_events: &[Event],
+        ) -> Option<skilj_core::error::Result<CommandDecision>> {
+            Some(Ok(CommandDecision::Rejected {
+                reason: "inspected".to_string(),
+                kind: "inspected".to_string(),
+            }))
+        }
+        fn required_role(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn snapshot_name(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+            Some(None)
+        }
+        fn dispatch_from_snapshot(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[Event],
+            _: &skilj_core::plugin::DecisionContext,
+        ) -> Option<skilj_core::error::Result<CommandDecision>> {
+            unreachable!()
+        }
+    }
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let schema = format!("\"bc_{}\"", bc.name);
+        let et = EventType {
+            bounded_context: bc.clone(),
+            name: "SecretRecorded".to_string(),
+            schema: r#"{"properties":{"order_id":{"type":"string"},"customer_id":{"type":"string"},"secret":{"type":"string"}}}"#.to_string(),
+            schema_version: 1,
+            tag_mappings: vec![TagMapping {
+                key: "order".to_string(),
+                field: "order_id".to_string(),
+                blind: false,
+            }],
+            owner_tag_key: None,
+            sensitive_fields: vec![SensitiveField::new("secret", "customer", "customer_id")],
+            private_fields: Vec::new(),
+            blob_fields: Vec::new(),
+            external_creation_allowed: false,
+            direct_creation_allowed: true,
+            system_triggered_allowed: false,
+            system_triggered_schedule: None,
+            missed_occurrence_policy: None,
+            schedule_position: None,
+            last_fired_at: None,
+            event_read_allowed: true,
+        };
+        db::upsert_event_type(&pool, &et).await.unwrap();
+        let ct = seed_command_type(&pool, &bc, "InspectSecrets").await;
+
+        let key_service = KeyService::new(InMemoryKeyProvider::from_bytes([9; 32]));
+        let (enc_key, key_id, data_key) =
+            db::get_or_create_encryption_key(&pool, &bc.name, "customer", "alice", &key_service)
+                .await
+                .unwrap();
+        let raw_payload = serde_json::json!({
+            "order_id": "shared-order",
+            "customer_id": "alice",
+            "secret": "alice-secret",
+        })
+        .to_string();
+        let protected = skilj_core::event_store::try_protect_sensitive_fields(
+            &et.sensitive_fields,
+            &raw_payload,
+            |_, _| (enc_key.clone(), data_key.clone()),
+        )
+        .unwrap();
+        let seq = db::next_sequence(&pool, &bc.name).await.unwrap();
+        let ev = Event {
+            bounded_context: bc.clone(),
+            event_type: et.clone(),
+            payload: protected.payload,
+            metadata: Metadata {
+                r#type: et.name.clone(),
+                version: et.schema_version,
+                client_id: "seed".to_string(),
+                created_at: test_now(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence: seq,
+            tags: vec![Tag {
+                key: "order".to_string(),
+                value: Some("shared-order".to_string()),
+            }],
+            encryption_keys: protected.encryption_keys,
+            origin: EventOrigin::DirectlyCreated,
+        };
+        db::insert_event(&pool, &ev, None).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.event_encryption_keys (event_sequence, encryption_key_id) \
+             VALUES ($1, $2)"
+        )))
+        .bind(seq)
+        .bind(key_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.encryption_keys SET wrapped_key = NULL WHERE id = $1"
+        )))
+        .bind(key_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let disp = SecretHistoryDispatcher {
+            key_service: key_service.clone(),
+        };
+        let make_stale_cmd = || {
+            let mut item = batched(
+                &ct,
+                r#"{"order_id":"shared-order"}"#,
+                CommandDecision::Accepted { events: Vec::new() },
+                vec![Tag {
+                    key: "order".to_string(),
+                    value: Some("shared-order".to_string()),
+                }],
+            );
+            item.covered_through = Some(-1);
+            item
+        };
+        let expected_id = key_id.to_string();
+
+        // Sub-case (a): unreadable_since IS NULL (Phase 2 join_all path).
+        let res = db::submit_command_batch(
+            &pool,
+            &disp,
+            &TestProjectionDispatcher,
+            Some(&key_service),
+            &bc.name,
+            vec![make_stale_cmd()],
+        )
+        .await
+        .unwrap();
+        let err = res[0].as_ref().unwrap_err();
+        assert_eq!(err.code(), "encryption_key_provider_refused", "{err:?}");
+        assert!(
+            err.to_string().contains(&expected_id),
+            "join_all path: expected error naming row id {key_id}; got: {err:?}"
+        );
+
+        // Sub-case (b): unreadable_since IS NOT NULL (unwrap_row path).
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.encryption_keys SET unreadable_since = now() WHERE id = $1"
+        )))
+        .bind(key_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let res = db::submit_command_batch(
+            &pool,
+            &disp,
+            &TestProjectionDispatcher,
+            Some(&key_service),
+            &bc.name,
+            vec![make_stale_cmd()],
+        )
+        .await
+        .unwrap();
+        let err = res[0].as_ref().unwrap_err();
+        assert_eq!(err.code(), "encryption_key_provider_refused", "{err:?}");
+        assert!(
+            err.to_string().contains(&expected_id),
+            "unwrap_row path: expected error naming row id {key_id}; got: {err:?}"
+        );
+    });
+}

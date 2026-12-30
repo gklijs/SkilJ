@@ -12678,7 +12678,7 @@
     {
       "file": "skilj-core/src/db/decision_history.rs",
       "message": "call to function `futures_util::future::join_all` which can panic",
-      "source": "let answers = futures_util::future::join_all(rows.iter().map(|(_, row)| async move { if row.unreadable_since.is_some() { return None; } let stored = stored_wrap(row); Some(if locked { service.unwrap_holding_write_lock(stored).await } else { service.unwrap(stored).await }) }))",
+      "source": "let answers = futures_util::future::join_all(rows.iter().map(|(_, row)| async move { if row.unreadable_since.is_some() { return None; } let stored = match stored_wrap(row) { Ok(stored) => stored, Err(error) => return Some(Err(error)), }; Some(if locked { service.unwrap_holding_write_lock(stored).await } else { service.unwrap(stored).await }) }))",
       "count": 1
     },
     {
@@ -13201,6 +13201,12 @@
       "file": "skilj-core/src/db/encryption_keys.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "})",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/encryption_keys.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "})?;",
       "count": 1
     },
     {
@@ -14562,13 +14568,19 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
+      "source": "let mut decoded_origins = Vec::with_capacity(rows.len());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
       "source": "let mut events = Vec::with_capacity(rows.len());",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to associated function `std::vec::Vec::<T>::with_capacity` which can panic",
-      "source": "let mut origins = Vec::with_capacity(rows.len());",
+      "source": "let mut origins = Vec::with_capacity(decoded_origins.len());",
       "count": 1
     },
     {
@@ -14587,6 +14599,12 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `(std::string::String, std::string::String)` which can panic",
       "source": ");",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `db::events::DecodedOrigin` which can panic",
+      "source": "}",
       "count": 1
     },
     {
@@ -14718,6 +14736,18 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
+      "source": ") -> crate::error::Result<EventOrigin> { match decode_event_origin( bounded_context, sequence, kind, source_content, source_context, command_id, )? { DecodedOrigin::Ready(origin) => Ok(origin), DecodedOrigin::Command(command_id) => { let command = require_command(pool, bounded_context, command_id).await?; Ok(EventOrigin::CommandTriggered { command: Box::new(command), }) } } }",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
+      "source": ")?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `std::option::Option<std::string::String>` which can panic",
       "source": "}",
       "count": 4
     },
@@ -14760,18 +14790,18 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::string::String` which can panic",
-      "source": "},",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `std::string::String` which can panic",
       "source": "};",
       "count": 3
     },
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::vec::IntoIter<(std::string::String, i64, std::string::String)>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `std::vec::IntoIter<db::events::DecodedOrigin>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -14790,6 +14820,12 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::vec::IntoIter<usize>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to drop of `std::vec::Vec<db::events::DecodedOrigin>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -14833,12 +14869,6 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `std::vec::Vec<event_store::Event>` which can panic",
       "source": "};",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to drop of `std::vec::Vec<i64>` which can panic",
-      "source": "}",
       "count": 1
     },
     {
@@ -15031,6 +15061,18 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryScalar<'_, sqlx::Postgres, bool, sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to function `db::events::decode_event_origin` which can panic",
+      "source": "let decoded = decode_event_origin( &bc.name, row.sequence, &row.origin_kind, row.origin_source_content.take(), row.origin_source_context.take(), row.origin_command_id, )?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to function `db::events::decode_event_origin` which can panic",
+      "source": "match decode_event_origin( bounded_context, sequence, kind, source_content, source_context, command_id, )? {",
       "count": 1
     },
     {
@@ -15252,12 +15294,6 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
-      "source": "kind: other.to_string(),",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
       "source": "snapshot: name.to_string(),",
       "count": 1
     },
@@ -15426,19 +15462,7 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `<std::option::Option<T> as std::clone::Clone>::clone` which can panic",
-      "source": "source_content: row .origin_source_content .clone()",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `<std::option::Option<T> as std::clone::Clone>::clone` which can panic",
       "source": "source_context.clone(),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `<std::option::Option<T> as std::clone::Clone>::clone` which can panic",
-      "source": "source_context: row.origin_source_context.clone(),",
       "count": 1
     },
     {
@@ -15505,7 +15529,13 @@
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::next` which can panic",
       "source": "for row in &rows {",
-      "count": 3
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to method `<std::slice::IterMut<'a, T> as std::iter::Iterator>::next` which can panic",
+      "source": "for row in &mut rows {",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/events.rs",
@@ -16074,31 +16104,7 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `std::option::Option::<T>::expect` which can panic",
-      "source": "command_id.expect(\"command_triggered event row without origin_command_id\");",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `std::option::Option::<T>::expect` which can panic",
       "source": "let command = commands_by_id .get(&command_id) .expect(\"events row references a commands row that no longer exists\");",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `std::option::Option::<T>::expect` which can panic",
-      "source": "let command_id = row .origin_command_id .expect(\"command_triggered event row without origin_command_id\");",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `std::option::Option::<T>::expect` which can panic",
-      "source": "source_content: row .origin_source_content .clone() .expect(\"external_triggered event row without origin_source_content\"),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/events.rs",
-      "message": "call to method `std::option::Option::<T>::expect` which can panic",
-      "source": "source_content: source_content .expect(\"external_triggered event row without origin_source_content\"),",
       "count": 1
     },
     {
@@ -16152,6 +16158,12 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
+      "source": "decoded_origins.push(decoded);",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/events.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
       "source": "events.push(Event { bounded_context: bc.clone(), event_type: event_types[&row.event_type_name].clone(), payload: row.payload, metadata: Metadata { r#type: row.metadata_type, version: row.metadata_version, client_id: row.metadata_client_id, created_at: row.metadata_created_at, correlation_id: row.metadata_correlation_id, causation_id: row.metadata_causation_id, }, sequence: row.sequence, tags: row.tags.0, encryption_keys: Vec::new(), origin, });",
       "count": 1
     },
@@ -16164,7 +16176,7 @@
     {
       "file": "skilj-core/src/db/events.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
-      "source": "origins.push(match row.origin_kind.as_str() { \"external_triggered\" => EventOrigin::ExternalTriggered { source_content: row .origin_source_content .clone() .expect(\"external_triggered event row without origin_source_content\"), source_context: row.origin_source_context.clone(), }, \"directly_created\" => EventOrigin::DirectlyCreated, \"system_triggered\" => EventOrigin::SystemTriggered, \"skilj_recorded\" => EventOrigin::SkiljRecorded, \"command_triggered\" => { let command_id = row .origin_command_id .expect(\"command_triggered event row without origin_command_id\"); // `commands_by_id` came from `get_commands_by_ids_with_bc` // (see its own sibling note in `get_commands_by_ids_with_bc` // above) - a `bc`-in-hand, no-recheck batch query, so a // `hard_delete_bounded_context` race surfaces as a real // `Err` before this lookup, not a silent miss. A genuine // miss here is a real bug (an `events` row outliving the // `commands` row it names), not a race. let command = commands_by_id .get(&command_id) .expect(\"events row references a commands row that no longer exists\"); EventOrigin::CommandTriggered { command: Box::new(command.clone()), } } other => EventOrigin::Unknown { kind: other.to_string(), }, });",
+      "source": "origins.push(match decoded { DecodedOrigin::Ready(origin) => origin, DecodedOrigin::Command(command_id) => { // `commands_by_id` came from `get_commands_by_ids_with_bc` // (see its own sibling note in `get_commands_by_ids_with_bc` // above) - a `bc`-in-hand, no-recheck batch query, so a // `hard_delete_bounded_context` race surfaces as a real // `Err` before this lookup, not a silent miss. A genuine // miss here is a real bug (an `events` row outliving the // `commands` row it names), not a race. let command = commands_by_id .get(&command_id) .expect(\"events row references a commands row that no longer exists\"); EventOrigin::CommandTriggered { command: Box::new(command.clone()), } } });",
       "count": 1
     },
     {
