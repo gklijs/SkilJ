@@ -249,6 +249,7 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `agent_tool_refused` | startup, doctor |  |  |
 | `agent_endpoint_url_invalid` | startup, doctor |  |  |
 | `agent_endpoint_needs_identity_provider` | startup, doctor |  |  |
+| `invalid_graphql_limits` | startup, doctor |  |  |
 | `migration_failed` | doctor |  |  |
 | `migration_checksum_mismatch` | doctor |  |  |
 | `bounded_context_schema_missing` | doctor |  |  |
@@ -268,7 +269,7 @@ When reconciliation fails, `build()` logs an error with the failure's own
 code from the tables above (most often `schema_incompatible`, a refused
 registration), and its hint and guide where it has them. A configuration
 `build()` refuses before connecting (`invalid_pool_size` to
-`agent_endpoint_needs_identity_provider` above, and `blind_tag_not_declared`,
+`invalid_graphql_limits` above, and `blind_tag_not_declared`,
 `blind_tag_mismatch`, `blind_subject_tag_missing` and
 `blind_subject_tag_is_blind`) has its own code; before, these were
 `database_error`.

@@ -623,6 +623,10 @@ pub async fn post_inbound(
     Ok(())
 }
 
+/// Longest linger [`InboundBatcher::new`] accepts, keeping batch deadline
+/// arithmetic well inside `tokio::time::Instant` bounds.
+const MAX_LINGER: std::time::Duration = std::time::Duration::from_secs(3_600);
+
 /// How a bridge's inbound loop combines messages into batch calls (`POST
 /// /v1/events/external/batch`, `POST /v1/commands/trigger/batch`,
 /// docs/architecture.md §227). Messages that are already received go to
@@ -639,7 +643,8 @@ pub struct InboundBatching {
     /// How long to wait for more messages once one has arrived, before
     /// sending a batch that isn't full. Zero, the default, sends what has
     /// already arrived: no added latency, and batches grow by themselves
-    /// when messages arrive faster than skilj answers.
+    /// when messages arrive faster than skilj answers. Values above
+    /// 1 hour (3,600 seconds) are clamped by [`InboundBatcher::new`].
     pub linger: std::time::Duration,
 }
 
@@ -674,10 +679,12 @@ pub struct InboundBatcher {
 }
 
 impl InboundBatcher {
-    /// Starts at `batching`'s batch size, at least one message.
+    /// Starts at `batching`'s batch size, at least one message, clamping
+    /// `batching.linger` to at most 1 hour (3,600 seconds) so batch wait
+    /// deadlines cannot overflow `tokio::time::Instant`.
     pub fn new(batching: InboundBatching) -> Self {
         InboundBatcher {
-            linger: batching.linger,
+            linger: batching.linger.min(MAX_LINGER),
             max_items: std::sync::atomic::AtomicUsize::new(batching.max_items.max(1)),
         }
     }

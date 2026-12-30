@@ -1010,6 +1010,36 @@ fn static_breakages() -> Vec<(&'static str, &'static str, Make)> {
                     .graphql_federation(skilj::FederationOptions::new().prefix("not a prefix!"))
             },
         ),
+        (
+            "zero websocket_ping_interval",
+            "invalid_graphql_limits",
+            |b| {
+                b.event_type::<Created>()
+                    .graphql_limits(skilj::GraphqlLimits {
+                        websocket_ping_interval: Some(std::time::Duration::ZERO),
+                        ..Default::default()
+                    })
+            },
+        ),
+        (
+            "websocket_ping_interval over 1 day",
+            "invalid_graphql_limits",
+            |b| {
+                b.event_type::<Created>()
+                    .graphql_limits(skilj::GraphqlLimits {
+                        websocket_ping_interval: Some(std::time::Duration::from_secs(86_401)),
+                        ..Default::default()
+                    })
+            },
+        ),
+        (
+            "projection_query_wait_timeout over 1 day",
+            "invalid_graphql_limits",
+            |b| {
+                b.event_type::<Created>()
+                    .projection_query_wait_timeout(std::time::Duration::from_secs(86_401))
+            },
+        ),
         ("blob: reserved subject", "invalid_blob_field", |b| {
             b.event_type::<BlobReserved>()
         }),
@@ -1196,6 +1226,43 @@ fn approval_deadline_upper_bound_is_enforced_at_the_cap() {
         assert_has(&over_cap, Severity::Error, "invalid_approval_policy");
         let huge = offline(base("", &bc).command_type::<UnapprovedHuge>()).await;
         assert_has(&huge, Severity::Error, "invalid_approval_policy");
+    });
+}
+
+#[test]
+fn graphql_limits_boundaries_are_enforced_at_one_day() {
+    runtime().block_on(async {
+        let bc = context();
+        let one_day = std::time::Duration::from_secs(86_400);
+
+        let disabled = offline(base("", &bc).graphql_limits(skilj::GraphqlLimits {
+            websocket_ping_interval: None,
+            ..Default::default()
+        }))
+        .await;
+        assert_no_errors(&disabled);
+
+        let at_cap = offline(
+            base("", &bc)
+                .graphql_limits(skilj::GraphqlLimits {
+                    websocket_ping_interval: Some(one_day),
+                    ..Default::default()
+                })
+                .projection_query_wait_timeout(one_day),
+        )
+        .await;
+        assert_no_errors(&at_cap);
+
+        let over_ping_max = offline(base("", &bc).graphql_limits(skilj::GraphqlLimits {
+            websocket_ping_interval: Some(std::time::Duration::MAX),
+            ..Default::default()
+        }))
+        .await;
+        assert_has(&over_ping_max, Severity::Error, "invalid_graphql_limits");
+
+        let over_wait_max =
+            offline(base("", &bc).projection_query_wait_timeout(std::time::Duration::MAX)).await;
+        assert_has(&over_wait_max, Severity::Error, "invalid_graphql_limits");
     });
 }
 

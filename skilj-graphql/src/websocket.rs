@@ -340,15 +340,16 @@ async fn serve_websocket(
         }
     };
     tokio::pin!(serve, server_close);
-    let mut ping = limits.websocket_ping_interval.map(|interval| {
-        let mut ping = tokio::time::interval_at(opened_at + interval, interval);
+    let schedule = ping_schedule(opened_at, limits.websocket_ping_interval);
+    let mut ping = schedule.map(|(first_tick, interval, _)| {
+        let mut ping = tokio::time::interval_at(first_tick, interval);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         ping
     });
     // A peer silent this long is gone. Also bounds each send: a gone
     // peer stops reading, and once the socket's buffers fill a send
     // would otherwise wait out TCP's own retransmission timeout.
-    let dead_after = limits.websocket_ping_interval.map(|interval| interval * 2);
+    let dead_after = schedule.map(|(_, _, dead_after)| dead_after);
 
     let mut serving = true;
     loop {
@@ -400,6 +401,24 @@ async fn serve_websocket(
             }
         }
     }
+}
+
+/// Pairs the first ping deadline, interval, and dead-peer timeout so direct
+/// `GraphqlState` callers passing zero or overflowing intervals disable both
+/// ping frames and the dead-peer timeout together instead of panicking or
+/// dropping live connections on the first tick.
+fn ping_schedule(
+    opened_at: tokio::time::Instant,
+    interval: Option<std::time::Duration>,
+) -> Option<(
+    tokio::time::Instant,
+    std::time::Duration,
+    std::time::Duration,
+)> {
+    let interval = interval.filter(|interval| !interval.is_zero())?;
+    let first_tick = opened_at.checked_add(interval)?;
+    let dead_after = interval.checked_mul(2)?;
+    Some((first_tick, interval, dead_after))
 }
 
 /// Sends `message`, giving up after `limit`. `false` when the socket is
@@ -593,5 +612,38 @@ mod tests {
             );
             assert!(stream.next().await.is_none());
         });
+    }
+
+    #[test]
+    fn ping_schedule_disables_zero_and_overflow_and_pairs_valid_intervals() {
+        let opened_at = tokio::time::Instant::now();
+        let one_day = Duration::from_secs(86_400);
+        let one_day_plus_one = Duration::from_secs(86_401);
+        let thirty_secs = Duration::from_secs(30);
+
+        assert_eq!(ping_schedule(opened_at, None), None);
+        assert_eq!(ping_schedule(opened_at, Some(Duration::ZERO)), None);
+        assert_eq!(ping_schedule(opened_at, Some(Duration::MAX)), None);
+        assert_eq!(
+            ping_schedule(opened_at, Some(Duration::from_secs(u64::MAX / 2 + 1))),
+            None
+        );
+
+        assert_eq!(
+            ping_schedule(opened_at, Some(thirty_secs)),
+            Some((opened_at + thirty_secs, thirty_secs, thirty_secs * 2))
+        );
+        assert_eq!(
+            ping_schedule(opened_at, Some(one_day)),
+            Some((opened_at + one_day, one_day, one_day * 2))
+        );
+        assert_eq!(
+            ping_schedule(opened_at, Some(one_day_plus_one)),
+            Some((
+                opened_at + one_day_plus_one,
+                one_day_plus_one,
+                one_day_plus_one * 2
+            ))
+        );
     }
 }

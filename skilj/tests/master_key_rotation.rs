@@ -4471,3 +4471,76 @@ fn a_rewrap_chosen_for_a_deleted_contexts_key_leaves_the_context_under_its_name_
             .is_empty());
     });
 }
+
+#[test]
+fn scheduled_rotation_with_extreme_due_or_rotated_at_does_not_panic() {
+    runtime().block_on(async {
+        use jiff_sqlx::ToSqlx;
+        use skilj_core::encryption::trail::RotationReason;
+
+        let Some((url, pool)) = test_db("skilj_master_key_extreme_due_test").await else {
+            return;
+        };
+        let keys = KeyService::new(InMemoryKeyProvider::new());
+        settled(&url, &keys).await;
+
+        let state = db::master_key_state(&pool, keys.provider_name())
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE encryption_master_keys SET rewrapped_at = NULL WHERE provider = $1")
+            .bind(keys.provider_name())
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(db::mark_data_keys_rewrapped(
+            &pool,
+            keys.provider_name(),
+            state.version,
+            state.assignment_epoch,
+        )
+        .await
+        .unwrap());
+
+        for _ in 0..2 {
+            let rotated = db::rotate_master_key(
+                &pool,
+                keys.provider(),
+                None,
+                db::Rotation::Rotate(RotationReason::Scheduled),
+                false,
+                None,
+                Some(jiff::SignedDuration::MAX),
+            )
+            .await
+            .unwrap();
+            assert_eq!(rotated, None);
+        }
+
+        let near_max = jiff::Timestamp::from_second(jiff::Timestamp::MAX.as_second()).unwrap();
+        sqlx::query("UPDATE encryption_master_keys SET rotated_at = $1 WHERE provider = $2")
+            .bind(near_max.to_sqlx())
+            .bind(keys.provider_name())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rotated = db::rotate_master_key(
+            &pool,
+            keys.provider(),
+            None,
+            db::Rotation::Rotate(RotationReason::Scheduled),
+            false,
+            None,
+            Some(jiff::SignedDuration::from_secs(1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rotated, None);
+
+        let after = db::master_key_state(&pool, keys.provider_name())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.version, state.version);
+    });
+}

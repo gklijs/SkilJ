@@ -83,3 +83,30 @@ fn next_attempt_at_is_now_plus_the_backoff_normally() {
         now + jiff::SignedDuration::from_millis(200)
     );
 }
+
+#[test]
+fn cap_wait_bounds_extreme_durations_to_thirty_years() {
+    let thirty_years = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+    assert_eq!(thirty_years, Duration::from_secs(946_080_000));
+
+    assert_eq!(skilj_retry::cap_wait(Duration::MAX), thirty_years);
+    assert_eq!(
+        skilj_retry::cap_wait(thirty_years + Duration::from_secs(1)),
+        thirty_years
+    );
+    assert_eq!(skilj_retry::cap_wait(thirty_years), thirty_years);
+
+    for wait in [
+        Duration::ZERO,
+        Duration::from_millis(250),
+        Duration::from_secs(3_600),
+        Duration::from_secs(86_400),
+        thirty_years - Duration::from_nanos(1),
+    ] {
+        assert_eq!(skilj_retry::cap_wait(wait), wait);
+    }
+
+    let now = std::time::Instant::now();
+    let capped = skilj_retry::cap_wait(Duration::MAX);
+    assert_eq!(now + capped, now.checked_add(thirty_years).unwrap());
+}

@@ -35,25 +35,44 @@ pub(crate) async fn wait_until_caught_up(
     wait_for_sequence: i64,
     timeout: std::time::Duration,
 ) -> skilj_core::error::Result<bool> {
+    poll_until_caught_up(wait_for_sequence, timeout, || {
+        skilj_core::db::projection_caught_up_to(pool, bounded_context, projection_name)
+    })
+    .await
+}
+
+async fn poll_until_caught_up<F, Fut>(
+    wait_for_sequence: i64,
+    timeout: std::time::Duration,
+    mut poll: F,
+) -> skilj_core::error::Result<bool>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = skilj_core::error::Result<Option<Option<i64>>>>,
+{
     // docs/architecture.md §88: one column per poll, and a backoff - the
     // first checks come quickly (an async projection's next tick is often
     // imminent), later ones less often, so a query that waits out the
     // whole timeout costs a few dozen reads rather than hundreds.
     const FIRST_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
     const MAX_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
-    let deadline = tokio::time::Instant::now() + timeout;
+    let is_caught_up = |caught_up_to: Option<Option<i64>>| {
+        caught_up_to.flatten().unwrap_or(-1) >= wait_for_sequence
+    };
+    let started = tokio::time::Instant::now();
     let mut interval = FIRST_POLL_INTERVAL;
     loop {
-        let caught_up_to =
-            skilj_core::db::projection_caught_up_to(pool, bounded_context, projection_name).await?;
-        if caught_up_to.flatten().unwrap_or(-1) >= wait_for_sequence {
+        // Never wrap `poll()` in `tokio::time::timeout`: cancelling an
+        // in-flight sqlx acquire/query drops its pool queue position and
+        // would trigger a redundant checkout on a final retry poll.
+        if is_caught_up(poll().await?) {
             return Ok(true);
         }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
             return Ok(false);
         }
-        tokio::time::sleep(interval.min(deadline - now)).await;
+        tokio::time::sleep(interval.min(remaining)).await;
         interval = (interval * 2).min(MAX_POLL_INTERVAL);
     }
 }
@@ -569,4 +588,117 @@ pub fn schema_field(n: &Naming) -> Field {
         TypeRef::named_nn(TypeRef::STRING),
     ))
     .argument(InputValue::new("name", TypeRef::named_nn(TypeRef::STRING)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn poll_until_caught_up_handles_duration_max_without_panicking() {
+        let polls = AtomicUsize::new(0);
+        let caught_up = poll_until_caught_up(5, Duration::MAX, || {
+            let attempt = polls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Ok(if attempt >= 1 {
+                    Some(Some(5))
+                } else {
+                    Some(Some(4))
+                })
+            }
+        })
+        .await
+        .unwrap();
+        assert!(caught_up);
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn poll_until_caught_up_zero_timeout_polls_once() {
+        let hit_polls = AtomicUsize::new(0);
+        let hit = poll_until_caught_up(5, Duration::ZERO, || {
+            hit_polls.fetch_add(1, Ordering::SeqCst);
+            async { Ok(Some(Some(5))) }
+        })
+        .await
+        .unwrap();
+        assert!(hit);
+        assert_eq!(hit_polls.load(Ordering::SeqCst), 1);
+
+        let miss_polls = AtomicUsize::new(0);
+        let miss = poll_until_caught_up(5, Duration::ZERO, || {
+            miss_polls.fetch_add(1, Ordering::SeqCst);
+            async { Ok(Some(Some(4))) }
+        })
+        .await
+        .unwrap();
+        assert!(!miss);
+        assert_eq!(miss_polls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn poll_until_caught_up_final_poll_on_elapsed_checks_latest_value() {
+        let hit_polls = AtomicUsize::new(0);
+        let hit = poll_until_caught_up(5, Duration::from_millis(10), || {
+            let attempt = hit_polls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Ok(if attempt >= 1 {
+                    Some(Some(5))
+                } else {
+                    Some(Some(4))
+                })
+            }
+        })
+        .await
+        .unwrap();
+        assert!(hit);
+        assert_eq!(hit_polls.load(Ordering::SeqCst), 2);
+
+        let miss_polls = AtomicUsize::new(0);
+        let miss = poll_until_caught_up(5, Duration::from_millis(10), || {
+            miss_polls.fetch_add(1, Ordering::SeqCst);
+            async { Ok(Some(Some(4))) }
+        })
+        .await
+        .unwrap();
+        assert!(!miss);
+        assert_eq!(miss_polls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn poll_until_caught_up_does_not_cancel_in_flight_poll_past_timeout() {
+        let hit_polls = AtomicUsize::new(0);
+        let hit = poll_until_caught_up(5, Duration::from_millis(15), || {
+            let attempt = hit_polls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt == 1 {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    Ok(Some(Some(5)))
+                } else {
+                    Ok(Some(Some(4)))
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(hit);
+        assert_eq!(hit_polls.load(Ordering::SeqCst), 2);
+
+        let miss_polls = AtomicUsize::new(0);
+        let miss = poll_until_caught_up(5, Duration::from_millis(15), || {
+            let attempt = miss_polls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt == 1 {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                }
+                Ok(Some(Some(4)))
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!miss);
+        assert_eq!(miss_polls.load(Ordering::SeqCst), 2);
+    }
 }

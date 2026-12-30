@@ -319,7 +319,12 @@ async fn rotate_master_key_inner(
     }
     let now = Timestamp::now();
     if let (Some(every), Some(state)) = (due, &current) {
-        if state.rewrapped_at.is_none() || state.rotated_at + every > now {
+        // Compared as a signed difference rather than `rotated_at + every`,
+        // matching `secret_needs_refresh`: `Timestamp` spans +-9999 years while
+        // `SignedDuration` spans +-i64::MAX seconds, so adding them can
+        // overflow and panic. Negative differences (clock skew) compare less
+        // than positive `every` and read as not due.
+        if state.rewrapped_at.is_none() || now.duration_since(state.rotated_at) < every {
             return Ok(None);
         }
     }

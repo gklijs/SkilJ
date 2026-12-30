@@ -193,3 +193,50 @@ async fn an_unreachable_skilj_leaves_everything_to_the_single_route() {
     // A failed call is not a reason to stop batching.
     assert_eq!(batcher.max_items(), 100);
 }
+
+#[test]
+fn linger_is_clamped_to_one_hour_and_normal_values_pass_through() {
+    use std::time::Duration;
+
+    let one_hour = Duration::from_secs(3_600);
+    assert_eq!(
+        InboundBatcher::new(InboundBatching {
+            linger: Duration::MAX,
+            ..InboundBatching::default()
+        })
+        .linger(),
+        one_hour
+    );
+    assert_eq!(
+        InboundBatcher::new(InboundBatching {
+            linger: one_hour + Duration::from_secs(1),
+            ..InboundBatching::default()
+        })
+        .linger(),
+        one_hour
+    );
+    assert_eq!(
+        InboundBatcher::new(InboundBatching {
+            linger: one_hour,
+            ..InboundBatching::default()
+        })
+        .linger(),
+        one_hour
+    );
+    assert_eq!(
+        InboundBatcher::new(InboundBatching {
+            linger: Duration::from_millis(50),
+            ..InboundBatching::default()
+        })
+        .linger(),
+        Duration::from_millis(50)
+    );
+    assert_eq!(
+        InboundBatcher::new(InboundBatching {
+            linger: Duration::ZERO,
+            ..InboundBatching::default()
+        })
+        .linger(),
+        Duration::ZERO
+    );
+}

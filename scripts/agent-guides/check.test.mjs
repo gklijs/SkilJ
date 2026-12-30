@@ -878,6 +878,16 @@ test('error_codes.md documents graphql_schema_invalid', () => {
   assert.equal(row.guide, null);
 });
 
+test('error_codes.md documents invalid_graphql_limits', () => {
+  const rows = codeTable(readFileSync(join(ROOT, CODE_TABLE), 'utf8'));
+  const row = rows.find(entry => entry.code === 'invalid_graphql_limits');
+  assert.ok(row, `${CODE_TABLE} must document invalid_graphql_limits`);
+  assert.equal(row.section, 'Startup and doctor codes');
+  assert.equal(row.where, 'startup, doctor');
+  assert.equal(row.hint, null);
+  assert.equal(row.guide, null);
+});
+
 test('the committed guides and both renderings of the template AGENTS.md pass', () => {
   assert.deepEqual(check(), []);
 });

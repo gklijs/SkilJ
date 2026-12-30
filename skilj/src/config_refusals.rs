@@ -4,6 +4,11 @@
 
 use super::*;
 
+/// Upper bound on `SkiljBuilder::projection_query_wait_timeout`, matching
+/// `GraphqlLimits::validate`'s 1-day bound on websocket ping intervals.
+const MAX_PROJECTION_QUERY_WAIT_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(24 * 60 * 60);
+
 impl SkiljBuilder {
     /// Every refusal of this configuration that needs no database, in the
     /// order [`validate`](Self::validate) checks them; the blob field
@@ -72,6 +77,19 @@ impl SkiljBuilder {
             self.agent_endpoint_url.as_deref(),
             self.identity_provider.is_some(),
         ));
+        // docs/architecture.md §136, §290.
+        if let Err(message) = self.graphql_limits.validate() {
+            refusals.push(ConfigRefusal::new(skilj_core::Error::Configuration {
+                code: "invalid_graphql_limits",
+                message,
+            }));
+        }
+        if self.projection_query_wait_timeout > MAX_PROJECTION_QUERY_WAIT_TIMEOUT {
+            refusals.push(ConfigRefusal::new(skilj_core::Error::Configuration {
+                code: "invalid_graphql_limits",
+                message: "projection_query_wait_timeout must not exceed 1 day (86400s)".into(),
+            }));
+        }
         // docs/architecture.md §239.
         if blob_fields {
             for ((bc, name), t) in &self.event_types {

@@ -456,3 +456,13 @@ These remain potential panics, not a claim that they cannot occur; no
 production `unwrap`, `expect`, unchecked indexing, `%`, or unsafe code is
 added. Tool, configuration, lockfile and the 3,354 analysis gaps are
 unchanged.
+
+Issue #331's master-key scheduled rotation overflow fix
+(docs/architecture.md §290) re-records the baseline: 1 finding identity gone,
+1 new, total unchanged at 8,006 potential panic occurrences and 3,354 analysis
+gaps. `<jiff::Timestamp as std::ops::Add<jiff::SignedDuration>>::add` on
+`state.rotated_at + every > now` in `skilj-core/src/db/master_key.rs` is
+removed, and CGA conservatively records `jiff::Timestamp::duration_since` on
+`now.duration_since(state.rotated_at) < every` (as already present for
+`deadlines.rs` and `routes.rs`). Tool, configuration, lockfile and analysis
+gaps are unchanged.

@@ -9646,7 +9646,7 @@ Tests: `a_key_deduplicates_within_its_retention_and_is_new_after_it` (`skilj/tes
 The spec already defines what the argument is: "the highest `Event.sequence` already known", typically from the triggered events of a command the caller just submitted. A known sequence is a committed one. So:
 
 - **Refuse what can't be known.** A `waitForSequence` above the bounded context's latest committed sequence (`db::latest_sequence`, one `MAX` over the primary key) is refused before any waiting with `wait_for_sequence_not_committed`. It's distinct from `projection_caught_up_timed_out` on purpose: a timeout says "retry", this says the value itself is wrong. A caller can't have learned a sequence before its event committed, so no legitimate use is lost. The one observable difference is a guessed future sequence that some other writer happens to commit during the wait, which used to succeed.
-- **Cheaper legitimate waits.** Each poll reads one column (`db::projection_caught_up_to`, one query), and the interval backs off from 20 ms, doubling to 250 ms, capped at the deadline. The first checks stay quick - an async projection's next tick is usually imminent - and a wait that runs the full 5 s now takes about 25 reads instead of about 250 three-query lookups.
+- **Cheaper legitimate waits.** Each poll reads one column (`db::projection_caught_up_to`, one query), and the interval backs off from 20 ms, doubling to 250 ms. Only the sleep is bounded using `timeout.saturating_sub(started.elapsed())` instead of `Instant::now() + timeout` ([§290](#bounded-wait-durations)), avoiding instant overflow panics while never cancelling an in-flight `projection_caught_up_to` query and still polling once after the final sleep. The first checks stay quick - an async projection's next tick is usually imminent - and a wait that runs the full 5 s now takes about 25 reads instead of about 250 three-query lookups.
 - `projectionUpdates` goes through the same path with a delivered event's (committed) sequence, so it only gains the cheaper poll.
 
 Spec: `QueryProjection` gains `requires: wait_for_sequence = null or wait_for_sequence < <events in the bounded context>.count`, before the wait, and its guidance says the refusal is distinguishable from the timeout. `allium check`/`analyse` unchanged.
@@ -10382,7 +10382,7 @@ Tests:
 Two more ways a GraphQL websocket stayed open forever, next to §135's expired credential:
 
 - **No `connection_init`.** async-graphql has no initialisation timeout, so a client could upgrade and then say nothing, holding a connection and a task without ever presenting a credential. The graphql-ws protocol expects the server to close such a connection with 4408 ("Connection initialisation timeout"). It now does, after `GraphqlLimits::websocket_init_timeout` (default 10 seconds, measured to the arrival of `connection_init`, not to the end of its JWT verification, which has its own JWKS fetch timeout).
-- **A peer that vanished without closing** - a laptop lid, a NAT dropping state, a crashed process behind a proxy. Nothing detects this unless something is written to the socket, and a quiet subscription writes nothing. So the connection, its subscriptions and each one's event-broadcast receiver lived on. async-graphql's own `keepalive_timeout` doesn't help here: it closes when the *client* has sent nothing, and the common clients (graphql-ws's `keepAlive` defaults to off) send nothing while idle, so it would drop healthy subscribers. Instead the server sends a websocket ping frame every `websocket_ping_interval` (default 30 seconds). Every websocket client answers a ping with a pong by itself - browsers, `ws`, tungstenite (on its next read). A connection from which no frame at all has arrived for two intervals is dropped without a close frame, since nobody is reading. Each send is bounded by the same two intervals, so a dead peer whose socket buffers have filled can't stall the connection's loop until TCP gives up. `None` turns pings, and the dead-peer drop, off.
+- **A peer that vanished without closing** - a laptop lid, a NAT dropping state, a crashed process behind a proxy. Nothing detects this unless something is written to the socket, and a quiet subscription writes nothing. So the connection, its subscriptions and each one's event-broadcast receiver lived on. async-graphql's own `keepalive_timeout` doesn't help here: it closes when the *client* has sent nothing, and the common clients (graphql-ws's `keepAlive` defaults to off) send nothing while idle, so it would drop healthy subscribers. Instead the server sends a websocket ping frame every `websocket_ping_interval` (default 30 seconds). Every websocket client answers a ping with a pong by itself - browsers, `ws`, tungstenite (on its next read). A connection from which no frame at all has arrived for two intervals is dropped without a close frame, since nobody is reading. Each send is bounded by the same two intervals, so a dead peer whose socket buffers have filled can't stall the connection's loop until TCP gives up. `None` turns pings, and the dead-peer drop, off. `SkiljBuilder::build()` refuses `Some(Duration::ZERO)` and values above 1 day (86,400 seconds) with `invalid_graphql_limits`, and `serve_websocket` falls back to disabling both pings and the dead-peer timeout on zero or overflowing intervals for direct `GraphqlState` callers ([§290](#bounded-wait-durations)).
 
 Both are enforced in `serve_websocket`, the same forwarding loop §135 added: incoming frames pass through an `inspect` that records when the last one arrived, before async-graphql filters out control frames. skilj-tui's websocket reader, which treated any non-text frame as an error (and so would have reconnected on every ping), now skips ping and pong frames.
 
@@ -14724,6 +14724,43 @@ When a nested `$ref`/`$defs` (or draft-07 `definitions`) object inside a project
    - `skilj/src/cross_instance_listener.rs`: `dispatch_batch_with_contains_rebuild_panic` (calling `dispatch_batch_with` directly without a test-side `contain_panic` wrapper).
    - `skilj/tests/cross_instance.rs`: `cross_instance_rebuild_survives_invalid_nested_defs_field`.
    - `scripts/agent-guides/check.test.mjs`: `Configuration in skilj-graphql/src/schema.rs is scanned as a producer` and `error_codes.md documents graphql_schema_invalid`.
+
+<a id="bounded-wait-durations"></a>
+## 290. Bounded wait durations, GraphQL limit validation, and master-key rotation overflow (issues #329, #331)
+
+Extreme configured `Duration` values could overflow `std::time::Instant` or `tokio::time::Instant` additions across retry scheduling, bridge linger windows, projection catch-up waits, websocket keepalive pings, and `Skilj::shutdown`, and `Some(Duration::ZERO)` panicked `tokio::time::interval_at`. Separately, `skilj-core/src/db/master_key.rs` evaluated `state.rotated_at + every > now` without overflow protection, which panics in `jiff::Timestamp::add` when `every` or `rotated_at` is near its limit (issue #331).
+
+1. **Thirty-year wait cap (`skilj-retry`, `skilj-temporal`, `skilj-nats`, `skilj`).**
+   - `skilj_retry::cap_wait(wait: Duration) -> Duration` caps waits at 30 years (`946_080_000` seconds, matching Tokio's internal `far_future` bound) so adding the result to either `std::time::Instant` or `tokio::time::Instant` (including paused test clocks) cannot overflow.
+   - `skilj-temporal` wraps `policy.next_backoff(attempt)` in `skilj_retry::cap_wait` when computing `HeadRetryState::next_attempt_at`.
+   - `skilj-nats` extracts `claim_wait_deadline(now, total)` using `skilj_retry::cap_wait(total)` for `wait_keeping_claim`.
+   - `Skilj::shutdown` computes its deadline with `tokio::time::Instant::now() + skilj_retry::cap_wait(timeout)`.
+
+2. **One-hour bridge linger cap (`skilj-bridge`).**
+   - `InboundBatcher::new` clamps `InboundBatching::linger` to at most 1 hour (`3_600` seconds), fixing `skilj-nats` and `skilj-amqp` inbound batch deadlines at the single type that stores the linger value.
+
+3. **Projection catch-up wait (`skilj-graphql/src/resolvers/projection_query.rs`).**
+   - `wait_until_caught_up` delegates to `poll_until_caught_up`, which tracks elapsed time with `started.elapsed()` and bounds only the sleep with `interval.min(timeout.saturating_sub(started.elapsed()))`. This avoids `Instant::now() + timeout` overflow (including `Duration::MAX`), preserves synchronous single-poll behavior for `Duration::ZERO`, performs one final poll after a shortened final sleep when `timeout` falls inside a backoff interval, and never cancels an in-flight `projection_caught_up_to` query or triggers a redundant pool checkout when the timeout elapses.
+
+4. **GraphQL limit validation and paired websocket ping scheduling (`skilj-graphql`, `skilj`).**
+   - `GraphqlLimits::validate(&self) -> Result<(), String>` refuses `websocket_ping_interval == Some(Duration::ZERO)` (hinting `None` to disable pings) and values above 1 day (`86_400` seconds).
+   - `SkiljBuilder::refusals` emits `Error::Configuration { code: "invalid_graphql_limits", .. }` for any `GraphqlLimits::validate` failure and for `projection_query_wait_timeout > 1 day`, surfacing in `build()`, online `doctor`, and offline `doctor`. `skilj/src/error_codes.md` documents `invalid_graphql_limits` under `## Startup and doctor codes`.
+   - `serve_websocket` computes its ping timer and dead-peer timeout through `ping_schedule(opened_at, interval)`, which requires a non-zero interval and uses `checked_add` and `checked_mul(2)` so both values are enabled or disabled together for direct `GraphqlState` callers.
+
+5. **Master-key scheduled rotation overflow (`skilj-core/src/db/master_key.rs`).**
+   - `rotate_master_key` replaces `state.rotated_at + every > now` with `now.duration_since(state.rotated_at) < every`, matching `secret_needs_refresh` (`skilj-core/src/secrets/mod.rs`). Signed timestamp differences avoid `jiff::Timestamp + SignedDuration` overflow, treat clock skew (negative difference) as not due, and match the previous comparison for normal inputs.
+   - `scripts/cga/baseline.json` is re-recorded to drop `<jiff::Timestamp as std::ops::Add<jiff::SignedDuration>>::add` on `state.rotated_at + every > now` in `skilj-core/src/db/master_key.rs`; CGA conservatively records `jiff::Timestamp::duration_since` in its place (8,006 potential panics and 3,354 analysis gaps unchanged).
+
+6. **Tests.**
+   - `skilj-retry/tests/backoff_edges.rs`: `cap_wait_bounds_extreme_durations_to_thirty_years`.
+   - `skilj-bridge/tests/inbound_batch.rs`: `linger_is_clamped_to_one_hour_and_normal_values_pass_through`.
+   - `skilj/tests/dev_seed.rs`: `shutdown_with_max_duration_returns`.
+   - `skilj-temporal/src/lib.rs`: `poll_with_pending_using_max_backoff_does_not_panic`.
+   - `skilj-nats/src/lib.rs`: `claim_wait_deadline_caps_duration_max`.
+   - `skilj-graphql/src/resolvers/projection_query.rs`: `poll_until_caught_up_handles_duration_max_without_panicking`, `poll_until_caught_up_zero_timeout_polls_once`, `poll_until_caught_up_final_poll_on_elapsed_checks_latest_value`, and `poll_until_caught_up_does_not_cancel_in_flight_poll_past_timeout`.
+   - `skilj-graphql/tests/limits_validation.rs` and `skilj-graphql/src/websocket.rs`: `GraphqlLimits::validate` and `ping_schedule_disables_zero_and_overflow_and_pairs_valid_intervals`.
+   - `skilj/tests/doctor.rs` and `scripts/agent-guides/check.test.mjs`: `invalid_graphql_limits` in `build()`, online/offline doctor, boundary acceptance at 1 day, and `skilj/src/error_codes.md`.
+   - `skilj/tests/master_key_rotation.rs`: `scheduled_rotation_with_extreme_due_or_rotated_at_does_not_panic`.
 
 
 

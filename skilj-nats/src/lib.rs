@@ -1088,6 +1088,16 @@ async fn halt_holding_claim(
     }
 }
 
+/// Computes the deadline for [`wait_keeping_claim`], capping `total` with
+/// [`skilj_retry::cap_wait`] so extreme retry delays cannot overflow
+/// `tokio::time::Instant`.
+fn claim_wait_deadline(
+    now: tokio::time::Instant,
+    total: std::time::Duration,
+) -> tokio::time::Instant {
+    now + skilj_retry::cap_wait(total)
+}
+
 /// Sleeps `total` while keeping `message` claimed: an in-progress ack
 /// (`AckKind::Progress`) now and every `heartbeat` after, each of which
 /// restarts the consumer's `ack_wait`. Without it, retrying one message for
@@ -1100,7 +1110,7 @@ async fn wait_keeping_claim(
     total: std::time::Duration,
     heartbeat: std::time::Duration,
 ) {
-    let deadline = tokio::time::Instant::now() + total;
+    let deadline = claim_wait_deadline(tokio::time::Instant::now(), total);
     loop {
         if let Err(e) = message
             .ack_with(async_nats::jetstream::AckKind::Progress)
@@ -1132,5 +1142,19 @@ mod tests {
             body: r#"{"code":"wrong_token_variant"}"#.to_string(),
         };
         assert!(!retryable.is_permanent_park_refusal());
+    }
+
+    #[tokio::test]
+    async fn claim_wait_deadline_caps_duration_max() {
+        let now = tokio::time::Instant::now();
+        let thirty_years = std::time::Duration::from_secs(30 * 365 * 24 * 60 * 60);
+        assert_eq!(
+            claim_wait_deadline(now, std::time::Duration::MAX),
+            now + thirty_years
+        );
+        assert_eq!(
+            claim_wait_deadline(now, std::time::Duration::from_secs(5)),
+            now + std::time::Duration::from_secs(5)
+        );
     }
 }

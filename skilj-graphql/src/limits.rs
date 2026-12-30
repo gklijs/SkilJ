@@ -47,8 +47,38 @@ pub struct GraphqlLimits {
     /// answers a ping with automatically - has arrived for two intervals
     /// is treated as dead and dropped, freeing its subscriptions. `None`
     /// sends no pings and never drops a quiet connection. Default 30
-    /// seconds (docs/architecture.md §136).
+    /// seconds (docs/architecture.md §136). [`Self::validate`] refuses
+    /// `Some(Duration::ZERO)` (use `None` to disable) and values above
+    /// 1 day (86,400 seconds).
     pub websocket_ping_interval: Option<std::time::Duration>,
+}
+
+/// Upper bound on [`GraphqlLimits::websocket_ping_interval`] enforced by
+/// [`GraphqlLimits::validate`].
+const MAX_WEBSOCKET_PING_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(24 * 60 * 60);
+
+impl GraphqlLimits {
+    /// Checks that configured duration limits are valid before starting
+    /// the server.
+    ///
+    /// Refuses `websocket_ping_interval` when it is
+    /// `Some(Duration::ZERO)` (suggesting `None` to disable pings) or
+    /// exceeds 1 day (86,400 seconds).
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(interval) = self.websocket_ping_interval {
+            if interval.is_zero() {
+                return Err(
+                    "websocket_ping_interval must be greater than zero; use None to disable pings"
+                        .to_string(),
+                );
+            }
+            if interval > MAX_WEBSOCKET_PING_INTERVAL {
+                return Err("websocket_ping_interval must not exceed 1 day (86400s)".to_string());
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for GraphqlLimits {

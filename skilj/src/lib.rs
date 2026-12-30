@@ -1028,7 +1028,7 @@ impl Skilj {
     /// still hold connections. Dropping a `Skilj` without calling this
     /// stops nothing, as before - the routers may still be in use.
     pub async fn shutdown(self, timeout: std::time::Duration) -> ShutdownReport {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now() + skilj_retry::cap_wait(timeout);
         self.background.stop.send_replace(true);
         let tasks = std::mem::take(
             &mut *self

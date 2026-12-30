@@ -234,3 +234,32 @@ fn event_read_tokens_start_at_the_beginning_or_where_they_were_minted() {
         skilj.shutdown(std::time::Duration::from_secs(5)).await;
     });
 }
+
+#[test]
+fn shutdown_with_max_duration_returns() {
+    runtime().block_on(async {
+        let Some(database_url) =
+            skilj_test_support::database_url("skilj_dev_seed_shutdown_max_test").await
+        else {
+            return;
+        };
+        let bc_name = format!("wallet_{}", generate_token_id());
+        let admin = skilj::dev::seed_admin(&database_url, "shutdown", &[&bc_name])
+            .await
+            .unwrap();
+        let (skilj, _report) = Skilj::builder(database_url)
+            .pool_options(skilj::PgPoolOptions::new().max_connections(4))
+            .bounded_context(bc_name)
+            .event_type::<Deposited>()
+            .command_type::<Deposit>()
+            .reconciliation_role(admin.external_subject())
+            .build()
+            .await
+            .unwrap();
+        admin.close().await;
+
+        let report = skilj.shutdown(std::time::Duration::MAX).await;
+        assert!(report.pool_closed);
+        assert!(report.aborted.is_empty(), "{:?}", report.aborted);
+    });
+}

@@ -49,6 +49,20 @@ pub fn another_instance_can_do_it(code: &str) -> bool {
 /// before it is tried again.
 pub const ANOTHER_INSTANCE_RETRY_DELAY: Duration = Duration::from_secs(10);
 
+/// Thirty years, matching Tokio's internal `far_future` bound on instant
+/// arithmetic.
+const FAR_FUTURE: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+
+/// Caps `wait` at thirty years so adding it to either a
+/// [`std::time::Instant`] or a `tokio::time::Instant` (including under
+/// Tokio's paused test clock) cannot overflow and panic.
+///
+/// The cap matches Tokio's own `far_future` bound; shorter waits are
+/// returned unchanged.
+pub fn cap_wait(wait: Duration) -> Duration {
+    wait.min(FAR_FUTURE)
+}
+
 /// Geometric backoff with an optional attempt cap and/or elapsed-time
 /// cap. Either cap alone is enough to exhaust the policy - see
 /// `is_exhausted`'s own doc comment. Leaving both `None`

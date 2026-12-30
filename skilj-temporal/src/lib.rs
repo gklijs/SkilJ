@@ -624,7 +624,8 @@ async fn poll_with_pending_using(
                                 sequence,
                                 attempt,
                                 first_failed_at,
-                                next_attempt_at: now + policy.next_backoff(attempt),
+                                next_attempt_at: now
+                                    + skilj_retry::cap_wait(policy.next_backoff(attempt)),
                             });
                             return Err(e);
                         }
@@ -1912,6 +1913,45 @@ mod tests {
             assert!(pending.events.is_empty());
             assert_eq!(pending.unacked, None);
             assert_eq!(pending.epoch, None);
+        }
+
+        #[tokio::test]
+        async fn poll_with_pending_using_max_backoff_does_not_panic() {
+            let state = MockState::default();
+            state
+                .consume_pages
+                .lock()
+                .unwrap()
+                .push_back((Some("epoch-1".to_string()), vec![event_json(1, "o-1")]));
+            let base_url = serve_mock(state).await;
+            let http = reqwest::Client::new();
+            let mapping = mapping();
+            let policy = skilj_retry::RetryPolicy::unbounded(Duration::MAX, 2.0, Duration::MAX);
+            let mut pending = Pending::default();
+            let mut retry_state = None;
+            let mut dispatcher =
+                ScriptedDispatcher::with_failures([(1, StatusCode::SERVICE_UNAVAILABLE)]);
+
+            let before = std::time::Instant::now();
+            let err = poll_with_pending_using(
+                &http,
+                &base_url,
+                "orders",
+                &mapping,
+                &mut pending,
+                Some((&policy, &mut retry_state)),
+                &mut dispatcher,
+            )
+            .await
+            .expect_err("dispatcher 503 must be returned");
+            assert!(matches!(err, BridgeError::SkiljStatus { .. }));
+            let recorded = retry_state.expect("retry state must be recorded");
+            assert_eq!(recorded.sequence, 1);
+            assert_eq!(recorded.attempt, 1);
+            let thirty_years = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+            let wait = recorded.next_attempt_at.saturating_duration_since(before);
+            assert!(wait >= thirty_years - Duration::from_secs(60));
+            assert!(wait <= thirty_years + Duration::from_secs(60));
         }
     }
 }

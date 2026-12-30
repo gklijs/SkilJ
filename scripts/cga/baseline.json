@@ -19133,12 +19133,6 @@
     },
     {
       "file": "skilj-core/src/db/master_key.rs",
-      "message": "call to method `<jiff::Timestamp as std::ops::Add<jiff::SignedDuration>>::add` which can panic",
-      "source": "if state.rewrapped_at.is_none() || state.rotated_at + every > now {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/master_key.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "&mut tx,",
       "count": 1
@@ -19321,6 +19315,12 @@
       "file": "skilj-core/src/db/master_key.rs",
       "message": "call to method `encryption::trail::MasterKeyChange::try_into_event` which can panic",
       "source": "let event = change.try_into_event(admin, sequence, Timestamp::now())?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/master_key.rs",
+      "message": "call to method `jiff::Timestamp::duration_since` which can panic",
+      "source": "if state.rewrapped_at.is_none() || now.duration_since(state.rotated_at) < every {",
       "count": 1
     },
     {
