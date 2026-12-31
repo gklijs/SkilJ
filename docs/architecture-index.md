@@ -305,3 +305,4 @@ awk -v n=205 '/^## [0-9]+[a-z]?\. /{p = ($2 == n".")} p' docs/architecture.md
 - [§291](architecture.md#poison-row-expect-replacements) Graceful errors for malformed nullable database rows (issue #330)
 - [§292](architecture.md#remaining-low-severity-panic-paths) Remaining low-severity panic paths (issue #331)
 - [§293](architecture.md#overflow-hardening-and-panic-lints) Arithmetic overflow hardening, capacity clamping, and workspace clippy panic lints (issue #332)
+- [§294](architecture.md#stored-projection-protections) Stored projection protections enforced on reads, folds, reconciliation, and templates

@@ -1650,3 +1650,357 @@ fn an_approval_required_command_in_a_tenant_created_from_a_template_becomes_a_pr
         skilj.shutdown(std::time::Duration::from_secs(10)).await;
     });
 }
+
+/// Template creation copies both `requires_capability` and `owner_tag_key`, and
+/// resync uses backfill-only `existing.or(source)` precedence on both trivial
+/// reconciliation and staged rebuilds: `None -> Some` is backfilled, `Some ->
+/// None` is never stripped, and tenant `Some(a)` is never clobbered by template
+/// `Some(b)`.
+#[test]
+fn template_provisioning_and_resync_copy_and_backfill_projection_protections() {
+    runtime().block_on(async {
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+        let jwks_url = serve_jwks().await;
+
+        let template_name = unique_name("ptpl");
+        let template_bc = insert_bounded_context(&pool, &template_name).await;
+        let (admin_role, admin_jwt) = insert_role(&pool, false, "Template Admin").await;
+        grant(&pool, &admin_role, &template_bc, AccessLevel::Admin).await;
+        let (_superadmin, superadmin_jwt) = insert_role(&pool, true, "Superadmin").await;
+        let (tenant_role, _) = insert_role(&pool, false, "Tenant Operator").await;
+
+        let (skilj, _report) = Skilj::builder(database_url)
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+
+        let register_event = "mutation($bc: String!, $name: String!) { \
+            registerEventType(boundedContext: $bc, name: $name, \
+                schema: \"{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"company_id\\\":{\\\"type\\\":\\\"string\\\"}}}\", \
+                tagMappings: [{ key: \"company\", field: \"company_id\" }], \
+                ownerTagKey: \"company\", sensitiveFields: [], privateFields: [], \
+                externalCreationAllowed: true, directCreationAllowed: true, \
+                systemTriggeredAllowed: false, eventReadAllowed: true) { name } \
+        }";
+        let register_projection = "mutation($bc: String!, $name: String!, $schema: String!, $consumed: [String!]!, $cap: String, $owner: String) { \
+            registerProjection(boundedContext: $bc, name: $name, schema: $schema, \
+                consumedEventTypes: $consumed, sync: false, \
+                requiresCapability: $cap, ownerTagKey: $owner) { outcome } \
+        }";
+
+        for event_name in ["TplOpened", "TplExtra"] {
+            let resp = graphql_request(
+                &router,
+                &admin_jwt,
+                register_event,
+                json!({ "bc": template_name, "name": event_name }),
+            )
+            .await;
+            assert!(resp.get("errors").is_none(), "registerEventType: {resp:?}");
+        }
+
+        let schema_v1 = r#"{"type":"object","properties":{"n":{"type":"integer"}}}"#;
+        let schema_v2 =
+            r#"{"type":"object","properties":{"n":{"type":"integer"},"m":{"type":"integer"}}}"#;
+
+        for (name, cap, owner) in [
+            ("CopyBoth", Some("billing"), Some("company")),
+            ("BackfillMe", None, None),
+            ("BackfillRebuild", None, None),
+        ] {
+            let resp = graphql_request(
+                &router,
+                &admin_jwt,
+                register_projection,
+                json!({
+                    "bc": template_name,
+                    "name": name,
+                    "schema": schema_v1,
+                    "consumed": ["TplOpened"],
+                    "cap": cap,
+                    "owner": owner,
+                }),
+            )
+            .await;
+            assert!(resp.get("errors").is_none(), "registerProjection({name}): {resp:?}");
+        }
+
+        // Phase 1: create copies both requires_capability and owner_tag_key.
+        let tenant_name = unique_name("ptnt");
+        let resp = graphql_request(
+            &router,
+            &superadmin_jwt,
+            CREATE_FROM_TEMPLATE_MUTATION,
+            json!({
+                "template": template_name,
+                "name": tenant_name,
+                "roleId": tenant_role.id,
+                "level": "ADMIN",
+            }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "create from template: {resp:?}");
+
+        let copied = skilj_core::db::get_projection(&pool, &tenant_name, "CopyBoth")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(copied.requires_capability.as_deref(), Some("billing"));
+        assert_eq!(
+            copied.owner_tag_key.as_deref(),
+            Some("company"),
+            "template creation must copy source.owner_tag_key"
+        );
+        for name in ["BackfillMe", "BackfillRebuild"] {
+            let p = skilj_core::db::get_projection(&pool, &tenant_name, name)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(p.requires_capability.is_none());
+            assert!(p.owner_tag_key.is_none());
+        }
+
+        // Phase 2: resync backfills None -> Some on trivial reconcile and staged rebuild.
+        let resp = graphql_request(
+            &router,
+            &admin_jwt,
+            register_projection,
+            json!({
+                "bc": template_name,
+                "name": "BackfillMe",
+                "schema": schema_v1,
+                "consumed": ["TplOpened"],
+                "cap": "tpl_cap",
+                "owner": "company",
+            }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "{resp:?}");
+
+        // Advance template BackfillRebuild live row directly so resync hits RebuildStaged.
+        let tpl_opened = skilj_core::db::get_event_type(&pool, &template_name, "TplOpened")
+            .await
+            .unwrap()
+            .unwrap();
+        let tpl_extra = skilj_core::db::get_event_type(&pool, &template_name, "TplExtra")
+            .await
+            .unwrap()
+            .unwrap();
+        let updated_tpl_rebuild = skilj_core::projections::Projection {
+            bounded_context: template_bc.clone(),
+            name: "BackfillRebuild".to_string(),
+            schema: schema_v1.to_string(),
+            schema_version: 2,
+            consumed_event_types: vec![tpl_opened.clone(), tpl_extra.clone()],
+            sync: false,
+            caught_up_to: None,
+            owner_tag_key: Some("company".to_string()),
+            requires_capability: Some("tpl_reb_cap".to_string()),
+        };
+        skilj_core::db::upsert_projection(&pool, &updated_tpl_rebuild)
+            .await
+            .unwrap();
+
+        // Seed one tenant TplExtra event so the consumed_event_types change on
+        // BackfillRebuild triggers consumed_change_has_history and stages a
+        // pending rebuild during Phase 2 resync.
+        let tenant_schema = format!("\"bc_{tenant_name}\"");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {tenant_schema}.events \
+             (sequence, event_type_name, payload, metadata_type, metadata_version, \
+              metadata_client_id, metadata_created_at, tags, origin_kind) \
+             VALUES (0, 'TplExtra', '{{\"company_id\":\"company-a\"}}', \
+                     'TplExtra', 1, 'test', now(), \
+                     '[{{\"key\":\"company\",\"value\":\"company-a\"}}]'::jsonb, \
+                     'directly_created')"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {tenant_schema}.sequence SET next_value = 0"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let resp = graphql_request(
+            &router,
+            &superadmin_jwt,
+            RESYNC_MUTATION,
+            json!({ "bc": tenant_name }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "resync phase 2: {resp:?}");
+
+        let backfilled = skilj_core::db::get_projection(&pool, &tenant_name, "BackfillMe")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(backfilled.requires_capability.as_deref(), Some("tpl_cap"));
+        assert_eq!(backfilled.owner_tag_key.as_deref(), Some("company"));
+
+        let backfilled_reb = skilj_core::db::get_projection(&pool, &tenant_name, "BackfillRebuild")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            backfilled_reb.requires_capability.as_deref(),
+            Some("tpl_reb_cap")
+        );
+        assert_eq!(backfilled_reb.owner_tag_key.as_deref(), Some("company"));
+        assert!(
+            skilj_core::db::get_projection_rebuild(
+                &pool,
+                &tenant_name,
+                "BackfillRebuild",
+                skilj_core::projections::ProjectionRebuildStatus::Pending,
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "resync must stage pending rebuild on tenant BackfillRebuild"
+        );
+
+        // Phase 3: resync never strips Some -> None.
+        let resp = graphql_request(
+            &router,
+            &admin_jwt,
+            register_projection,
+            json!({
+                "bc": template_name,
+                "name": "CopyBoth",
+                "schema": schema_v1,
+                "consumed": ["TplOpened"],
+                "cap": serde_json::Value::Null,
+                "owner": serde_json::Value::Null,
+            }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "{resp:?}");
+
+        let resp = graphql_request(
+            &router,
+            &superadmin_jwt,
+            RESYNC_MUTATION,
+            json!({ "bc": tenant_name }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "resync phase 3: {resp:?}");
+
+        let after_strip = skilj_core::db::get_projection(&pool, &tenant_name, "CopyBoth")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_strip.requires_capability.as_deref(), Some("billing"));
+        assert_eq!(after_strip.owner_tag_key.as_deref(), Some("company"));
+
+        // Phase 4: resync never clobbers tenant Some(a) with template Some(b)
+        // on either trivial reconcile or staged rebuild.
+        skilj_core::db::set_projection_requires_capability(
+            &pool,
+            &tenant_name,
+            "CopyBoth",
+            Some("tenant_cap"),
+        )
+        .await
+        .unwrap();
+        skilj_core::db::set_projection_owner_tag_key(
+            &pool,
+            &tenant_name,
+            "CopyBoth",
+            Some("tenant_owner"),
+        )
+        .await
+        .unwrap();
+        let resp = graphql_request(
+            &router,
+            &admin_jwt,
+            register_projection,
+            json!({
+                "bc": template_name,
+                "name": "CopyBoth",
+                "schema": schema_v1,
+                "consumed": ["TplOpened"],
+                "cap": "template_cap",
+                "owner": "template_owner",
+            }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "{resp:?}");
+
+        skilj_core::db::set_projection_requires_capability(
+            &pool,
+            &tenant_name,
+            "BackfillRebuild",
+            Some("tenant_reb_cap"),
+        )
+        .await
+        .unwrap();
+        skilj_core::db::set_projection_owner_tag_key(
+            &pool,
+            &tenant_name,
+            "BackfillRebuild",
+            Some("tenant_reb_owner"),
+        )
+        .await
+        .unwrap();
+        let updated_tpl_rebuild_v3 = skilj_core::projections::Projection {
+            schema: schema_v2.to_string(),
+            schema_version: 3,
+            owner_tag_key: Some("template_reb_owner".to_string()),
+            requires_capability: Some("template_reb_cap".to_string()),
+            ..updated_tpl_rebuild
+        };
+        skilj_core::db::upsert_projection(&pool, &updated_tpl_rebuild_v3)
+            .await
+            .unwrap();
+
+        let resp = graphql_request(
+            &router,
+            &superadmin_jwt,
+            RESYNC_MUTATION,
+            json!({ "bc": tenant_name }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "resync phase 4: {resp:?}");
+
+        let final_trivial = skilj_core::db::get_projection(&pool, &tenant_name, "CopyBoth")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            final_trivial.requires_capability.as_deref(),
+            Some("tenant_cap")
+        );
+        assert_eq!(
+            final_trivial.owner_tag_key.as_deref(),
+            Some("tenant_owner")
+        );
+
+        let final_rebuild = skilj_core::db::get_projection(&pool, &tenant_name, "BackfillRebuild")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            final_rebuild.requires_capability.as_deref(),
+            Some("tenant_reb_cap")
+        );
+        assert_eq!(
+            final_rebuild.owner_tag_key.as_deref(),
+            Some("tenant_reb_owner")
+        );
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+    });
+}

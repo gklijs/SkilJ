@@ -1135,9 +1135,11 @@ pub(in crate::db) async fn fold_events_into_sync_projections_in_tx(
             .await?;
             continue;
         };
-        let owner_tag_key = dispatcher
-            .owner_tag_key(bounded_context, projection_name)
-            .flatten();
+        let owner_tag_key = locked.owner_tag_key.as_deref().or_else(|| {
+            dispatcher
+                .owner_tag_key(bounded_context, projection_name)
+                .flatten()
+        });
 
         let mut touched: Vec<(&Event, Vec<String>)> = Vec::new();
         let mut keys: Vec<String> = Vec::new();

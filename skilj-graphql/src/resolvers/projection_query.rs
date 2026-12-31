@@ -138,21 +138,29 @@ pub(crate) async fn fetch_projection_result(
     // `waitForSequence` poll loop (up to `state.
     // projection_query_wait_timeout`), the state fetch, or a
     // sensitive-field decrypt just to be told no.
-    let requires_capability = state
+    let dispatcher_requires_capability = state
         .projection_dispatcher
         .requires_capability(bounded_context_name, name)
         .flatten();
     // Answered exactly as for a projection that does not exist, so the
     // refusal is no oracle for the projection's existence.
-    if !skilj_core::access_control::mapping_holds_capability(access_mapping, requires_capability) {
+    if !skilj_core::access_control::mapping_holds_capability(
+        access_mapping,
+        dispatcher_requires_capability,
+    ) {
         return Err(not_found("Projection", name));
     }
 
-    let _projection =
-        skilj_core::db::get_projection_header(&state.pool, bounded_context_name, name)
-            .await
-            .map_err(to_graphql_error)?
-            .ok_or_else(|| not_found("Projection", name))?;
+    let projection = skilj_core::db::get_projection_header(&state.pool, bounded_context_name, name)
+        .await
+        .map_err(to_graphql_error)?
+        .ok_or_else(|| not_found("Projection", name))?;
+    if !skilj_core::access_control::mapping_holds_capability(
+        access_mapping,
+        projection.requires_capability.as_deref(),
+    ) {
+        return Err(not_found("Projection", name));
+    }
 
     // docs/architecture.md §88: `waitForSequence` names a sequence the
     // caller already knows, i.e. one already committed. One past the
@@ -199,7 +207,8 @@ pub(crate) async fn fetch_projection_result(
         key,
         wait_for_sequence,
         caught_up,
-        requires_capability,
+        projection.requires_capability.as_deref(),
+        projection.owner_tag_key.as_deref(),
         stored,
     )
     .await
@@ -223,7 +232,8 @@ async fn projection_instance(
     key: &str,
     wait_for_sequence: Option<i64>,
     caught_up: bool,
-    requires_capability: Option<&str>,
+    stored_requires_capability: Option<&str>,
+    stored_owner_tag_key: Option<&str>,
     stored: Option<skilj_core::db::StoredProjectionRow>,
 ) -> async_graphql::Result<(crate::projection_types::ProjectionInstance, String)> {
     // Cross-tenant projection read fix (docs/architecture.md's own
@@ -245,10 +255,23 @@ async fn projection_instance(
                 .default_state(bounded_context_name, name)
         })
         .unwrap_or_else(|| "{}".to_string());
-    let owner_tag_key = state
+    let dispatcher_owner_tag_key = state
         .projection_dispatcher
         .owner_tag_key(bounded_context_name, name)
         .flatten();
+    let declares_owner = stored_owner_tag_key.is_some() || dispatcher_owner_tag_key.is_some();
+    let dispatcher_requires_capability = state
+        .projection_dispatcher
+        .requires_capability(bounded_context_name, name)
+        .flatten();
+    let requires_capability = [stored_requires_capability, dispatcher_requires_capability]
+        .into_iter()
+        .find(|cap| {
+            cap.is_some()
+                && !skilj_core::access_control::mapping_holds_capability(access_mapping, *cap)
+        })
+        .flatten()
+        .or_else(|| stored_requires_capability.or(dispatcher_requires_capability));
 
     // Namespace and instance value identify one subject, never every subject
     // sharing this value. Undeclared projections stay encrypted.
@@ -286,7 +309,7 @@ async fn projection_instance(
         wait_for_sequence,
         caught_up,
         skilj_core::projections::ProjectionAccessScope {
-            declares_owner: owner_tag_key.is_some(),
+            declares_owner,
             instance_owner: instance_owner.as_deref(),
             requires_capability,
         },
@@ -464,21 +487,27 @@ pub fn entity_resolver(ctx: async_graphql::dynamic::ResolverContext<'_>) -> Fiel
                     mapping
                 }
             };
-            let requires_capability = state
+            let dispatcher_requires_capability = state
                 .projection_dispatcher
                 .requires_capability(&bounded_context_name, &name)
                 .flatten();
             if !skilj_core::access_control::mapping_holds_capability(
                 &access_mapping,
-                requires_capability,
+                dispatcher_requires_capability,
             ) {
                 return Err(not_found("Projection", &name));
             }
-            let _projection =
+            let projection =
                 skilj_core::db::get_projection_header(&state.pool, &bounded_context_name, &name)
                     .await
                     .map_err(to_graphql_error)?
                     .ok_or_else(|| not_found("Projection", &name))?;
+            if !skilj_core::access_control::mapping_holds_capability(
+                &access_mapping,
+                projection.requires_capability.as_deref(),
+            ) {
+                return Err(not_found("Projection", &name));
+            }
             let mut stored = skilj_core::db::get_projection_states_and_owners(
                 &state.pool,
                 &bounded_context_name,
@@ -496,7 +525,8 @@ pub fn entity_resolver(ctx: async_graphql::dynamic::ResolverContext<'_>) -> Fiel
                     &key,
                     None,
                     true,
-                    requires_capability,
+                    projection.requires_capability.as_deref(),
+                    projection.owner_tag_key.as_deref(),
                     stored.remove(&key),
                 )
                 .await?;
@@ -574,6 +604,12 @@ pub fn schema_field(n: &Naming) -> Field {
                         .await
                         .map_err(to_graphql_error)?
                         .ok_or_else(|| not_found("Projection", &name))?;
+                if !skilj_core::access_control::mapping_holds_capability(
+                    &access_mapping,
+                    projection.requires_capability.as_deref(),
+                ) {
+                    return Err(not_found("Projection", &name));
+                }
 
                 Ok(Some(FieldValue::owned_any(ProjectionWithRebuild {
                     projection,

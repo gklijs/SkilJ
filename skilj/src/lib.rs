@@ -1269,12 +1269,13 @@ pub struct ReconciliationReport {
     /// process rolled back to). The stored, newer registration is kept
     /// untouched instead of failing startup (docs/architecture.md §101).
     pub kept_newer: Vec<String>,
-    /// `EventType`s/`CommandType`s whose stored registration declares a
-    /// protection - a sensitive field, a private field, an owner tag key -
-    /// that this process's declaration lacks. Startup never removes one
-    /// (docs/architecture.md §102): it is kept alongside whatever this
-    /// process registers. Removing a protection deliberately takes the
-    /// explicit GraphQL registration mutation.
+    /// `EventType`s/`CommandType`s/`Projection`s whose stored registration
+    /// declares a protection - a sensitive field, a private field, an owner
+    /// tag key, or a projection's `requires_capability` - that this process's
+    /// declaration lacks. Startup never removes one (docs/architecture.md
+    /// §102): it is kept alongside whatever this process registers. Removing
+    /// a protection deliberately takes the explicit GraphQL registration
+    /// mutation.
     pub kept_protections: Vec<String>,
 }
 
@@ -1849,72 +1850,6 @@ fn warn_on_small_statement_cache(
          database URL's statement-cache-capacity (see docs/performance.md)"
     );
     true
-}
-
-/// The protections a type's registration declares, with any the stored
-/// registration has and `ours` lacks added back - docs/architecture.md
-/// §102: startup never weakens a type. A sensitive or private field
-/// counts as present when `ours` declares any entry for the same field
-/// path (a changed declaration is a change, not a removal); the owner tag
-/// key when `ours` names one at all. Returns whether anything was added.
-fn keep_stored_protections(
-    ours_sensitive: &[skilj_core::shared::SensitiveField],
-    ours_private: &[skilj_core::shared::PrivateField],
-    ours_owner_tag_key: &Option<String>,
-    stored_sensitive: &[skilj_core::shared::SensitiveField],
-    stored_private: &[skilj_core::shared::PrivateField],
-    stored_owner_tag_key: &Option<String>,
-) -> (
-    Vec<skilj_core::shared::SensitiveField>,
-    Vec<skilj_core::shared::PrivateField>,
-    Option<String>,
-    bool,
-) {
-    let mut sensitive = ours_sensitive.to_vec();
-    for kept in stored_sensitive {
-        if !sensitive.iter().any(|s| s.field == kept.field) {
-            sensitive.push(kept.clone());
-        }
-    }
-    let mut private = ours_private.to_vec();
-    for kept in stored_private {
-        if !private.iter().any(|p| p.field == kept.field) {
-            private.push(kept.clone());
-        }
-    }
-    let owner_tag_key = ours_owner_tag_key
-        .clone()
-        .or_else(|| stored_owner_tag_key.clone());
-    let added = sensitive.len() != ours_sensitive.len()
-        || private.len() != ours_private.len()
-        || owner_tag_key != *ours_owner_tag_key;
-    (sensitive, private, owner_tag_key, added)
-}
-
-/// This process's blob fields plus any stored one with a subject it doesn't
-/// declare. Startup never weakens a protection (docs/architecture.md §102):
-/// dropping it would store new bytes in plaintext.
-fn keep_stored_blob_subjects(
-    ours: &[skilj_core::blob::BlobField],
-    stored: Option<&[skilj_core::blob::BlobField]>,
-) -> Vec<skilj_core::blob::BlobField> {
-    let mut kept = ours.to_vec();
-    for field in stored.unwrap_or_default() {
-        if field.subject_key.is_some() && !kept.iter().any(|f| f.field == field.field) {
-            kept.push(field.clone());
-        }
-    }
-    kept
-}
-
-/// `registered`, `unchanged` or `updated`: what registering `new` does to
-/// the stored `existing`.
-fn registration_outcome<T: PartialEq>(existing: Option<&T>, new: &T) -> &'static str {
-    match existing {
-        None => "registered",
-        Some(existing) if existing == new => "unchanged",
-        Some(_) => "updated",
-    }
 }
 
 /// The startup registration side of `SkiljBuilder::application_version`
@@ -6193,6 +6128,20 @@ async fn reconcile_projections(
         )
         .await?;
 
+        let (requires_capability, owner_tag_key, kept_protections) = match existing.as_ref() {
+            Some(stored) => keep_stored_projection_protections(
+                registered.requires_capability,
+                registered.owner_tag_key,
+                stored.requires_capability.as_deref(),
+                stored.owner_tag_key.as_deref(),
+            ),
+            None => (
+                registered.requires_capability.map(str::to_owned),
+                registered.owner_tag_key.map(str::to_owned),
+                false,
+            ),
+        };
+
         let registration = match skilj_core::projections::register_projection(
             &mapping,
             &bc,
@@ -6200,7 +6149,7 @@ async fn reconcile_projections(
             registered.schema.clone(),
             consumed_event_types,
             registered.sync,
-            registered.requires_capability.map(str::to_owned),
+            requires_capability.clone(),
             existing.as_ref(),
             staged.as_ref(),
             &bounded_context_events,
@@ -6228,8 +6177,16 @@ async fn reconcile_projections(
             }
             Err(e) => return Err(e),
         };
-        let registration =
-            registration.with_owner_tag_key(registered.owner_tag_key.map(str::to_owned));
+        let registration = registration.with_owner_tag_key(owner_tag_key.clone());
+        if kept_protections {
+            tracing::warn!(
+                projection = %key,
+                "this process's Projection omits protections (requires_capability or \
+                 owner_tag_key) present on the stored registration - keeping the stored ones"
+            );
+            report.kept_protections.push(key.clone());
+            version.note("projection", &key, "kept_protections", None);
+        }
         if !version.applies() {
             let outcome = match &registration {
                 ProjectionRegistration::Created {
@@ -6279,7 +6236,14 @@ async fn reconcile_projections(
                     pool,
                     bounded_context_name,
                     name,
-                    registered.requires_capability,
+                    requires_capability.as_deref(),
+                )
+                .await?;
+                skilj_core::db::set_projection_owner_tag_key(
+                    pool,
+                    bounded_context_name,
+                    name,
+                    owner_tag_key.as_deref(),
                 )
                 .await?;
                 skilj_core::db::upsert_projection_rebuild(pool, &rebuild).await?;
@@ -6290,13 +6254,6 @@ async fn reconcile_projections(
                 })
             }
         }
-        skilj_core::db::set_projection_owner_tag_key(
-            pool,
-            bounded_context_name,
-            name,
-            registered.owner_tag_key,
-        )
-        .await?;
         // Stamped on the live row even when a rebuild was staged, so an
         // older version doesn't stage one back before it's promoted.
         version

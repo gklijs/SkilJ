@@ -2472,9 +2472,11 @@ pub(super) async fn fold_event_into_sync_projections_in_tx(
         let keys = dispatcher
             .keys(bounded_context, projection_name, event)
             .unwrap_or_default();
-        let owner_tag_key = dispatcher
-            .owner_tag_key(bounded_context, projection_name)
-            .flatten();
+        let owner_tag_key = locked.owner_tag_key.as_deref().or_else(|| {
+            dispatcher
+                .owner_tag_key(bounded_context, projection_name)
+                .flatten()
+        });
 
         fold_single_event_into_projection_states(
             tx,

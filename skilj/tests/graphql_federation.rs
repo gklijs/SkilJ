@@ -885,3 +885,476 @@ fn federated_expensive_fields_and_entities_cap_are_enforced() {
         );
     });
 }
+
+// --- stored projection protection enforcement on `_entities` ---
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct FedTaggedDepositPayload {
+    company_id: String,
+    account: String,
+    amount: i64,
+}
+
+struct FedTaggedDeposit;
+
+impl EventType for FedTaggedDeposit {
+    type Payload = FedTaggedDepositPayload;
+    const NAME: &'static str = "FedTaggedDeposit";
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping {
+            key: "company".to_string(),
+            field: "company_id".to_string(),
+            blind: false,
+        }]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("company")
+    }
+}
+
+enum FedTaggedEvent {
+    FedTaggedDeposit(FedTaggedDepositPayload),
+}
+
+impl BoundedContextEvent for FedTaggedEvent {
+    fn try_from_event(event: &Event) -> Option<Result<Self, serde_json::Error>> {
+        match event.event_type.name.as_str() {
+            "FedTaggedDeposit" => {
+                Some(serde_json::from_str(&event.payload).map(FedTaggedEvent::FedTaggedDeposit))
+            }
+            _ => None,
+        }
+    }
+}
+
+struct FedDepositMoney;
+
+impl CommandType for FedDepositMoney {
+    type Payload = FedTaggedDepositPayload;
+    type Event = FedTaggedEvent;
+    const NAME: &'static str = "FedDepositMoney";
+    fn decide(payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Accepted {
+            events: vec![EventSpec {
+                event_type: "FedTaggedDeposit".to_string(),
+                payload: json!({
+                    "company_id": payload.company_id,
+                    "account": payload.account,
+                    "amount": payload.amount,
+                }),
+            }],
+        }
+    }
+}
+
+struct FedPlainBalance;
+
+impl Projection for FedPlainBalance {
+    type State = AccountBalanceState;
+    type Event = FedTaggedEvent;
+    const NAME: &'static str = "FedPlainBalance";
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["FedTaggedDeposit"]
+    }
+    fn sync() -> bool {
+        true
+    }
+    fn keys(event: &Self::Event) -> Vec<String> {
+        let FedTaggedEvent::FedTaggedDeposit(payload) = event;
+        vec![payload.account.clone()]
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        let FedTaggedEvent::FedTaggedDeposit(payload) = event;
+        state.total += payload.amount;
+    }
+}
+
+struct FedDualBalance;
+
+impl Projection for FedDualBalance {
+    type State = AccountBalanceState;
+    type Event = FedTaggedEvent;
+    const NAME: &'static str = "FedDualBalance";
+    const OWNER_TAG_KEY: Option<&'static str> = Some("company");
+    const REQUIRES_CAPABILITY: Option<&'static str> = Some("disp_cap");
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["FedTaggedDeposit"]
+    }
+    fn sync() -> bool {
+        true
+    }
+    fn keys(event: &Self::Event) -> Vec<String> {
+        let FedTaggedEvent::FedTaggedDeposit(payload) = event;
+        vec![payload.account.clone()]
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        let FedTaggedEvent::FedTaggedDeposit(payload) = event;
+        state.total += payload.amount;
+    }
+}
+
+async fn grant_with(
+    pool: &Pool,
+    role: &Role,
+    bc: &BoundedContext,
+    level: AccessLevel,
+    scope: Option<&str>,
+    capabilities: &[&str],
+) {
+    let mapping = RoleAccessMapping {
+        role: role.clone(),
+        bounded_context: bc.clone(),
+        level,
+        can_read_sensitive: false,
+        scope: scope.map(str::to_string),
+        capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
+        delegable: Default::default(),
+        status: RoleStatus::Active,
+        created_at: test_now(),
+        revoked_at: None,
+    };
+    skilj_core::db::insert_role_access_mapping(pool, &mapping)
+        .await
+        .expect("insert federation test role mapping");
+}
+
+/// Regression test verifying `_entities` fails closed on both stored and
+/// dispatcher `requires_capability` and `owner_tag_key` after runtime
+/// `registerProjection` tightening.
+#[test]
+fn entities_enforce_stored_projection_protections_after_register_projection() {
+    runtime().block_on(async {
+        let Some(deployment) = deployment().await else {
+            return;
+        };
+        let pool = skilj_core::db::connect(&deployment.database_url)
+            .await
+            .unwrap();
+        let bc_name = unique_name("fedprot");
+        let admin_subject = unique_name("fedadmin");
+        let admin = insert_role(&pool, &admin_subject).await;
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+        grant(&pool, &admin, &bc, AccessLevel::Admin).await;
+
+        let company_a_role = insert_role(&pool, &unique_name("feda")).await;
+        let company_b_role = insert_role(&pool, &unique_name("fedb")).await;
+        let stored_cap_a_role = insert_role(&pool, &unique_name("fedsca")).await;
+        let stored_only_role = insert_role(&pool, &unique_name("fedso")).await;
+        let disp_only_role = insert_role(&pool, &unique_name("feddo")).await;
+        let both_a_role = insert_role(&pool, &unique_name("fedba")).await;
+        let both_b_role = insert_role(&pool, &unique_name("fedbb")).await;
+
+        grant_with(
+            &pool,
+            &company_a_role,
+            &bc,
+            AccessLevel::Read,
+            Some("company-a"),
+            &[],
+        )
+        .await;
+        grant_with(
+            &pool,
+            &company_b_role,
+            &bc,
+            AccessLevel::Read,
+            Some("company-b"),
+            &[],
+        )
+        .await;
+        grant_with(
+            &pool,
+            &stored_cap_a_role,
+            &bc,
+            AccessLevel::Read,
+            Some("company-a"),
+            &["stored_cap"],
+        )
+        .await;
+        grant_with(
+            &pool,
+            &stored_only_role,
+            &bc,
+            AccessLevel::Read,
+            None,
+            &["stored_cap"],
+        )
+        .await;
+        grant_with(
+            &pool,
+            &disp_only_role,
+            &bc,
+            AccessLevel::Read,
+            None,
+            &["disp_cap"],
+        )
+        .await;
+        grant_with(
+            &pool,
+            &both_a_role,
+            &bc,
+            AccessLevel::Read,
+            Some("company-a"),
+            &["stored_cap", "disp_cap"],
+        )
+        .await;
+        grant_with(
+            &pool,
+            &both_b_role,
+            &bc,
+            AccessLevel::Read,
+            Some("company-b"),
+            &["stored_cap", "disp_cap"],
+        )
+        .await;
+
+        let (skilj, _) = Skilj::builder(deployment.database_url.clone())
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(4))
+            .identity_provider(IdpConfig::new(
+                deployment.jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .reconciliation_role(admin_subject)
+            .bounded_context(bc_name.clone())
+            .event_type::<FedTaggedDeposit>()
+            .command_type::<FedDepositMoney>()
+            .projection::<FedPlainBalance>()
+            .projection::<FedDualBalance>()
+            .graphql_federation(FederationOptions::new().prefix("prot").publish(&bc_name))
+            .build()
+            .await
+            .unwrap();
+        let router = skilj.graphql_router().await.unwrap();
+
+        let admin_jwt = sign_jwt(&admin.external_subject);
+        let company_a_jwt = sign_jwt(&company_a_role.external_subject);
+        let company_b_jwt = sign_jwt(&company_b_role.external_subject);
+        let stored_cap_a_jwt = sign_jwt(&stored_cap_a_role.external_subject);
+        let stored_only_jwt = sign_jwt(&stored_only_role.external_subject);
+        let disp_only_jwt = sign_jwt(&disp_only_role.external_subject);
+        let both_a_jwt = sign_jwt(&both_a_role.external_subject);
+        let both_b_jwt = sign_jwt(&both_b_role.external_subject);
+
+        let submit = "mutation($bc: String!, $payload: String!) { \
+            protSubmitCommand(boundedContext: $bc, commandTypeName: \"FedDepositMoney\", \
+                payload: $payload) { accepted } }";
+        let reg_mutation = "mutation($bc: String!, $name: String!, $schema: String!, $cap: String, $owner: String) { \
+            protRegisterProjection(boundedContext: $bc, name: $name, schema: $schema, \
+                consumedEventTypes: [\"FedTaggedDeposit\"], sync: true, \
+                requiresCapability: $cap, ownerTagKey: $owner) { outcome } }";
+
+        // Pre-tightening event leaves acct-pre with owner = NULL.
+        let resp = graphql(
+            &router,
+            Some(&admin_jwt),
+            submit,
+            json!({
+                "bc": bc_name,
+                "payload": json!({ "company_id": "company-a", "account": "acct-pre", "amount": 10 }).to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp["data"]["protSubmitCommand"]["accepted"], json!(true), "{resp}");
+
+        let plain_schema = skilj_core::db::get_projection(&pool, &bc_name, "FedPlainBalance")
+            .await
+            .unwrap()
+            .unwrap()
+            .schema;
+        let dual_schema = skilj_core::db::get_projection(&pool, &bc_name, "FedDualBalance")
+            .await
+            .unwrap()
+            .unwrap()
+            .schema;
+
+        // Tighten ownerTagKey on FedPlainBalance via runtime mutation.
+        let resp = graphql(
+            &router,
+            Some(&admin_jwt),
+            reg_mutation,
+            json!({
+                "bc": bc_name,
+                "name": "FedPlainBalance",
+                "schema": plain_schema,
+                "cap": Value::Null,
+                "owner": "company",
+            }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "{resp}");
+        assert_eq!(
+            resp["data"]["protRegisterProjection"]["outcome"],
+            "RECONCILED_TRIVIALLY"
+        );
+
+        let resp = graphql(
+            &router,
+            Some(&admin_jwt),
+            submit,
+            json!({
+                "bc": bc_name,
+                "payload": json!({ "company_id": "company-a", "account": "acct-a", "amount": 25 }).to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(resp["data"]["protSubmitCommand"]["accepted"], json!(true), "{resp}");
+
+        let plain_type = format!("Prot{bc_name}_FedPlainBalance");
+        let plain_query = format!(
+            "query($representations: [_Any!]!) {{ _entities(representations: $representations) \
+             {{ __typename ... on {plain_type} {{ projectionKey total }} }} }}"
+        );
+
+        let ok = graphql(
+            &router,
+            Some(&company_a_jwt),
+            &plain_query,
+            json!({ "representations": [{ "__typename": plain_type, "projectionKey": "acct-a" }] }),
+        )
+        .await;
+        assert!(ok.get("errors").is_none(), "{ok}");
+        assert_eq!(ok["data"]["_entities"][0]["total"], 25);
+
+        let wrong_owner = graphql(
+            &router,
+            Some(&company_b_jwt),
+            &plain_query,
+            json!({ "representations": [{ "__typename": plain_type, "projectionKey": "acct-a" }] }),
+        )
+        .await;
+        assert_eq!(
+            wrong_owner["errors"][0]["extensions"]["code"],
+            json!("grant_scope_mismatch"),
+            "{wrong_owner}"
+        );
+
+        let untagged = graphql(
+            &router,
+            Some(&company_a_jwt),
+            &plain_query,
+            json!({ "representations": [{ "__typename": plain_type, "projectionKey": "acct-pre" }] }),
+        )
+        .await;
+        assert_eq!(
+            untagged["errors"][0]["extensions"]["code"],
+            json!("grant_scope_mismatch"),
+            "{untagged}"
+        );
+
+        // Now also tighten requiresCapability on FedPlainBalance.
+        let resp = graphql(
+            &router,
+            Some(&admin_jwt),
+            reg_mutation,
+            json!({
+                "bc": bc_name,
+                "name": "FedPlainBalance",
+                "schema": plain_schema,
+                "cap": "stored_cap",
+                "owner": "company",
+            }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "{resp}");
+
+        let denied = graphql(
+            &router,
+            Some(&company_a_jwt),
+            &plain_query,
+            json!({ "representations": [{ "__typename": plain_type, "projectionKey": "acct-a" }] }),
+        )
+        .await;
+        assert!(denied["data"].is_null(), "{denied}");
+        let denied_code = denied["errors"][0]["extensions"]["code"].as_str();
+        assert!(
+            matches!(denied_code, Some("Projection_not_found" | "Projection type_not_found")),
+            "expected not-found refusal on _entities without stored capability, got {denied}"
+        );
+
+        let ok = graphql(
+            &router,
+            Some(&stored_cap_a_jwt),
+            &plain_query,
+            json!({ "representations": [{ "__typename": plain_type, "projectionKey": "acct-a" }] }),
+        )
+        .await;
+        assert!(ok.get("errors").is_none(), "{ok}");
+        assert_eq!(ok["data"]["_entities"][0]["total"], 25);
+
+        // Conflicting stored_cap with dispatcher disp_cap and owner_tag_key=None
+        // in DB while dispatcher declares owner_tag_key="company".
+        let resp = graphql(
+            &router,
+            Some(&admin_jwt),
+            reg_mutation,
+            json!({
+                "bc": bc_name,
+                "name": "FedDualBalance",
+                "schema": dual_schema,
+                "cap": "stored_cap",
+                "owner": Value::Null,
+            }),
+        )
+        .await;
+        assert!(resp.get("errors").is_none(), "{resp}");
+
+        let dual_type = format!("Prot{bc_name}_FedDualBalance");
+        let dual_query = format!(
+            "query($representations: [_Any!]!) {{ _entities(representations: $representations) \
+             {{ __typename ... on {dual_type} {{ projectionKey total }} }} }}"
+        );
+
+        for (label, jwt) in [
+            ("stored_only", &stored_only_jwt),
+            ("disp_only", &disp_only_jwt),
+        ] {
+            let resp = graphql(
+                &router,
+                Some(jwt),
+                &dual_query,
+                json!({ "representations": [{ "__typename": dual_type, "projectionKey": "acct-a" }] }),
+            )
+            .await;
+            assert!(
+                resp["data"].is_null() && resp.get("errors").is_some(),
+                "{label} must fail on _entities: {resp}"
+            );
+        }
+
+        let wrong_dual_owner = graphql(
+            &router,
+            Some(&both_b_jwt),
+            &dual_query,
+            json!({ "representations": [{ "__typename": dual_type, "projectionKey": "acct-a" }] }),
+        )
+        .await;
+        assert_eq!(
+            wrong_dual_owner["errors"][0]["extensions"]["code"],
+            json!("grant_scope_mismatch"),
+            "{wrong_dual_owner}"
+        );
+
+        let ok_dual = graphql(
+            &router,
+            Some(&both_a_jwt),
+            &dual_query,
+            json!({ "representations": [{ "__typename": dual_type, "projectionKey": "acct-a" }] }),
+        )
+        .await;
+        assert!(ok_dual.get("errors").is_none(), "{ok_dual}");
+        assert_eq!(ok_dual["data"]["_entities"][0]["total"], 25);
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+    });
+}

@@ -29,6 +29,7 @@ poll_once
 private_fields
 blob_fields
 reconciliation_role
+requires_capability
 requires_role
 requiring_target_tags
 run_until_with_retry
@@ -89,6 +90,7 @@ events_read
 expires_at
 field_type
 old_email
+projection_state
 role_access_mappings
 scheduled_at
 state_change

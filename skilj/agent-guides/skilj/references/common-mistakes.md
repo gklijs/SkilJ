@@ -81,11 +81,15 @@ When the stored registration is a valid evolution of the one this
 process declares, startup keeps the stored one and lists the type in
 `ReconciliationReport::kept_newer` instead of failing. The explicit
 `registerEventType`/`registerCommandType` mutations still refuse it.
-Likewise startup never *removes* a sensitive field, private field or
-owner tag key the stored registration has (reported in
-`ReconciliationReport::kept_protections`): deleting one from your type
-and redeploying does not turn it off - that takes the explicit
-registration mutation.
+Likewise startup never *removes* a sensitive field, private field, owner
+tag key, or a projection's `requires_capability` that the stored
+registration has (reported in `ReconciliationReport::kept_protections`):
+deleting one from your type and redeploying does not turn it off - that
+takes the explicit registration mutation. When you add `ownerTagKey` to
+an existing projection at runtime through a trivial `registerProjection`
+call, only future folds stamp `owner`; pre-existing `projection_state`
+rows keep `owner = NULL`, so scoped readers fail closed on those
+instances until you run `rebuildProjection`.
 
 **`TagMappingKeyDropped`** (`tag_mapping_key_dropped`) - re-registering with a `tag_mappings()` that
 drops a `key` an earlier registration already used. A tag key, once

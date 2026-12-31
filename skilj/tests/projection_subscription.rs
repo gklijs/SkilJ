@@ -1398,3 +1398,344 @@ fn revoking_a_mapping_after_access_check_before_stream_loop_closes_projection_up
         skilj.shutdown(Duration::from_secs(5)).await;
     });
 }
+
+// --- runtime registerProjection tightening closes open subscriptions ---
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct SubTaggedDepositPayload {
+    company_id: String,
+    amount: i64,
+}
+
+struct SubTaggedDeposit;
+
+impl EventType for SubTaggedDeposit {
+    type Payload = SubTaggedDepositPayload;
+    const NAME: &'static str = "SubTaggedDeposit";
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping {
+            key: "company".to_string(),
+            field: "company_id".to_string(),
+            blind: false,
+        }]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("company")
+    }
+}
+
+enum SubTaggedEvent {
+    SubTaggedDeposit(SubTaggedDepositPayload),
+}
+
+impl BoundedContextEvent for SubTaggedEvent {
+    fn try_from_event(event: &Event) -> Option<Result<Self, serde_json::Error>> {
+        match event.event_type.name.as_str() {
+            "SubTaggedDeposit" => {
+                Some(serde_json::from_str(&event.payload).map(SubTaggedEvent::SubTaggedDeposit))
+            }
+            _ => None,
+        }
+    }
+}
+
+struct SubDepositTagged;
+
+impl CommandType for SubDepositTagged {
+    type Payload = SubTaggedDepositPayload;
+    type Event = SubTaggedEvent;
+    const NAME: &'static str = "SubDepositTagged";
+    fn decide(payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Accepted {
+            events: vec![EventSpec {
+                event_type: "SubTaggedDeposit".to_string(),
+                payload: json!({
+                    "company_id": payload.company_id,
+                    "amount": payload.amount,
+                }),
+            }],
+        }
+    }
+}
+
+struct OpenBalance;
+
+impl Projection for OpenBalance {
+    type State = AccountBalanceState;
+    type Event = SubTaggedEvent;
+    const NAME: &'static str = "OpenBalance";
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["SubTaggedDeposit"]
+    }
+    fn sync() -> bool {
+        true
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        let SubTaggedEvent::SubTaggedDeposit(payload) = event;
+        state.total += payload.amount;
+        state.last_deposit = LastDeposit {
+            amount: payload.amount,
+        };
+    }
+}
+
+struct OwnerTightenedBalance;
+
+impl Projection for OwnerTightenedBalance {
+    type State = AccountBalanceState;
+    type Event = SubTaggedEvent;
+    const NAME: &'static str = "OwnerTightenedBalance";
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["SubTaggedDeposit"]
+    }
+    fn sync() -> bool {
+        true
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        let SubTaggedEvent::SubTaggedDeposit(payload) = event;
+        state.total += payload.amount;
+        state.last_deposit = LastDeposit {
+            amount: payload.amount,
+        };
+    }
+}
+
+/// Regression test verifying that open `projectionUpdates` subscriptions fail
+/// closed on subsequent pushes after runtime `registerProjection` adds either
+/// `requiresCapability` or `ownerTagKey`.
+#[test]
+fn projection_updates_closes_on_subsequent_push_after_runtime_register_projection_tightening() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let database_url = test_database_url().await.unwrap();
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+        let fixture = setup(pool.clone(), unique_name("subprot")).await;
+        grant_reader(&fixture).await;
+
+        let scoped_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: unique_name("scoped_reader"),
+            name: "ScopedReader".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &scoped_role)
+            .await
+            .unwrap();
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: scoped_role.clone(),
+                bounded_context: BoundedContext {
+                    name: fixture.bc_name.clone(),
+                    status: BoundedContextStatus::Active,
+                    created_at: test_now(),
+                    created_by: ContextCreator::SystemCreator,
+                    template: None,
+                },
+                level: AccessLevel::Read,
+                can_read_sensitive: false,
+                scope: Some("company-a".to_string()),
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let (skilj, report) = Skilj::builder(database_url)
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(fixture.bc_name.clone())
+            .event_type::<SubTaggedDeposit>()
+            .command_type::<SubDepositTagged>()
+            .projection::<OpenBalance>()
+            .projection::<OwnerTightenedBalance>()
+            .reconciliation_role(fixture.admin_subject.clone())
+            .build()
+            .await
+            .unwrap();
+        assert_eq!(report.skipped_no_access, Vec::<String>::new());
+
+        let admin_jwt = sign_jwt(&fixture.admin_role.external_subject);
+        let reader_jwt = sign_jwt(&fixture.reader_role.external_subject);
+        let scoped_jwt = sign_jwt(&scoped_role.external_subject);
+
+        let router = skilj.graphql_router().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("failed to bind an ephemeral port for the GraphQL test listener");
+        let addr = listener.local_addr().unwrap();
+        let serve_router = router.clone();
+        tokio::spawn(async move {
+            axum::serve(listener, serve_router)
+                .await
+                .expect("the GraphQL test listener stopped unexpectedly");
+        });
+
+        let open_type =
+            skilj_graphql::projection_types::graphql_type_name(&fixture.bc_name, "OpenBalance");
+        let owner_type = skilj_graphql::projection_types::graphql_type_name(
+            &fixture.bc_name,
+            "OwnerTightenedBalance",
+        );
+        let open_sub = format!(
+            "subscription($bc: String!) {{ \
+                projectionUpdates(boundedContext: $bc, name: \"OpenBalance\") {{ \
+                    ... on {open_type} {{ total }} \
+                }} \
+            }}"
+        );
+        let owner_sub = format!(
+            "subscription($bc: String!) {{ \
+                projectionUpdates(boundedContext: $bc, name: \"OwnerTightenedBalance\") {{ \
+                    ... on {owner_type} {{ total }} \
+                }} \
+            }}"
+        );
+        let deposit_cmd =
+            "mutation($bc: String!, $payload: String!) { \
+                submitCommand(boundedContext: $bc, commandTypeName: \"SubDepositTagged\", payload: $payload) { \
+                    accepted \
+                } \
+            }";
+        let reg_mutation =
+            "mutation($bc: String!, $name: String!, $schema: String!, $cap: String, $owner: String) { \
+                registerProjection(boundedContext: $bc, name: $name, schema: $schema, \
+                    consumedEventTypes: [\"SubTaggedDeposit\"], sync: true, \
+                    requiresCapability: $cap, ownerTagKey: $owner) { \
+                    outcome \
+                } \
+            }";
+
+        // Subcase 1: open subscription closes after runtime requiresCapability tightening.
+        let mut ws_cap = subscribe(
+            addr,
+            &reader_jwt,
+            &open_sub,
+            json!({ "bc": fixture.bc_name }),
+        )
+        .await;
+        let initial = ws_recv_json(&mut ws_cap).await;
+        assert_eq!(initial["type"], "next", "{initial}");
+        assert_eq!(initial["payload"]["data"]["projectionUpdates"]["total"], 0);
+
+        let open_schema = skilj_core::db::get_projection(&pool, &fixture.bc_name, "OpenBalance")
+            .await
+            .unwrap()
+            .unwrap()
+            .schema;
+        let reg = graphql_request(
+            &router,
+            Some(&admin_jwt),
+            reg_mutation,
+            json!({
+                "bc": fixture.bc_name,
+                "name": "OpenBalance",
+                "schema": open_schema,
+                "cap": "audit",
+                "owner": serde_json::Value::Null,
+            }),
+        )
+        .await;
+        assert!(reg.get("errors").is_none(), "{reg:?}");
+        assert_eq!(
+            reg["data"]["registerProjection"]["outcome"],
+            "RECONCILED_TRIVIALLY"
+        );
+
+        // Subcase 2: open subscription for a scoped reader closes after runtime
+        // ownerTagKey tightening when a mismatched-company event arrives.
+        let mut ws_owner = subscribe(
+            addr,
+            &scoped_jwt,
+            &owner_sub,
+            json!({ "bc": fixture.bc_name }),
+        )
+        .await;
+        let initial_owner = ws_recv_json(&mut ws_owner).await;
+        assert_eq!(initial_owner["type"], "next", "{initial_owner}");
+        assert_eq!(
+            initial_owner["payload"]["data"]["projectionUpdates"]["total"],
+            0
+        );
+
+        let owner_schema =
+            skilj_core::db::get_projection(&pool, &fixture.bc_name, "OwnerTightenedBalance")
+                .await
+                .unwrap()
+                .unwrap()
+                .schema;
+        let reg = graphql_request(
+            &router,
+            Some(&admin_jwt),
+            reg_mutation,
+            json!({
+                "bc": fixture.bc_name,
+                "name": "OwnerTightenedBalance",
+                "schema": owner_schema,
+                "cap": serde_json::Value::Null,
+                "owner": "company",
+            }),
+        )
+        .await;
+        assert!(reg.get("errors").is_none(), "{reg:?}");
+        assert_eq!(
+            reg["data"]["registerProjection"]["outcome"],
+            "RECONCILED_TRIVIALLY"
+        );
+
+        let response = graphql_request(
+            &router,
+            Some(&admin_jwt),
+            deposit_cmd,
+            json!({
+                "bc": fixture.bc_name,
+                "payload": json!({ "company_id": "company-b", "amount": 10 }).to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response["data"]["submitCommand"]["accepted"], true, "{response:?}");
+
+        let closing_cap = ws_recv_json(&mut ws_cap).await;
+        assert_eq!(closing_cap["id"], "1", "{closing_cap}");
+        assert_eq!(closing_cap["type"], "next", "{closing_cap}");
+        assert_eq!(
+            closing_cap["payload"]["errors"][0]["extensions"]["code"],
+            "Projection_not_found",
+            "{closing_cap}"
+        );
+        let complete_cap = ws_recv_json(&mut ws_cap).await;
+        assert_eq!(complete_cap["id"], "1", "{complete_cap}");
+        assert_eq!(complete_cap["type"], "complete", "{complete_cap}");
+
+        let closing_owner = ws_recv_json(&mut ws_owner).await;
+        assert_eq!(closing_owner["id"], "1", "{closing_owner}");
+        assert_eq!(closing_owner["type"], "next", "{closing_owner}");
+        assert_eq!(
+            closing_owner["payload"]["errors"][0]["extensions"]["code"],
+            "grant_scope_mismatch",
+            "{closing_owner}"
+        );
+        let complete_owner = ws_recv_json(&mut ws_owner).await;
+        assert_eq!(complete_owner["id"], "1", "{complete_owner}");
+        assert_eq!(complete_owner["type"], "complete", "{complete_owner}");
+
+        drop(ws_cap);
+        drop(ws_owner);
+        skilj.shutdown(Duration::from_secs(5)).await;
+    });
+}

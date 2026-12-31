@@ -268,6 +268,93 @@ pub(crate) fn decide_command_type(
     }
 }
 
+/// The protections a type's registration declares, with any the stored
+/// registration has and `ours` lacks added back - docs/architecture.md
+/// §102: startup never weakens a type. A sensitive or private field
+/// counts as present when `ours` declares any entry for the same field
+/// path (a changed declaration is a change, not a removal); the owner tag
+/// key when `ours` names one at all. Returns whether anything was added.
+pub(crate) fn keep_stored_protections(
+    ours_sensitive: &[skilj_core::shared::SensitiveField],
+    ours_private: &[skilj_core::shared::PrivateField],
+    ours_owner_tag_key: &Option<String>,
+    stored_sensitive: &[skilj_core::shared::SensitiveField],
+    stored_private: &[skilj_core::shared::PrivateField],
+    stored_owner_tag_key: &Option<String>,
+) -> (
+    Vec<skilj_core::shared::SensitiveField>,
+    Vec<skilj_core::shared::PrivateField>,
+    Option<String>,
+    bool,
+) {
+    let mut sensitive = ours_sensitive.to_vec();
+    for kept in stored_sensitive {
+        if !sensitive.iter().any(|s| s.field == kept.field) {
+            sensitive.push(kept.clone());
+        }
+    }
+    let mut private = ours_private.to_vec();
+    for kept in stored_private {
+        if !private.iter().any(|p| p.field == kept.field) {
+            private.push(kept.clone());
+        }
+    }
+    let owner_tag_key = ours_owner_tag_key
+        .clone()
+        .or_else(|| stored_owner_tag_key.clone());
+    let added = sensitive.len() != ours_sensitive.len()
+        || private.len() != ours_private.len()
+        || owner_tag_key != *ours_owner_tag_key;
+    (sensitive, private, owner_tag_key, added)
+}
+
+/// The protections a projection declares, with any stored
+/// `requires_capability` or `owner_tag_key` that `ours` omits preserved
+/// (docs/architecture.md §102). An explicit different value in `ours`
+/// replaces the stored value. Returns whether anything was kept.
+pub(crate) fn keep_stored_projection_protections(
+    ours_requires_capability: Option<&str>,
+    ours_owner_tag_key: Option<&str>,
+    stored_requires_capability: Option<&str>,
+    stored_owner_tag_key: Option<&str>,
+) -> (Option<String>, Option<String>, bool) {
+    let requires_capability = ours_requires_capability
+        .or(stored_requires_capability)
+        .map(str::to_owned);
+    let owner_tag_key = ours_owner_tag_key
+        .or(stored_owner_tag_key)
+        .map(str::to_owned);
+    let kept = (ours_requires_capability.is_none() && stored_requires_capability.is_some())
+        || (ours_owner_tag_key.is_none() && stored_owner_tag_key.is_some());
+    (requires_capability, owner_tag_key, kept)
+}
+
+/// This process's blob fields plus any stored one with a subject it doesn't
+/// declare. Startup never weakens a protection (docs/architecture.md §102):
+/// dropping it would store new bytes in plaintext.
+pub(crate) fn keep_stored_blob_subjects(
+    ours: &[skilj_core::blob::BlobField],
+    stored: Option<&[skilj_core::blob::BlobField]>,
+) -> Vec<skilj_core::blob::BlobField> {
+    let mut kept = ours.to_vec();
+    for field in stored.unwrap_or_default() {
+        if field.subject_key.is_some() && !kept.iter().any(|f| f.field == field.field) {
+            kept.push(field.clone());
+        }
+    }
+    kept
+}
+
+/// `registered`, `unchanged` or `updated`: what registering `new` does to
+/// the stored `existing`.
+pub(crate) fn registration_outcome<T: PartialEq>(existing: Option<&T>, new: &T) -> &'static str {
+    match existing {
+        None => "registered",
+        Some(existing) if existing == new => "unchanged",
+        Some(_) => "updated",
+    }
+}
+
 /// docs/architecture.md §103: §101 for projections - whether a refused
 /// projection is only older than the stored one: refused as a narrowing,
 /// with a stored state schema that is a compatible evolution of ours.

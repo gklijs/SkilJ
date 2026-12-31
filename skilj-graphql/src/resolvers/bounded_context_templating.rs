@@ -220,6 +220,17 @@ async fn apply_template_registrations(
         .await
         .map_err(to_graphql_error)?;
 
+        // Backfill only: existing tenant projection protections are left
+        // untouched, matching command_approval_policies above (docs/architecture.md §102).
+        let effective_requires_capability = existing
+            .as_ref()
+            .and_then(|p| p.requires_capability.clone())
+            .or_else(|| source.requires_capability.clone());
+        let effective_owner_tag_key = existing
+            .as_ref()
+            .and_then(|p| p.owner_tag_key.clone())
+            .or_else(|| source.owner_tag_key.clone());
+
         let tenant_events =
             skilj_core::db::witness_events_of_types(pool, &tenant.name, &consumed_event_types)
                 .await
@@ -231,12 +242,13 @@ async fn apply_template_registrations(
             source.schema.clone(),
             consumed_event_types,
             source.sync,
-            source.requires_capability.clone(),
+            effective_requires_capability.clone(),
             existing.as_ref(),
             staged.as_ref(),
             &tenant_events,
         )
-        .map_err(to_graphql_error)?;
+        .map_err(to_graphql_error)?
+        .with_owner_tag_key(effective_owner_tag_key.clone());
 
         match registration {
             ProjectionRegistration::Created {
@@ -263,7 +275,15 @@ async fn apply_template_registrations(
                     pool,
                     &tenant.name,
                     &source.name,
-                    source.requires_capability.as_deref(),
+                    effective_requires_capability.as_deref(),
+                )
+                .await
+                .map_err(to_graphql_error)?;
+                skilj_core::db::set_projection_owner_tag_key(
+                    pool,
+                    &tenant.name,
+                    &source.name,
+                    effective_owner_tag_key.as_deref(),
                 )
                 .await
                 .map_err(to_graphql_error)?;

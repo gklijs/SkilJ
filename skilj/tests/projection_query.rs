@@ -2862,3 +2862,771 @@ fn capability_mutations_and_reads_end_to_end() {
         assert_unknown_field(&response, "capabilityHistory");
     });
 }
+
+// --- runtime registerProjection protection tightening regression test ---
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct TaggedDepositPayload {
+    company_id: String,
+    account_id: String,
+    amount: i64,
+}
+
+struct TaggedDeposit;
+
+impl EventType for TaggedDeposit {
+    type Payload = TaggedDepositPayload;
+    const NAME: &'static str = "TaggedDeposit";
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping {
+            key: "company".to_string(),
+            field: "company_id".to_string(),
+            blind: false,
+        }]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("company")
+    }
+}
+
+enum TaggedBankingEvent {
+    TaggedDeposit(TaggedDepositPayload),
+}
+
+impl BoundedContextEvent for TaggedBankingEvent {
+    fn try_from_event(event: &Event) -> Option<Result<Self, serde_json::Error>> {
+        match event.event_type.name.as_str() {
+            "TaggedDeposit" => {
+                Some(serde_json::from_str(&event.payload).map(TaggedBankingEvent::TaggedDeposit))
+            }
+            _ => None,
+        }
+    }
+}
+
+struct DepositTagged;
+
+impl CommandType for DepositTagged {
+    type Payload = TaggedDepositPayload;
+    type Event = TaggedBankingEvent;
+    const NAME: &'static str = "DepositTagged";
+    fn decide(payload: &Self::Payload, _matching_events: &[Self::Event]) -> CommandDecision {
+        CommandDecision::Accepted {
+            events: vec![EventSpec {
+                event_type: "TaggedDeposit".to_string(),
+                payload: serde_json::json!({
+                    "company_id": payload.company_id,
+                    "account_id": payload.account_id,
+                    "amount": payload.amount,
+                }),
+            }],
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+struct TaggedBalanceState {
+    total: i64,
+}
+
+fn fold_tagged_deposit(state: &mut TaggedBalanceState, event: &TaggedBankingEvent) {
+    let TaggedBankingEvent::TaggedDeposit(payload) = event;
+    state.total += payload.amount;
+}
+
+fn tagged_deposit_keys(event: &TaggedBankingEvent) -> Vec<String> {
+    let TaggedBankingEvent::TaggedDeposit(payload) = event;
+    vec![payload.account_id.clone()]
+}
+
+struct PlainTaggedBalance;
+
+impl Projection for PlainTaggedBalance {
+    type State = TaggedBalanceState;
+    type Event = TaggedBankingEvent;
+    const NAME: &'static str = "PlainTaggedBalance";
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["TaggedDeposit"]
+    }
+    fn sync() -> bool {
+        true
+    }
+    fn keys(event: &Self::Event) -> Vec<String> {
+        tagged_deposit_keys(event)
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        fold_tagged_deposit(state, event);
+    }
+}
+
+struct StagedCapBalance;
+
+impl Projection for StagedCapBalance {
+    type State = TaggedBalanceState;
+    type Event = TaggedBankingEvent;
+    const NAME: &'static str = "StagedCapBalance";
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["TaggedDeposit"]
+    }
+    fn sync() -> bool {
+        true
+    }
+    fn keys(event: &Self::Event) -> Vec<String> {
+        tagged_deposit_keys(event)
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        fold_tagged_deposit(state, event);
+    }
+}
+
+struct DispatcherCappedBalance;
+
+impl Projection for DispatcherCappedBalance {
+    type State = TaggedBalanceState;
+    type Event = TaggedBankingEvent;
+    const NAME: &'static str = "DispatcherCappedBalance";
+    const REQUIRES_CAPABILITY: Option<&'static str> = Some("support");
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["TaggedDeposit"]
+    }
+    fn sync() -> bool {
+        true
+    }
+    fn keys(event: &Self::Event) -> Vec<String> {
+        tagged_deposit_keys(event)
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        fold_tagged_deposit(state, event);
+    }
+}
+
+struct DualGatedBalance;
+
+impl Projection for DualGatedBalance {
+    type State = TaggedBalanceState;
+    type Event = TaggedBankingEvent;
+    const NAME: &'static str = "DualGatedBalance";
+    const REQUIRES_CAPABILITY: Option<&'static str> = Some("cap_b");
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["TaggedDeposit"]
+    }
+    fn sync() -> bool {
+        true
+    }
+    fn keys(event: &Self::Event) -> Vec<String> {
+        tagged_deposit_keys(event)
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        fold_tagged_deposit(state, event);
+    }
+}
+
+async fn insert_test_mapping(
+    pool: &skilj_core::db::Pool,
+    bc: &BoundedContext,
+    name: &str,
+    level: AccessLevel,
+    scope: Option<&str>,
+    capabilities: &[&str],
+) -> String {
+    let subject = unique_name(name);
+    let role = Role {
+        identity_subject_key: None,
+        id: generate_token_id(),
+        external_subject: subject.clone(),
+        name: name.to_string(),
+        superadmin: false,
+        status: RoleStatus::Active,
+        created_at: test_now(),
+        revoked_at: None,
+    };
+    skilj_core::db::insert_role(pool, &role)
+        .await
+        .expect("insert test role");
+    let mapping = RoleAccessMapping {
+        role,
+        bounded_context: bc.clone(),
+        level,
+        can_read_sensitive: false,
+        scope: scope.map(str::to_string),
+        capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
+        delegable: Default::default(),
+        status: RoleStatus::Active,
+        created_at: test_now(),
+        revoked_at: None,
+    };
+    skilj_core::db::insert_role_access_mapping(pool, &mapping)
+        .await
+        .expect("insert test role access mapping");
+    sign_jwt(&subject)
+}
+
+async fn register_projection_mutation(
+    router: &axum::Router,
+    admin_jwt: &str,
+    bc_name: &str,
+    name: &str,
+    schema: &str,
+    requires_capability: Option<&str>,
+    owner_tag_key: Option<&str>,
+) -> serde_json::Value {
+    let response = graphql_request(
+        router,
+        Some(admin_jwt),
+        "mutation($bc: String!, $name: String!, $schema: String!, $cap: String, $owner: String) { \
+            registerProjection(boundedContext: $bc, name: $name, schema: $schema, \
+                consumedEventTypes: [\"TaggedDeposit\"], sync: true, \
+                requiresCapability: $cap, ownerTagKey: $owner) { \
+                outcome \
+            } \
+        }",
+        json!({
+            "bc": bc_name,
+            "name": name,
+            "schema": schema,
+            "cap": requires_capability,
+            "owner": owner_tag_key,
+        }),
+    )
+    .await;
+    assert!(
+        response.get("errors").is_none(),
+        "registerProjection({name}) failed: {response:?}"
+    );
+    response
+}
+
+/// Regression test verifying that runtime `registerProjection` tightening is
+/// enforced on `projection`, `projectionSchema`, `SchemaRegistry` invalidation
+/// (including staged rebuilds), and sync event folding (`owner_tag_key`).
+#[test]
+fn runtime_register_projection_tightening_enforces_stored_protections_on_query_and_schema() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let database_url = test_database_url().await.unwrap();
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let admin_subject = unique_name("admin");
+        let admin_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: admin_subject.clone(),
+            name: "Admin".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        skilj_core::db::insert_role(&pool, &admin_role)
+            .await
+            .unwrap();
+
+        let bc_name = unique_name("projprot");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+        skilj_core::db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: admin_role.clone(),
+                bounded_context: bc.clone(),
+                level: AccessLevel::Admin,
+                can_read_sensitive: false,
+                scope: None,
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let (skilj, report) = Skilj::builder(database_url)
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(bc_name.clone())
+            .event_type::<TaggedDeposit>()
+            .command_type::<DepositTagged>()
+            .projection::<PlainTaggedBalance>()
+            .projection::<StagedCapBalance>()
+            .projection::<DispatcherCappedBalance>()
+            .projection::<DualGatedBalance>()
+            .reconciliation_role(admin_subject)
+            .build()
+            .await
+            .unwrap();
+        assert!(report.skipped_no_access.is_empty());
+
+        let admin_jwt = sign_jwt(&admin_role.external_subject);
+        let reader_jwt = insert_test_mapping(&pool, &bc, "reader", AccessLevel::Read, None, &[]).await;
+        let audit_jwt =
+            insert_test_mapping(&pool, &bc, "audit", AccessLevel::Read, None, &["audit"]).await;
+        let support_jwt =
+            insert_test_mapping(&pool, &bc, "support", AccessLevel::Read, None, &["support"]).await;
+        let cap_a_jwt =
+            insert_test_mapping(&pool, &bc, "cap_a", AccessLevel::Read, None, &["cap_a"]).await;
+        let cap_b_jwt =
+            insert_test_mapping(&pool, &bc, "cap_b", AccessLevel::Read, None, &["cap_b"]).await;
+        let both_caps_jwt = insert_test_mapping(
+            &pool,
+            &bc,
+            "both_caps",
+            AccessLevel::Read,
+            None,
+            &["cap_a", "cap_b"],
+        )
+        .await;
+        let company_a_jwt = insert_test_mapping(
+            &pool,
+            &bc,
+            "company_a",
+            AccessLevel::Read,
+            Some("company-a"),
+            &[],
+        )
+        .await;
+        let company_b_jwt = insert_test_mapping(
+            &pool,
+            &bc,
+            "company_b",
+            AccessLevel::Read,
+            Some("company-b"),
+            &[],
+        )
+        .await;
+
+        let router = skilj.graphql_router().await.unwrap();
+
+        let deposit_cmd =
+            "mutation($bc: String!, $payload: String!) { \
+                submitCommand(boundedContext: $bc, commandTypeName: \"DepositTagged\", payload: $payload) { \
+                    accepted rejectionReason \
+                } \
+            }";
+        let data_query = |proj: &str| {
+            let type_name = skilj_graphql::projection_types::graphql_type_name(&bc_name, proj);
+            format!(
+                "query($bc: String!, $name: String!, $key: String) {{ \
+                    projection(boundedContext: $bc, name: $name, key: $key) {{ \
+                        ... on {type_name} {{ total }} \
+                    }} \
+                }}"
+            )
+        };
+        let schema_query = "query($bc: String!, $name: String!) { \
+            projectionSchema(boundedContext: $bc, name: $name) { name schema } \
+        }";
+
+        // Produce a pre-tightening row whose owner column remains NULL.
+        let response = graphql_request(
+            &router,
+            Some(&admin_jwt),
+            deposit_cmd,
+            json!({
+                "bc": bc_name,
+                "payload": json!({ "company_id": "company-a", "account_id": "acct-pre", "amount": 10 }).to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response["data"]["submitCommand"]["accepted"], true, "{response:?}");
+
+        let plain_schema = skilj_core::db::get_projection(&pool, &bc_name, "PlainTaggedBalance")
+            .await
+            .unwrap()
+            .unwrap()
+            .schema;
+        let staged_schema = skilj_core::db::get_projection(&pool, &bc_name, "StagedCapBalance")
+            .await
+            .unwrap()
+            .unwrap()
+            .schema;
+        let disp_schema = skilj_core::db::get_projection(&pool, &bc_name, "DispatcherCappedBalance")
+            .await
+            .unwrap()
+            .unwrap()
+            .schema;
+        let dual_schema = skilj_core::db::get_projection(&pool, &bc_name, "DualGatedBalance")
+            .await
+            .unwrap()
+            .unwrap()
+            .schema;
+
+        // Subcase 1 (OP-2): tighten ownerTagKey via registerProjection, submit a
+        // command producing a tagged event, verify projection_state.owner is
+        // stamped in DB, matching scope succeeds, and mismatched scope and
+        // pre-tightening untagged row fail closed with grant_scope_mismatch.
+        let reg = register_projection_mutation(
+            &router,
+            &admin_jwt,
+            &bc_name,
+            "PlainTaggedBalance",
+            &plain_schema,
+            None,
+            Some("company"),
+        )
+        .await;
+        assert_eq!(
+            reg["data"]["registerProjection"]["outcome"],
+            "RECONCILED_TRIVIALLY"
+        );
+        let stored_plain = skilj_core::db::get_projection(&pool, &bc_name, "PlainTaggedBalance")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored_plain.owner_tag_key.as_deref(), Some("company"));
+
+        let response = graphql_request(
+            &router,
+            Some(&admin_jwt),
+            deposit_cmd,
+            json!({
+                "bc": bc_name,
+                "payload": json!({ "company_id": "company-a", "account_id": "acct-a", "amount": 25 }).to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(response["data"]["submitCommand"]["accepted"], true, "{response:?}");
+
+        let (_, owner_after) = skilj_core::db::get_projection_state_and_owner(
+            &pool,
+            &bc_name,
+            "PlainTaggedBalance",
+            "acct-a",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            owner_after.as_deref(),
+            Some("company-a"),
+            "sync fold must stamp projection_state.owner from stored owner_tag_key"
+        );
+
+        let plain_q = data_query("PlainTaggedBalance");
+        let ok_resp = graphql_request(
+            &router,
+            Some(&company_a_jwt),
+            &plain_q,
+            json!({ "bc": bc_name, "name": "PlainTaggedBalance", "key": "acct-a" }),
+        )
+        .await;
+        assert!(ok_resp.get("errors").is_none(), "{ok_resp:?}");
+        assert_eq!(ok_resp["data"]["projection"]["total"], 25);
+
+        let mismatch_resp = graphql_request(
+            &router,
+            Some(&company_b_jwt),
+            &plain_q,
+            json!({ "bc": bc_name, "name": "PlainTaggedBalance", "key": "acct-a" }),
+        )
+        .await;
+        assert_eq!(
+            mismatch_resp["errors"][0]["extensions"]["code"],
+            "grant_scope_mismatch",
+            "{mismatch_resp:?}"
+        );
+
+        let untagged_resp = graphql_request(
+            &router,
+            Some(&company_a_jwt),
+            &plain_q,
+            json!({ "bc": bc_name, "name": "PlainTaggedBalance", "key": "acct-pre" }),
+        )
+        .await;
+        assert_eq!(
+            untagged_resp["errors"][0]["extensions"]["code"],
+            "grant_scope_mismatch",
+            "{untagged_resp:?}"
+        );
+
+        // Subcase 2: trivial requiresCapability tightening enforces on both
+        // projection and projectionSchema.
+        let reg = register_projection_mutation(
+            &router,
+            &admin_jwt,
+            &bc_name,
+            "PlainTaggedBalance",
+            &plain_schema,
+            Some("audit"),
+            Some("company"),
+        )
+        .await;
+        assert_eq!(
+            reg["data"]["registerProjection"]["outcome"],
+            "RECONCILED_TRIVIALLY"
+        );
+
+        let denied_data = graphql_request(
+            &router,
+            Some(&reader_jwt),
+            &plain_q,
+            json!({ "bc": bc_name, "name": "PlainTaggedBalance", "key": "acct-a" }),
+        )
+        .await;
+        assert!(
+            denied_data.get("errors").is_some() && denied_data["data"]["projection"].is_null(),
+            "reader without stored capability must be rejected: {denied_data:?}"
+        );
+        let denied_schema = graphql_request(
+            &router,
+            Some(&reader_jwt),
+            schema_query,
+            json!({ "bc": bc_name, "name": "PlainTaggedBalance" }),
+        )
+        .await;
+        assert_eq!(
+            denied_schema["errors"][0]["extensions"]["code"],
+            "Projection_not_found",
+            "{denied_schema:?}"
+        );
+        let audit_data = graphql_request(
+            &router,
+            Some(&audit_jwt),
+            &plain_q,
+            json!({ "bc": bc_name, "name": "PlainTaggedBalance", "key": "acct-a" }),
+        )
+        .await;
+        assert!(audit_data.get("errors").is_none(), "{audit_data:?}");
+        assert_eq!(audit_data["data"]["projection"]["total"], 25);
+        let audit_schema = graphql_request(
+            &router,
+            Some(&audit_jwt),
+            schema_query,
+            json!({ "bc": bc_name, "name": "PlainTaggedBalance" }),
+        )
+        .await;
+        assert!(audit_schema.get("errors").is_none(), "{audit_schema:?}");
+        assert_eq!(
+            audit_schema["data"]["projectionSchema"]["name"],
+            "PlainTaggedBalance"
+        );
+
+        // Subcase 3: staged rebuild requiresCapability tightening enforces
+        // immediately on projection/projectionSchema and invalidates SchemaRegistry.
+        let mut staged_schema_json: serde_json::Value = serde_json::from_str(&staged_schema).unwrap();
+        staged_schema_json["properties"]["note"] = json!({ "type": "string" });
+        let reg = register_projection_mutation(
+            &router,
+            &admin_jwt,
+            &bc_name,
+            "StagedCapBalance",
+            &staged_schema_json.to_string(),
+            Some("audit"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            reg["data"]["registerProjection"]["outcome"],
+            "REBUILD_STAGED"
+        );
+        let staged_q = data_query("StagedCapBalance");
+        let staged_type =
+            skilj_graphql::projection_types::graphql_type_name(&bc_name, "StagedCapBalance");
+        let missing_q = staged_q.replace(&staged_type, "Nothing_there");
+        let missing_msg = graphql_request(
+            &router,
+            Some(&reader_jwt),
+            &missing_q,
+            json!({ "bc": bc_name, "name": "StagedCapBalance", "key": "acct-a" }),
+        )
+        .await["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let immediate_denied = graphql_request(
+            &router,
+            Some(&reader_jwt),
+            &staged_q,
+            json!({ "bc": bc_name, "name": "StagedCapBalance", "key": "acct-a" }),
+        )
+        .await;
+        assert!(
+            immediate_denied.get("errors").is_some()
+                && immediate_denied["data"]["projection"].is_null(),
+            "staged rebuild capability change must reject immediately: {immediate_denied:?}"
+        );
+        let denied_staged_schema = graphql_request(
+            &router,
+            Some(&reader_jwt),
+            schema_query,
+            json!({ "bc": bc_name, "name": "StagedCapBalance" }),
+        )
+        .await;
+        assert_eq!(
+            denied_staged_schema["errors"][0]["extensions"]["code"],
+            "Projection_not_found",
+            "{denied_staged_schema:?}"
+        );
+
+        let mut invalidated = false;
+        for _ in 0..40 {
+            let resp = graphql_request(
+                &router,
+                Some(&reader_jwt),
+                &staged_q,
+                json!({ "bc": bc_name, "name": "StagedCapBalance", "key": "acct-a" }),
+            )
+            .await;
+            if resp["errors"][0]["message"].as_str() == Some(missing_msg.as_str()) {
+                invalidated = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            invalidated,
+            "SchemaRegistry was not invalidated after staged rebuild changed requires_capability"
+        );
+
+        // Subcase 4: stored None with dispatcher Some("support") clears DB column
+        // while still enforcing the dispatcher's capability.
+        let reg = register_projection_mutation(
+            &router,
+            &admin_jwt,
+            &bc_name,
+            "DispatcherCappedBalance",
+            &disp_schema,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            reg["data"]["registerProjection"]["outcome"],
+            "RECONCILED_TRIVIALLY"
+        );
+        let stored_disp = skilj_core::db::get_projection(&pool, &bc_name, "DispatcherCappedBalance")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored_disp.requires_capability.is_none());
+        let disp_q = data_query("DispatcherCappedBalance");
+        // After Subcase 3 invalidated SchemaRegistry, reader_jwt has no
+        // admitted projections left, so Query.projection and the hidden type
+        // are removed from its per-caller schema. Verify both that rejection
+        // and a direct Projection_not_found refusal from fetch_projection_result
+        // using audit_jwt (which still has Query.projection in its schema).
+        let denied_disp = graphql_request(
+            &router,
+            Some(&reader_jwt),
+            &disp_q,
+            json!({ "bc": bc_name, "name": "DispatcherCappedBalance", "key": "acct-a" }),
+        )
+        .await;
+        assert!(
+            denied_disp.get("errors").is_some() && denied_disp["data"]["projection"].is_null(),
+            "{denied_disp:?}"
+        );
+        let audit_denied_disp = graphql_request(
+            &router,
+            Some(&audit_jwt),
+            "query($bc: String!, $name: String!, $key: String) { \
+                projection(boundedContext: $bc, name: $name, key: $key) { __typename } \
+            }",
+            json!({ "bc": bc_name, "name": "DispatcherCappedBalance", "key": "acct-a" }),
+        )
+        .await;
+        assert_eq!(
+            audit_denied_disp["errors"][0]["extensions"]["code"],
+            "Projection_not_found",
+            "{audit_denied_disp:?}"
+        );
+        let denied_disp_schema = graphql_request(
+            &router,
+            Some(&reader_jwt),
+            schema_query,
+            json!({ "bc": bc_name, "name": "DispatcherCappedBalance" }),
+        )
+        .await;
+        assert_eq!(
+            denied_disp_schema["errors"][0]["extensions"]["code"],
+            "Projection_not_found",
+            "{denied_disp_schema:?}"
+        );
+        let ok_disp = graphql_request(
+            &router,
+            Some(&support_jwt),
+            &disp_q,
+            json!({ "bc": bc_name, "name": "DispatcherCappedBalance", "key": "acct-a" }),
+        )
+        .await;
+        assert!(ok_disp.get("errors").is_none(), "{ok_disp:?}");
+
+        // Subcase 5: conflicting stored Some("cap_a") and dispatcher Some("cap_b")
+        // require holding both capabilities on projection and projectionSchema.
+        let reg = register_projection_mutation(
+            &router,
+            &admin_jwt,
+            &bc_name,
+            "DualGatedBalance",
+            &dual_schema,
+            Some("cap_a"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            reg["data"]["registerProjection"]["outcome"],
+            "RECONCILED_TRIVIALLY"
+        );
+        let dual_q = data_query("DualGatedBalance");
+        for (label, jwt) in [("cap_a_only", &cap_a_jwt), ("cap_b_only", &cap_b_jwt)] {
+            let resp = graphql_request(
+                &router,
+                Some(jwt),
+                &dual_q,
+                json!({ "bc": bc_name, "name": "DualGatedBalance", "key": "acct-a" }),
+            )
+            .await;
+            assert!(
+                resp.get("errors").is_some() && resp["data"]["projection"].is_null(),
+                "{label} must fail on projection: {resp:?}"
+            );
+            let schema_resp = graphql_request(
+                &router,
+                Some(jwt),
+                schema_query,
+                json!({ "bc": bc_name, "name": "DualGatedBalance" }),
+            )
+            .await;
+            assert_eq!(
+                schema_resp["errors"][0]["extensions"]["code"],
+                "Projection_not_found",
+                "{label} must fail on projectionSchema: {schema_resp:?}"
+            );
+        }
+        let both_resp = graphql_request(
+            &router,
+            Some(&both_caps_jwt),
+            &dual_q,
+            json!({ "bc": bc_name, "name": "DualGatedBalance", "key": "acct-a" }),
+        )
+        .await;
+        assert!(both_resp.get("errors").is_none(), "{both_resp:?}");
+        let both_schema = graphql_request(
+            &router,
+            Some(&both_caps_jwt),
+            schema_query,
+            json!({ "bc": bc_name, "name": "DualGatedBalance" }),
+        )
+        .await;
+        assert!(both_schema.get("errors").is_none(), "{both_schema:?}");
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+    });
+}

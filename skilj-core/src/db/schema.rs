@@ -3201,7 +3201,8 @@ pub async fn set_projection_owner_tag_key(
 ) -> crate::error::Result<()> {
     let schema = schema_ident(bounded_context);
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {schema}.projections SET owner_tag_key = $1 WHERE name = $2"
+        "UPDATE {schema}.projections SET owner_tag_key = $1 \
+         WHERE name = $2 AND owner_tag_key IS DISTINCT FROM $1"
     )))
     .bind(owner_tag_key)
     .bind(name)
@@ -3221,13 +3222,17 @@ pub async fn set_projection_requires_capability(
     requires_capability: Option<&str>,
 ) -> crate::error::Result<()> {
     let schema = schema_ident(bounded_context);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {schema}.projections SET requires_capability = $1 WHERE name = $2"
+    let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {schema}.projections SET requires_capability = $1 \
+         WHERE name = $2 AND requires_capability IS DISTINCT FROM $1"
     )))
     .bind(requires_capability)
     .bind(name)
     .execute(pool)
     .await?;
+    if done.rows_affected() > 0 {
+        notify_registration_changed(pool).await;
+    }
     Ok(())
 }
 

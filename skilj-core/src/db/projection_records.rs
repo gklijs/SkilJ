@@ -1231,6 +1231,7 @@ pub(super) struct LockedProjection {
     pub(super) caught_up_to: Option<i64>,
     pub(super) sync: bool,
     pub(super) live_fold_paused: bool,
+    pub(super) owner_tag_key: Option<String>,
 }
 
 fn paused_without_rebuild_check(
@@ -1255,9 +1256,9 @@ fn paused_without_rebuild_check(
 /// or `FOR NO KEY UPDATE` (`share = false`), returning `None` if the row does
 /// not exist.
 ///
-/// Statement 1 reads `(caught_up_to, sync, schema)` under the lock so
-/// PostgreSQL `READ COMMITTED` EvalPlanQual refreshes all three columns if the
-/// row was updated concurrently while waiting on the lock.
+/// Statement 1 reads `(caught_up_to, sync, schema, owner_tag_key)` under the
+/// lock so PostgreSQL `READ COMMITTED` EvalPlanQual refreshes all four columns
+/// if the row was updated concurrently while waiting on the lock.
 ///
 /// When `!dispatcher.live_fold_compatible(bounded_context, name)` and
 /// `dispatcher.state_schema(...)` is `Some(compiled)` differing from
@@ -1283,13 +1284,15 @@ pub(super) async fn lock_projection_and_check_paused(
     } else {
         "FOR NO KEY UPDATE"
     };
-    let row: Option<(Option<i64>, bool, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT caught_up_to, sync, schema FROM {schema}.projections WHERE name = $1 {lock_clause}"
-    )))
-    .bind(name)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some((caught_up_to, sync, live_schema)) = row else {
+    let row: Option<(Option<i64>, bool, String, Option<String>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT caught_up_to, sync, schema, owner_tag_key FROM {schema}.projections \
+             WHERE name = $1 {lock_clause}"
+        )))
+        .bind(name)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some((caught_up_to, sync, live_schema, owner_tag_key)) = row else {
         return Ok(None);
     };
     let live_fold_paused =
@@ -1308,6 +1311,7 @@ pub(super) async fn lock_projection_and_check_paused(
         caught_up_to,
         sync,
         live_fold_paused,
+        owner_tag_key,
     }))
 }
 
@@ -1347,23 +1351,23 @@ pub(super) async fn lock_projections_and_check_paused(
     } else {
         "FOR NO KEY UPDATE"
     };
-    let rows: Vec<(String, Option<i64>, bool, String)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT name, caught_up_to, sync, schema FROM {schema}.projections \
+    type LockedProjectionRow = (String, Option<i64>, bool, String, Option<String>);
+    let rows: Vec<LockedProjectionRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT name, caught_up_to, sync, schema, owner_tag_key FROM {schema}.projections \
              WHERE name = ANY($1) ORDER BY name {lock_clause}"
-        )))
-        .bind(names)
-        .fetch_all(&mut *conn)
-        .await?;
+    )))
+    .bind(names)
+    .fetch_all(&mut *conn)
+    .await?;
 
     let mut preliminary = Vec::with_capacity(rows.len());
     let mut needs_rebuild_check = Vec::new();
-    for (name, caught_up_to, sync, live_schema) in rows {
+    for (name, caught_up_to, sync, live_schema, owner_tag_key) in rows {
         let paused = paused_without_rebuild_check(dispatcher, bounded_context, &name, &live_schema);
         if paused.is_none() {
             needs_rebuild_check.push(name.clone());
         }
-        preliminary.push((name, caught_up_to, sync, paused));
+        preliminary.push((name, caught_up_to, sync, paused, owner_tag_key));
     }
 
     let rebuilding: std::collections::HashSet<String> = if needs_rebuild_check.is_empty() {
@@ -1379,7 +1383,7 @@ pub(super) async fn lock_projections_and_check_paused(
         found.into_iter().map(|(name,)| name).collect()
     };
 
-    for (name, caught_up_to, sync, paused) in preliminary {
+    for (name, caught_up_to, sync, paused, owner_tag_key) in preliminary {
         let live_fold_paused = paused.unwrap_or_else(|| rebuilding.contains(&name));
         locked.insert(
             name,
@@ -1387,6 +1391,7 @@ pub(super) async fn lock_projections_and_check_paused(
                 caught_up_to,
                 sync,
                 live_fold_paused,
+                owner_tag_key,
             },
         );
     }

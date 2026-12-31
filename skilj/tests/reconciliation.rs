@@ -1322,3 +1322,259 @@ fn a_projection_skipped_for_an_unregistered_event_type_is_logged() {
         assert_guided(&skipped[0], "skipped_no_access");
     });
 }
+
+// --- §102 projection protections retained across older startup reconciliation ---
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct TaggedAccountEventPayload {
+    company_id: String,
+    amount: i64,
+}
+
+struct TaggedAccountOpened;
+
+impl EventType for TaggedAccountOpened {
+    type Payload = TaggedAccountEventPayload;
+    const NAME: &'static str = "TaggedAccountOpened";
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping {
+            key: "company".to_string(),
+            field: "company_id".to_string(),
+            blind: false,
+        }]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("company")
+    }
+}
+
+struct TaggedAccountWithdrawn;
+
+impl EventType for TaggedAccountWithdrawn {
+    type Payload = TaggedAccountEventPayload;
+    const NAME: &'static str = "TaggedAccountWithdrawn";
+    fn tag_mappings() -> Vec<skilj_core::shared::TagMapping> {
+        vec![skilj_core::shared::TagMapping {
+            key: "company".to_string(),
+            field: "company_id".to_string(),
+            blind: false,
+        }]
+    }
+    fn owner_tag_key() -> Option<&'static str> {
+        Some("company")
+    }
+}
+
+enum ProtBankingEvent {
+    Opened(TaggedAccountEventPayload),
+    Withdrawn(TaggedAccountEventPayload),
+}
+
+impl BoundedContextEvent for ProtBankingEvent {
+    fn try_from_event(event: &Event) -> Option<Result<Self, serde_json::Error>> {
+        match event.event_type.name.as_str() {
+            "TaggedAccountOpened" => {
+                Some(serde_json::from_str(&event.payload).map(ProtBankingEvent::Opened))
+            }
+            "TaggedAccountWithdrawn" => {
+                Some(serde_json::from_str(&event.payload).map(ProtBankingEvent::Withdrawn))
+            }
+            _ => None,
+        }
+    }
+}
+
+struct ProtectedProjectionNewer;
+
+impl Projection for ProtectedProjectionNewer {
+    type State = AccountBalanceState;
+    type Event = ProtBankingEvent;
+    const NAME: &'static str = "ProtectedProjection";
+    const OWNER_TAG_KEY: Option<&'static str> = Some("company");
+    const REQUIRES_CAPABILITY: Option<&'static str> = Some("staff");
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["TaggedAccountOpened"]
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        if let ProtBankingEvent::Opened(p) = event {
+            state.balance += p.amount;
+        }
+    }
+}
+
+struct ProtectedProjectionOlder;
+
+impl Projection for ProtectedProjectionOlder {
+    type State = AccountBalanceState;
+    type Event = ProtBankingEvent;
+    const NAME: &'static str = "ProtectedProjection";
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["TaggedAccountOpened"]
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        if let ProtBankingEvent::Opened(p) = event {
+            state.balance += p.amount;
+        }
+    }
+}
+
+struct ProtectedRebuildProjectionNewer;
+
+impl Projection for ProtectedRebuildProjectionNewer {
+    type State = AccountBalanceState;
+    type Event = ProtBankingEvent;
+    const NAME: &'static str = "ProtectedRebuildProjection";
+    const OWNER_TAG_KEY: Option<&'static str> = Some("company");
+    const REQUIRES_CAPABILITY: Option<&'static str> = Some("audit");
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["TaggedAccountOpened"]
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        if let ProtBankingEvent::Opened(p) = event {
+            state.balance += p.amount;
+        }
+    }
+}
+
+struct ProtectedRebuildProjectionOlder;
+
+impl Projection for ProtectedRebuildProjectionOlder {
+    type State = AccountBalanceState;
+    type Event = ProtBankingEvent;
+    const NAME: &'static str = "ProtectedRebuildProjection";
+    fn consumed_event_types() -> Vec<&'static str> {
+        vec!["TaggedAccountOpened", "TaggedAccountWithdrawn"]
+    }
+    fn project(state: &mut Self::State, event: &Self::Event, _key: &str) {
+        match event {
+            ProtBankingEvent::Opened(p) => state.balance += p.amount,
+            ProtBankingEvent::Withdrawn(p) => state.balance -= p.amount,
+        }
+    }
+}
+
+/// docs/architecture.md §102: an older version omitting a projection's
+/// `requires_capability` or `owner_tag_key` keeps the stored protections on
+/// both trivial reconcile and staged rebuild, logs a warning, records
+/// `ReconciliationReport::kept_protections`, and notes `kept_protections` in
+/// preflight dry-run output.
+#[test]
+fn an_older_version_never_removes_a_newer_projection_protections() {
+    runtime().block_on(async {
+        let Some((database_url, pool)) = test_db().await else {
+            return;
+        };
+        let (bc_name, external_subject) = seed_admin_context(&pool).await;
+        let trivial_key = format!("{bc_name}/ProtectedProjection");
+        let rebuild_key = format!("{bc_name}/ProtectedRebuildProjection");
+
+        Skilj::builder(database_url.clone())
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(2))
+            .bounded_context(bc_name.clone())
+            .event_type::<TaggedAccountOpened>()
+            .event_type::<TaggedAccountWithdrawn>()
+            .projection::<ProtectedProjectionNewer>()
+            .projection::<ProtectedRebuildProjectionNewer>()
+            .reconciliation_role(external_subject.clone())
+            .build()
+            .await
+            .unwrap();
+
+        // Seed one TaggedAccountWithdrawn event so ProtectedRebuildProjectionOlder
+        // adding that consumed event type triggers consumed_change_has_history
+        // and stages a pending rebuild.
+        let schema = format!("\"bc_{bc_name}\"");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {schema}.events \
+             (sequence, event_type_name, payload, metadata_type, metadata_version, \
+              metadata_client_id, metadata_created_at, tags, origin_kind) \
+             VALUES (0, 'TaggedAccountWithdrawn', '{{\"company_id\":\"company-a\",\"amount\":5}}', \
+                     'TaggedAccountWithdrawn', 1, 'test', now(), \
+                     '[{{\"key\":\"company\",\"value\":\"company-a\"}}]'::jsonb, \
+                     'directly_created')"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.sequence SET next_value = 0"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let preflight = Skilj::builder(database_url.clone())
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(2))
+            .bounded_context(bc_name.clone())
+            .event_type::<TaggedAccountOpened>()
+            .event_type::<TaggedAccountWithdrawn>()
+            .projection::<ProtectedProjectionOlder>()
+            .projection::<ProtectedRebuildProjectionOlder>()
+            .reconciliation_role(external_subject.clone())
+            .preflight()
+            .await
+            .unwrap();
+        let mut dry_run_kept: Vec<String> = preflight
+            .registrations
+            .iter()
+            .filter(|r| r.kind == "projection" && r.outcome == "kept_protections")
+            .map(|r| format!("{}/{}", r.bounded_context, r.name))
+            .collect();
+        dry_run_kept.sort();
+        let mut expected = vec![trivial_key.clone(), rebuild_key.clone()];
+        expected.sort();
+        assert_eq!(
+            dry_run_kept, expected,
+            "preflight registrations missing projection kept_protections: {:?}",
+            preflight.registrations
+        );
+
+        let (log, _guard) = capture_log();
+        let (_older, report) = Skilj::builder(database_url)
+            .pool_options(skilj_core::db::PgPoolOptions::new().max_connections(2))
+            .bounded_context(bc_name.clone())
+            .event_type::<TaggedAccountOpened>()
+            .event_type::<TaggedAccountWithdrawn>()
+            .projection::<ProtectedProjectionOlder>()
+            .projection::<ProtectedRebuildProjectionOlder>()
+            .reconciliation_role(external_subject)
+            .build()
+            .await
+            .unwrap();
+        let mut kept = report.kept_protections.clone();
+        kept.sort();
+        assert_eq!(kept, expected);
+
+        let log_text = log.text();
+        assert!(
+            log_text.contains(&trivial_key) && log_text.contains(&rebuild_key),
+            "expected warning logs naming both projections: {log_text}"
+        );
+
+        let trivial_stored = db::get_projection(&pool, &bc_name, "ProtectedProjection")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(trivial_stored.requires_capability.as_deref(), Some("staff"));
+        assert_eq!(trivial_stored.owner_tag_key.as_deref(), Some("company"));
+
+        let rebuild_stored = db::get_projection(&pool, &bc_name, "ProtectedRebuildProjection")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rebuild_stored.requires_capability.as_deref(), Some("audit"));
+        assert_eq!(rebuild_stored.owner_tag_key.as_deref(), Some("company"));
+        assert!(
+            db::get_projection_rebuild(
+                &pool,
+                &bc_name,
+                "ProtectedRebuildProjection",
+                skilj_core::projections::ProjectionRebuildStatus::Pending,
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "expected staged pending rebuild to still be created"
+        );
+    });
+}

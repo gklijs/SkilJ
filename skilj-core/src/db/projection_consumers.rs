@@ -298,6 +298,9 @@ pub(super) struct CatchUpChunkFailure {
 pub(super) struct CatchUpChunkTarget<'a> {
     pub(super) name: &'a str,
     pub(super) rebuild: bool,
+    /// Stored `projections.owner_tag_key`, read under lock for live async
+    /// projections or unlocked in a batch for building rebuilds.
+    pub(super) owner_tag_key: Option<String>,
     /// `caught_up_to` as read under the row's lock.
     pub(super) locked: Option<i64>,
     /// `caught_up_to` once the chunk is folded.
@@ -408,6 +411,7 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
             targets.push(CatchUpChunkTarget {
                 name: &projection.name,
                 rebuild: false,
+                owner_tag_key: locked.owner_tag_key,
                 locked: locked.caught_up_to,
                 position: locked.caught_up_to,
                 keys: Vec::new(),
@@ -423,6 +427,7 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
         .filter(|r| r.caught_up_to.unwrap_or(-1) < chunk_end)
         .collect();
     candidates.sort_by(|a, b| a.projection_name.cmp(&b.projection_name));
+    let mut rebuild_names: Vec<&str> = Vec::new();
     for rebuild in candidates {
         let current: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT caught_up_to FROM {schema}.projection_rebuilds \
@@ -432,14 +437,38 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((caught_up_to,)) = current {
+            rebuild_names.push(&rebuild.projection_name);
             targets.push(CatchUpChunkTarget {
                 name: &rebuild.projection_name,
                 rebuild: true,
+                owner_tag_key: None,
                 locked: caught_up_to,
                 position: caught_up_to,
                 keys: Vec::new(),
                 states: std::collections::HashMap::new(),
             });
+        }
+    }
+    if !rebuild_names.is_empty() {
+        // Read unlocked after locking `projection_rebuilds` so live sync
+        // writes holding `{schema}.projections` never block and there is no
+        // deadlock risk with `promote_projection_rebuild`. If `owner_tag_key`
+        // changes mid-rebuild between chunks, earlier chunks may leave
+        // already-folded keys with an old or NULL owner (`event_owner` never
+        // overwrites with NULL), so those rows fail closed until the rebuild
+        // is restarted.
+        let owners: Vec<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT name, owner_tag_key FROM {schema}.projections WHERE name = ANY($1)"
+        )))
+        .bind(&rebuild_names)
+        .fetch_all(&mut *tx)
+        .await?;
+        let owner_map: std::collections::HashMap<String, Option<String>> =
+            owners.into_iter().collect();
+        for target in &mut targets {
+            if target.rebuild {
+                target.owner_tag_key = owner_map.get(target.name).cloned().flatten();
+            }
         }
     }
 
@@ -514,9 +543,11 @@ pub(super) async fn fold_catch_up_chunk_in_tx(
         let event = &events[*index];
         let target = &mut targets[*slot];
         let owner = event_owner(
-            dispatcher
-                .owner_tag_key(bounded_context, target.name)
-                .flatten(),
+            target.owner_tag_key.as_deref().or_else(|| {
+                dispatcher
+                    .owner_tag_key(bounded_context, target.name)
+                    .flatten()
+            }),
             event,
         );
         fold_into_projection_states(
@@ -742,9 +773,6 @@ pub(super) async fn catch_up_partitioned_projection(
         let default_state_json = dispatcher
             .default_state(bounded_context, &projection.name)
             .unwrap_or_default();
-        let owner_tag_key = dispatcher
-            .owner_tag_key(bounded_context, &projection.name)
-            .flatten();
 
         for partition_index in 0..partition_count {
             if effective(partition_index, &progress) >= batch_end {
@@ -769,6 +797,11 @@ pub(super) async fn catch_up_partitioned_projection(
             {
                 return Ok(());
             }
+            let owner_tag_key = locked_projection.owner_tag_key.as_deref().or_else(|| {
+                dispatcher
+                    .owner_tag_key(bounded_context, &projection.name)
+                    .flatten()
+            });
 
             let locked: bool =
                 sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1)::bigint)")
@@ -2046,7 +2079,7 @@ pub(super) async fn fold_event_into_new_projection(
         &projection.name,
         dispatcher,
         default_state_json,
-        owner_tag_key,
+        locked.owner_tag_key.as_deref().or(owner_tag_key),
         &keys,
         event,
     )
@@ -2130,8 +2163,10 @@ pub async fn register_new_sync_projection(
     let owner_tag_key = dispatcher
         .owner_tag_key(bounded_context, &projection.name)
         .flatten();
+    let schema = schema_ident(bounded_context);
 
     let mut tx = pool.begin().await?;
+    let mut live_protections = None;
     if needs_history_fold {
         // docs/architecture.md §195: the hidden async row is one a catch-up
         // chunk folds into and holds for a whole chunk. Wait for it before
@@ -2139,13 +2174,15 @@ pub async fn register_new_sync_projection(
         // bounded context would wait too. Nothing takes the sequence lock
         // and then waits on this row: live writes fold only sync
         // projections, and promotion doesn't wait.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT 1 FROM {}.projections WHERE name = $1 FOR NO KEY UPDATE",
-            schema_ident(bounded_context)
+        let row: (Option<String>, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT owner_tag_key, requires_capability FROM {schema}.projections \
+             WHERE name = $1 FOR NO KEY UPDATE"
         )))
         .bind(&projection.name)
-        .execute(&mut *tx)
-        .await?;
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(crate::error::Error::row_not_found)?;
+        live_protections = Some(row);
     }
     let locked_highest = lock_bounded_context_sequence(&mut tx, bounded_context).await?;
     // With the lock held no event can commit, so this sees the complete
@@ -2158,7 +2195,6 @@ pub async fn register_new_sync_projection(
         .map(|et| (et.name.clone(), et.clone()))
         .collect();
     let consumed_names: Vec<&str> = consumed_types.keys().map(String::as_str).collect();
-    let schema = schema_ident(bounded_context);
     let mut tail = Vec::new();
     let mut after = folded_through.unwrap_or(-1);
     loop {
@@ -2194,10 +2230,18 @@ pub async fn register_new_sync_projection(
     // Every event up to the locked sequence is accounted for once the
     // tail is folded. Left unset when nothing was ever folded, as a new
     // projection with no history always was.
+    let (live_owner_tag_key, live_requires_capability) = live_protections.unwrap_or_else(|| {
+        (
+            projection.owner_tag_key.clone(),
+            projection.requires_capability.clone(),
+        )
+    });
     let stored = Projection {
         sync: true,
         caught_up_to: (folded_through.is_some() || !tail.is_empty() || needs_history_fold)
             .then_some(locked_highest),
+        owner_tag_key: live_owner_tag_key,
+        requires_capability: live_requires_capability,
         ..projection.clone()
     };
     if !needs_history_fold {
@@ -2215,7 +2259,20 @@ pub async fn register_new_sync_projection(
         )
         .await?;
     }
-    upsert_projection_in_tx(&mut tx, &stored).await?;
+    if needs_history_fold {
+        // Update only sync and caught_up_to so protections tightened during
+        // the unlocked history fold are never overwritten.
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema}.projections SET sync = true, caught_up_to = $1 WHERE name = $2"
+        )))
+        .bind(stored.caught_up_to)
+        .bind(&stored.name)
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() != 1 {
+            return Err(crate::error::Error::row_not_found());
+        }
+    }
     crate::db::commit(tx).await?;
     notify_registration_changed(pool).await;
     Ok(stored)
