@@ -21,6 +21,7 @@ use crate::blind::BlindIndex;
 use crate::encryption::DataKey;
 use crate::error::SkiljRejection;
 use crate::payload_json::json_scalar_to_string;
+use crate::registration_checks::schema_properties;
 pub use crate::registration_checks::{
     command_type_declaration_problems, event_type_declaration_problems, schema_incompatibilities,
     schema_is_backwards_compatible, DeclarationProblem, SchemaIncompatibility,
@@ -1045,6 +1046,11 @@ pub enum Error {
     /// encrypted and the bytes it points at would not.
     #[error("invalid blob field: {0}")]
     InvalidBlobField(String),
+
+    /// Not spec-modeled (issue #332): incrementing a registered type's or
+    /// projection's `schema_version` would overflow `i64::MAX`.
+    #[error("schema version cannot exceed i64::MAX")]
+    SchemaVersionOverflow,
 }
 
 impl SkiljRejection for Error {
@@ -1101,6 +1107,7 @@ impl SkiljRejection for Error {
             Error::BlobReferenceInvalid { .. } => "blob_reference_invalid",
             Error::BlobTooLarge { .. } => "blob_too_large",
             Error::InvalidBlobField(_) => "invalid_blob_field",
+            Error::SchemaVersionOverflow => "schema_version_overflow",
         }
     }
 
@@ -1293,20 +1300,6 @@ pub fn valid_filters(event_type: &EventType, filters: &[Filter]) -> bool {
     })
 }
 
-/// Parses `schema` as a JSON Schema object and returns its top-level
-/// `properties` map - the one piece `valid_tag_mappings`/
-/// `valid_sensitive_fields`/`schema_is_backwards_compatible` below all
-/// need, per the payload schema shape note above `entity CommandType`.
-/// `None` for anything that doesn't parse as `{"properties": {...}, ...}`,
-/// which callers treat as "no fields exist", the same closed-world answer
-/// an empty `properties` map gives.
-pub(crate) fn schema_properties(
-    schema: &str,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let parsed: serde_json::Value = serde_json::from_str(schema).ok()?;
-    parsed.get("properties")?.as_object().cloned()
-}
-
 /// `schema`'s own top-level `"definitions"` map - named reusable nested
 /// shapes a `"$ref"` elsewhere in the same schema points at (see
 /// `skilj-graphql::projection_types`'s own identical extraction for
@@ -1316,22 +1309,6 @@ pub(crate) fn schema_properties(
 fn schema_definitions(schema: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
     let parsed: serde_json::Value = serde_json::from_str(schema).ok()?;
     parsed.get("definitions")?.as_object().cloned()
-}
-
-/// `schema`'s top-level `required` array, as field names - `[]` for
-/// anything that doesn't parse or declares none, the same "absence reads
-/// as empty" treatment `schema_properties` gives `properties`.
-pub(crate) fn schema_required(schema: &str) -> Vec<String> {
-    serde_json::from_str::<serde_json::Value>(schema)
-        .ok()
-        .and_then(|v| v.get("required").cloned())
-        .and_then(|v| v.as_array().cloned())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Resolves a `FieldPath` - a bare top-level field name, or a two-segment
@@ -3143,7 +3120,7 @@ pub fn register_event_type(
         name,
         schema,
         schema_version: if schema_changed {
-            existing.schema_version + 1
+            crate::registration_checks::next_schema_version(existing.schema_version)?
         } else {
             existing.schema_version
         },
@@ -3313,7 +3290,7 @@ pub fn register_command_type(
         name,
         schema,
         schema_version: if schema_changed {
-            existing.schema_version + 1
+            crate::registration_checks::next_schema_version(existing.schema_version)?
         } else {
             existing.schema_version
         },
@@ -3948,10 +3925,12 @@ impl EventBroadcaster {
     }
 
     /// Creates a broadcaster, returning OS randomness failures.
+    ///
+    /// Capacities outside `1..=MAX_BROADCAST_CAPACITY` (`1..=1_048_576`) are
+    /// clamped and logged at `warn` level.
     pub fn try_new(capacity: usize) -> crate::error::Result<Self> {
-        // `broadcast::channel` panics on a zero capacity; one is the
-        // smallest real buffer (a slow subscriber then lags sooner).
-        let (sender, _receiver) = tokio::sync::broadcast::channel(capacity.max(1));
+        let (sender, _receiver) =
+            tokio::sync::broadcast::channel(clamp_broadcast_capacity(capacity));
         let (gaps, _gaps_receiver) = tokio::sync::watch::channel(0);
         Ok(Self {
             sender,
@@ -5576,9 +5555,40 @@ pub(crate) fn process_command_at_boundary_parsed(
     Ok(ProcessCommandResult { command, events })
 }
 
+/// Maximum buffer size accepted by [`EventBroadcaster::try_new`].
+const MAX_BROADCAST_CAPACITY: usize = 1 << 20;
+
+fn clamp_broadcast_capacity(capacity: usize) -> usize {
+    let clamped = capacity.clamp(1, MAX_BROADCAST_CAPACITY);
+    if clamped != capacity {
+        tracing::warn!(
+            requested = capacity,
+            clamped,
+            "event_broadcast_capacity out of range 1..={MAX_BROADCAST_CAPACITY}; clamping"
+        );
+    }
+    clamped
+}
+
 #[cfg(test)]
 mod panic_recovery_tests {
     use super::*;
+
+    #[test]
+    fn clamp_broadcast_capacity_bounds_extremes() {
+        assert_eq!(clamp_broadcast_capacity(0), 1);
+        assert_eq!(clamp_broadcast_capacity(1), 1);
+        assert_eq!(clamp_broadcast_capacity(1_000_000), 1_000_000);
+        assert_eq!(
+            clamp_broadcast_capacity(MAX_BROADCAST_CAPACITY),
+            MAX_BROADCAST_CAPACITY
+        );
+        assert_eq!(
+            clamp_broadcast_capacity(MAX_BROADCAST_CAPACITY + 1),
+            MAX_BROADCAST_CAPACITY
+        );
+        assert_eq!(clamp_broadcast_capacity(usize::MAX), MAX_BROADCAST_CAPACITY);
+    }
 
     #[test]
     fn a_poisoned_schema_cache_still_validates_payloads() {

@@ -1,6 +1,10 @@
 //! The store's contract (docs/architecture.md §239), against object_store's
 //! in-memory backend and, where Docker is reachable, a real S3-compatible
 //! server. Skips the latter gracefully without Docker, except in CI.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use futures_util::StreamExt;
 use object_store::aws::AmazonS3Builder;

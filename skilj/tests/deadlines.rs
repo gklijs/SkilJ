@@ -34,6 +34,10 @@
 //! reason this file doesn't: the black-box, full-`Skilj` harness every
 //! test file here uses has no fault-injection hook to force a real
 //! redelivery, only ever exercising the ordinary, non-redelivered path.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

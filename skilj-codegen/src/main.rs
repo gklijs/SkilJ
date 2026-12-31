@@ -166,8 +166,8 @@ impl<'a> LineIndex<'a> {
             offset -= 1;
         }
         let line = self.starts.partition_point(|&start| start <= offset);
-        let start = self.starts[line - 1];
-        (line, self.source[start..offset].chars().count() + 1)
+        let s = self.source.get(self.starts[line - 1]..offset).unwrap_or("");
+        (line, s.chars().count() + 1)
     }
 }
 

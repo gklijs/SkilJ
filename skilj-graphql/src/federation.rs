@@ -264,8 +264,9 @@ fn type_block<'a>(sdl: &'a str, name: &str) -> Option<&'a str> {
     } else {
         sdl.find(&format!("\n{header}"))? + 1
     };
-    let end = sdl[start..].find("\n}\n")? + start + 2;
-    Some(&sdl[start..end])
+    let rest = sdl.get(start..)?;
+    let end = rest.find("\n}\n")? + 2;
+    rest.get(..end)
 }
 
 /// Whether `query` asks for nothing but `_service` (and `__typename`):
@@ -285,7 +286,10 @@ pub fn is_service_request(query: &str, operation_name: Option<&str>) -> bool {
         DocumentOperations::Multiple(operations) => {
             match operation_name.and_then(|name| operations.get(name)) {
                 Some(operation) => operation,
-                None if operations.len() == 1 => operations.values().next().unwrap(),
+                None if operations.len() == 1 => match operations.values().next() {
+                    Some(operation) => operation,
+                    None => return false,
+                },
                 None => return false,
             }
         }

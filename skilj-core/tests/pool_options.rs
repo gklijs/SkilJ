@@ -11,6 +11,10 @@
 //! for the details, not repeated a third time here. Unlike that file,
 //! this one needs the raw `database_url` string, not a shared `Pool` -
 //! each test builds its own pool with its own options.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use skilj_core::db::{self, PgPoolOptions};
 

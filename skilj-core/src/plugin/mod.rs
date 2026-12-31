@@ -568,6 +568,10 @@ pub trait EventType {
     /// Panics if reached without being overridden - a type opting into
     /// scheduling without ever producing a payload for it is a genuine
     /// programming error, not a runtime condition to handle gracefully.
+    #[expect(
+        clippy::unimplemented,
+        reason = "types opting into scheduling must override scheduled_payload; startup and doctor probe it"
+    )]
     fn scheduled_payload() -> Self::Payload {
         unimplemented!(
             "{}::scheduled_payload() must be overridden - this event type is registered with \

@@ -143,9 +143,9 @@ mod tests {
         source
             .match_indices(marker)
             .filter_map(|(at, _)| {
-                let rest = source[at + marker.len()..].trim_start();
+                let rest = source.get(at + marker.len()..)?.trim_start();
                 let rest = rest.strip_prefix('"')?;
-                Some(&rest[..rest.find('"')?])
+                rest.get(..rest.find('"')?)
             })
             .collect()
     }

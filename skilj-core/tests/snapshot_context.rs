@@ -7,6 +7,10 @@
 //! adopter, real HTTP, a tampered stored row proving `decide_from_snapshot`
 //! is actually read from, not silently bypassed) - this file is the
 //! narrower unit-level one, for the DB/dispatcher plumbing underneath it.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};

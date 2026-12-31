@@ -9,6 +9,10 @@
 //! `skilj`'s own integration tests instead); what's under test is
 //! whether *registering the extension* wires field-level tracing at all,
 //! which doesn't depend on which fields the schema happens to have.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, Schema, TypeRef};
 use std::sync::{Arc, Mutex};

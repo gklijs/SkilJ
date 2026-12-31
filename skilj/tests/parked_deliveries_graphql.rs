@@ -16,6 +16,10 @@
 //! and complementary: given a parked delivery already exists, does the
 //! GraphQL admin surface list/retry/discard it correctly, end to end
 //! over real HTTP with real auth.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

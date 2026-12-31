@@ -3,6 +3,10 @@
 //! which a submission bearing it is a new command. Its own test binary:
 //! the retention task sweeps every bounded context in the database, so a
 //! short retention here would expire other tests' keys.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

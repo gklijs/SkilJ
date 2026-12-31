@@ -15,6 +15,10 @@
 //! the time - see the doc comment at the bottom of this file for why
 //! that reasoning is now stale, and where these four are actually
 //! exercised today.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{self, DirectCreationToken, ExternalEventToken, TokenStatus};

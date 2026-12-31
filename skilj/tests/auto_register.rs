@@ -25,6 +25,10 @@
 //! insert (`.unwrap()`-on-conflict) most other `skilj/tests/*.rs` files
 //! use - a second run against a persistent `DATABASE_URL` reuses the same
 //! row instead of failing on it.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use schemars::JsonSchema;

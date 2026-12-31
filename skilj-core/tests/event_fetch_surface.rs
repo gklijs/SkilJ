@@ -12,6 +12,10 @@
 //! REST scaffolding that didn't exist yet at the time - see the doc
 //! comment at the bottom of this file for why that reasoning is now
 //! stale, and where these three are actually exercised today.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use proptest::prelude::*;

@@ -181,6 +181,44 @@ struct StoredShape<'a> {
     blob_fields: &'a [crate::blob::BlobField],
 }
 
+/// Parses `schema` as a JSON Schema object and returns its top-level
+/// `properties` map - the one piece `valid_tag_mappings`/
+/// `valid_sensitive_fields`/`schema_is_backwards_compatible` all need,
+/// per the payload schema shape note above `entity CommandType`. `None`
+/// for anything that doesn't parse as `{"properties": {...}, ...}`,
+/// which callers treat as "no fields exist", the same closed-world answer
+/// an empty `properties` map gives.
+pub(crate) fn schema_properties(
+    schema: &str,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let parsed: serde_json::Value = serde_json::from_str(schema).ok()?;
+    parsed.get("properties")?.as_object().cloned()
+}
+
+/// `schema`'s top-level `required` array, as field names - `[]` for
+/// anything that doesn't parse or declares none, the same "absence reads
+/// as empty" treatment `schema_properties` gives `properties`.
+pub(crate) fn schema_required(schema: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(schema)
+        .ok()
+        .and_then(|v| v.get("required").cloned())
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Returns `current + 1`, or [`Error::SchemaVersionOverflow`] when
+/// `current` is already `i64::MAX`.
+pub(crate) fn next_schema_version(current: i64) -> crate::error::Result<i64> {
+    current
+        .checked_add(1)
+        .ok_or_else(|| Error::SchemaVersionOverflow.into())
+}
+
 /// Every problem `register_event_type` would refuse `declared` for after
 /// its grant and bounded-context checks, against the stored `existing`,
 /// in that function's order: the first is the error it returns, and an

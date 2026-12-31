@@ -2,6 +2,10 @@
 //! bounded context, not a real skilj deployment. `skilj-demo/tests/
 //! banking_fixture.rs` is the real-world adopter proof; this file is
 //! about the fixture crate itself.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

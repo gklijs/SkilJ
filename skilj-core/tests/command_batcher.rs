@@ -8,6 +8,10 @@
 //! hand. Same `DATABASE_URL`-then-embedded-Postgres-then-skip harness as
 //! `submit_command.rs` - see its own doc comment for the details, not
 //! repeated a third time here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;
@@ -1310,5 +1314,41 @@ fn prepared_commands_recheck_conflicts_and_idempotency_after_a_delayed_submissio
             .unwrap();
         assert!(matches!(outcome,
             SubmitCommandOutcome::Rejected { matching_events, .. } if matching_events.len() == 1));
+    });
+}
+
+/// Configuring `with_max_concurrent_leaders(usize::MAX)` must clamp permits
+/// to `Semaphore::MAX_PERMITS` instead of panicking inside `Semaphore::new`.
+#[test]
+fn max_concurrent_leaders_usize_max_submits_without_panicking() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        seed_order_shipped_event_type(&pool, &bc).await;
+        let ct = seed_ship_order_command_type(&pool, &bc).await;
+
+        let batcher = CommandBatcher::new().with_max_concurrent_leaders(usize::MAX);
+        let dispatcher = ShipOrderDispatcher;
+        let broadcaster = EventBroadcaster::new(64);
+        let event_cache = EventCache::new(1000);
+
+        let outcome = submit(
+            &pool,
+            &batcher,
+            &dispatcher,
+            &broadcaster,
+            &event_cache,
+            &ct,
+            r#"{"order_id":"max-leaders"}"#,
+        )
+        .await
+        .expect("submit with max_concurrent_leaders(usize::MAX) should succeed");
+
+        assert!(
+            matches!(outcome, SubmitCommandOutcome::Accepted { .. }),
+            "expected Accepted outcome, got {outcome:?}"
+        );
     });
 }

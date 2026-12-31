@@ -20,6 +20,10 @@
 //! (the same call every prior pass in this project already made). The
 //! resolver's own rejection - the GraphQL-facing half - is proven end to
 //! end in `skilj/tests/graphql_business_surfaces.rs`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};

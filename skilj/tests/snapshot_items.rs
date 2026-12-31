@@ -5,6 +5,10 @@
 //! comes from the `Balance` snapshot, which folds a transfer into both
 //! accounts it carries (a debit for one, a credit for the other), and
 //! whether the transfer id was used comes from a plain item.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

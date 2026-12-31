@@ -8,6 +8,10 @@
 //! fallback and why - this one is a near-identical copy of the same
 //! harness, not yet worth extracting into a shared test-support crate
 //! for two files.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

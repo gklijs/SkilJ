@@ -10,6 +10,10 @@
 //! domain engine's real entry point (docs/architecture.md), instrumented
 //! with explicit `bounded_context`/`command_type` fields rather than the
 //! mechanical `skip_all` every `skilj-core::db` function otherwise gets.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::event_store::{self, BoundedContext, BoundedContextStatus, CommandType};

@@ -8,6 +8,10 @@
 //! own doc comment) - factored into one place here since this crate,
 //! unlike the rest of the workspace, doesn't need to keep each test file
 //! independently copy-pasteable.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 #![allow(
     dead_code,
     reason = "each test binary that includes this module uses a different part of it"

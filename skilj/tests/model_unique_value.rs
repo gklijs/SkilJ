@@ -38,6 +38,10 @@
 //! file, which runs first next time on that machine. The file is
 //! git-ignored: a seed replays operations, not timing.
 //! `.github/workflows/model-tests.yml` runs it at depth weekly.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 mod unique_crm;
 

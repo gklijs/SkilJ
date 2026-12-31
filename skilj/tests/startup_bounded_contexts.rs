@@ -13,6 +13,11 @@
 //!
 //! docs/architecture.md §186: `Skilj::build()` refuses a pool the
 //! cross-instance listener would take whole.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
+
 use jiff::Timestamp;
 use skilj::Skilj;
 use skilj_core::bootstrap::ContextCreator;

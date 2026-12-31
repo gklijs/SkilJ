@@ -8,6 +8,10 @@
 //! `skilj/tests/*.rs` file (see `skilj/tests/command_trigger.rs`'s own
 //! doc comment for the details) - `.build()` itself is what spawns the
 //! tasks under test, so this can't be a pure-unit test.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use skilj::Skilj;
 use skilj_core::db::{self, Pool};

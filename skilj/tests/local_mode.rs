@@ -3,7 +3,10 @@
 //! These start a real embedded Postgres (installing it on first run), the
 //! same dependency the DB-backed suites already fall back to when
 //! `DATABASE_URL` is unset.
-
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 #![cfg(feature = "local")]
 
 use skilj::local::LocalConfig;

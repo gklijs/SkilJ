@@ -26,7 +26,10 @@
 //!   asserts `fsync`, `synchronous_commit`, and `full_page_writes` are `on`;
 //! - `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS`, `SKILJ_BENCH_SLOWDOWN_US`,
 //!   and `SKILJ_BENCH_SERVER_STATS`: `skilj_test_support::bench`'s knobs.
-
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 #![cfg(feature = "mcp")]
 
 use axum::body::Body;
@@ -376,7 +379,8 @@ impl Setup {
         let admin_role = insert_role(pool, &admin_subject, "Admin").await;
         let writer_role = insert_role(pool, &writer_subject, "Writer").await;
 
-        let prefix = &generate_token_id()[..12];
+        let id = generate_token_id();
+        let prefix = id.get(..12).unwrap();
         let mut schemas = Vec::with_capacity(CONTEXT_COUNT);
         let mut tool_names = Vec::with_capacity(CONTEXT_COUNT * COMMANDS_PER_CONTEXT);
         let mut builder = Skilj::builder(database_url)

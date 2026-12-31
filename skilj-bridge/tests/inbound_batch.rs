@@ -1,6 +1,10 @@
 //! `post_inbound_batch` (docs/architecture.md §227) against a mock skilj:
 //! how many messages it reports done, and how it adapts when skilj refuses
 //! a batch.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::extract::State;
 use axum::http::StatusCode;

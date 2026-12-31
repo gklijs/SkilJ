@@ -80,6 +80,10 @@
 //! servers").
 //! See docs/disjoint-consistency-boundaries.md for issue #158's analysis
 //! and the remaining measurement work.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 mod deposit_bench;
 

@@ -24,6 +24,10 @@
 //! `SKILJ_TEMPORAL_TEST_SERVER=/path/to/temporal-test-server` runs that
 //! binary instead of downloading one; the Java SDK's GitHub releases
 //! publish it too (`temporal-test-server_<version>_linux_amd64.tar.gz`).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};

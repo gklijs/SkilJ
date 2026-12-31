@@ -40,6 +40,10 @@
 //! `SKILJ_BENCH_SERVER_STATS`: the server's statistics per recorded
 //! scenario, with an idle settle after the warm-up and after each
 //! recorded scenario ("Comparing two Postgres servers").
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

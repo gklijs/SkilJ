@@ -11,6 +11,10 @@
 //! real ciphertext, the same shape `subject_erasure.rs` already
 //! establishes - this file's own job is exercising the *read* side that
 //! file never touched.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

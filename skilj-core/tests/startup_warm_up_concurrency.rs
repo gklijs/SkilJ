@@ -10,6 +10,10 @@
 //! data. Same `DATABASE_URL`-then-embedded-Postgres-then-skip harness as
 //! every other `skilj-core/tests/*.rs` file - see `submit_command.rs`'s
 //! own doc comment for the details, not repeated a third time here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use futures_util::stream::{self, StreamExt};
 use skilj_core::bootstrap::ContextCreator;

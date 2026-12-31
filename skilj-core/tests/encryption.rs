@@ -5,6 +5,10 @@
 //! only, no DB - `skilj-core/tests/persistence.rs` covers the
 //! `encryption_keys` table round-trip, `skilj/tests/subject_erasure.rs`
 //! the real end-to-end GraphQL path.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{AccessLevel, Role, RoleAccessMapping, RoleStatus};

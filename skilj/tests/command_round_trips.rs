@@ -18,6 +18,11 @@
 //! With `SKILJ_BENCH_LATENCY_MS` set, it first checks what a round trip
 //! through `command_throughput.rs`' latency proxy really costs, by timing
 //! `SELECT 1` through it.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
+
 mod deposit_bench;
 use deposit_bench::{deposit, latency_proxy, setup};
 use skilj_core::db;

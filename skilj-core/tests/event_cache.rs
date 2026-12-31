@@ -9,6 +9,10 @@
 //! own doc comment for the details, not repeated a third time here;
 //! `seed_bounded_context`/`seed_order_shipped_event_type`'s own shape is
 //! borrowed from that file too.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;

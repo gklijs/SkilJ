@@ -18,6 +18,10 @@
 //! cross-tenant scoping, sensitive-field decrypt-on-read, and
 //! `waitForSequence`-style timeout behaviour beyond what the async-catch-up
 //! test below already proves for the subscription's own use of it.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

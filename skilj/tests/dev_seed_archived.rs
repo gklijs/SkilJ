@@ -11,6 +11,10 @@
 //! designed behavior as any context the reconciliation role has no grant
 //! on, matching `access_control::grant_role_access_mapping`'s refusal to
 //! grant onto a non-active context.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -20,6 +20,10 @@
 //!   every row is refolded from its tag's history.
 //!
 //! See docs/architecture.md §197 for the numbers.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;

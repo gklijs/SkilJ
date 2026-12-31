@@ -3,6 +3,10 @@
 //! contexts, an admin role reconciliation registers types under, a
 //! command token REST accepts, and an event read token that starts where
 //! it was asked to.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

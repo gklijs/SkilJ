@@ -6,6 +6,10 @@
 //! incompatible stored schema. The cases needing a type with sensitive
 //! fields or a blind tag are skilj's `tests/mcp.rs`, which configures its
 //! own types and key.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 mod support;
 

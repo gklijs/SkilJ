@@ -26,6 +26,10 @@
 //! sets, since a `const` can't hold a value only known at runtime; unique
 //! per test *binary* (its own embedded/DATABASE_URL Postgres instance),
 //! which is all that's required here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

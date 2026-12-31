@@ -29,6 +29,10 @@
 //! The tests share one fixture per test binary (`refunds()`): one database,
 //! one bounded context, one `Skilj`, and the two Roles. Every order and
 //! refund id is unique per test.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 mod support;
 

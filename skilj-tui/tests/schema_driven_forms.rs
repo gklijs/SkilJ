@@ -12,6 +12,10 @@
 //! background, exactly as it would against a real server, but every
 //! assertion here drives state via a synthetic result instead of
 //! waiting on it.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;

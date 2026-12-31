@@ -4,6 +4,10 @@
 //! `valid_tag_mappings`/`valid_sensitive_fields` (see the plan at
 //! `/home/gklijs/.claude/plans/serene-puzzling-pinwheel.md`). Pure logic
 //! only, no DB.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use proptest::prelude::*;

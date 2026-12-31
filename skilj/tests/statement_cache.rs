@@ -15,6 +15,10 @@
 //! `statement-cache-capacity` parameter of the database URL. It also counts
 //! the distinct statements the run sent, from sqlx's own `sqlx::query`
 //! events. See docs/architecture.md §193.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 // Only the types and `deposit_through`; the rest is command_throughput's.
 #[allow(

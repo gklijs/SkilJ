@@ -245,9 +245,10 @@ impl CommandBatcher {
     fn leader_permits(&self, pool: &Pool) -> Arc<Semaphore> {
         self.leader_permits
             .get_or_init(|| {
-                let permits = self
-                    .max_concurrent_leaders
-                    .unwrap_or((pool.options().get_max_connections() as usize / 2).max(1));
+                let permits = compute_leader_permits(
+                    self.max_concurrent_leaders,
+                    pool.options().get_max_connections(),
+                );
                 Arc::new(Semaphore::new(permits))
             })
             .clone()
@@ -1034,6 +1035,17 @@ async fn await_reply(reply: oneshot::Receiver<BatchedCommandResult>) -> BatchedC
     })
 }
 
+/// Computes the semaphore permit count for batch leaders, clamping both
+/// explicit overrides and pool-derived defaults to `1..=Semaphore::MAX_PERMITS`.
+fn compute_leader_permits(
+    max_concurrent_leaders: Option<usize>,
+    pool_max_connections: u32,
+) -> usize {
+    max_concurrent_leaders
+        .unwrap_or((pool_max_connections as usize / 2).max(1))
+        .clamp(1, Semaphore::MAX_PERMITS)
+}
+
 fn lock_queue(queue: &Queue) -> std::sync::MutexGuard<'_, Vec<PendingCommand>> {
     // Never held across an await and never panics while held, but a
     // poisoned lock must not itself wedge every later caller.
@@ -1075,5 +1087,33 @@ impl Drop for LeaderGuard {
                 "the command batch leader stopped before processing this command; retry",
             )));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn compute_leader_permits_clamps_explicit_and_default() {
+        assert_eq!(
+            compute_leader_permits(Some(usize::MAX), 10),
+            Semaphore::MAX_PERMITS
+        );
+        assert_eq!(compute_leader_permits(Some(0), 10), 1);
+        assert_eq!(compute_leader_permits(None, 0), 1);
+        assert_eq!(
+            compute_leader_permits(None, u32::MAX),
+            (u32::MAX as usize / 2).clamp(1, Semaphore::MAX_PERMITS)
+        );
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .expect("lazy pool parses constant URL");
+        let batcher = CommandBatcher::new().with_max_concurrent_leaders(usize::MAX);
+        assert_eq!(
+            batcher.leader_permits(&pool).available_permits(),
+            Semaphore::MAX_PERMITS
+        );
     }
 }

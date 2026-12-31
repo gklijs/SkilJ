@@ -573,7 +573,10 @@ fn retractions_and_doubts_generate_the_built_ins_and_a_retractable_decide() {
         "{output}"
     );
     // Not part of the enum: `Retractable` is what hands them to a decision.
-    let event_enum = &output[output.find("pub enum SeatsEvent").unwrap()..];
+    let event_enum = output
+        .find("pub enum SeatsEvent")
+        .and_then(|i| output.get(i..))
+        .unwrap();
     assert!(!event_enum.contains("EventRetracted"), "{event_enum}");
 }
 

@@ -19,6 +19,10 @@
 //! the `DOCKER_HOST` quirk this can hit on WSL. Skips gracefully, the
 //! same tolerance every other real-external-dependency test in this
 //! workspace already has, if Docker isn't reachable at all.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use async_nats::jetstream::{self, consumer::pull};
 use axum::extract::State;

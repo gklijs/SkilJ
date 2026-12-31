@@ -4,6 +4,10 @@
 //! tools over `Skilj::agent_router()`'s Streamable HTTP transport, against
 //! a real Postgres, by a JWT's Role and by a `CommandToken`. The courses
 //! commands are not marked.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 mod support;
 

@@ -8,6 +8,10 @@
 //! Same real-HTTP-through-`Skilj::graphql_router()`, real-JWKS-server
 //! harness as `skilj/tests/graphql_type_registration.rs` - see its own
 //! doc comment for the details.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

@@ -5,6 +5,10 @@
 //! guard. Fixtures mirror `command_processing.rs`/`event_creation_surfaces.rs`
 //! rather than sharing them - each test file in this suite builds its
 //! own minimal fixtures, the established pattern here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{DirectCreationToken, ExternalEventToken, TokenStatus};

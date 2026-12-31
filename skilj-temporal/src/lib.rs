@@ -342,6 +342,44 @@ struct HeadRetryState {
     next_attempt_at: std::time::Instant,
 }
 
+/// Computes the next failure attempt count and `first_failed_at` timestamp
+/// for `sequence`, saturating at `u32::MAX`.
+fn next_attempt(
+    state: Option<&HeadRetryState>,
+    sequence: i64,
+    now: std::time::Instant,
+) -> (u32, std::time::Instant) {
+    match state {
+        Some(s) if s.sequence == sequence => (s.attempt.saturating_add(1), s.first_failed_at),
+        _ => (1, now),
+    }
+}
+
+/// Computes the next retry deadline from `now` and `backoff` without
+/// panicking on extreme durations or platform `Instant` bounds.
+///
+/// Caps `backoff` via [`skilj_retry::cap_wait`] (30 years, matching Tokio's
+/// internal `far_future` bound). If a platform's `Instant` range rejects that
+/// offset, steps down through conservative day/hour/minute/second fallbacks
+/// before returning `now` rather than collapsing straight to an immediate
+/// retry.
+fn next_retry_deadline(
+    now: std::time::Instant,
+    backoff: std::time::Duration,
+) -> std::time::Instant {
+    let wait = skilj_retry::cap_wait(backoff);
+    if let Some(deadline) = now.checked_add(wait) {
+        return deadline;
+    }
+    for secs in [86_400_u64, 3_600, 60, 1] {
+        let fallback = std::time::Duration::from_secs(secs).min(wait);
+        if let Some(deadline) = now.checked_add(fallback) {
+            return deadline;
+        }
+    }
+    now
+}
+
 trait EventDispatcher {
     async fn dispatch(
         &mut self,
@@ -603,10 +641,8 @@ async fn poll_with_pending_using(
                     }
                     (Err(e), Some((policy, state))) => {
                         let now = std::time::Instant::now();
-                        let (attempt, first_failed_at) = match **state {
-                            Some(s) if s.sequence == sequence => (s.attempt + 1, s.first_failed_at),
-                            _ => (1, now),
-                        };
+                        let (attempt, first_failed_at) =
+                            next_attempt(state.as_ref(), sequence, now);
                         if !policy.is_exhausted(attempt, now - first_failed_at) {
                             if !flush_unacked(
                                 http,
@@ -624,8 +660,10 @@ async fn poll_with_pending_using(
                                 sequence,
                                 attempt,
                                 first_failed_at,
-                                next_attempt_at: now
-                                    + skilj_retry::cap_wait(policy.next_backoff(attempt)),
+                                next_attempt_at: next_retry_deadline(
+                                    now,
+                                    policy.next_backoff(attempt),
+                                ),
                             });
                             return Err(e);
                         }
@@ -1952,6 +1990,38 @@ mod tests {
             let wait = recorded.next_attempt_at.saturating_duration_since(before);
             assert!(wait >= thirty_years - Duration::from_secs(60));
             assert!(wait <= thirty_years + Duration::from_secs(60));
+        }
+
+        #[test]
+        fn next_attempt_saturates_at_u32_max() {
+            let first_failed_at = std::time::Instant::now();
+            let now = first_failed_at + Duration::from_secs(10);
+            let state = HeadRetryState {
+                sequence: 7,
+                attempt: u32::MAX,
+                first_failed_at,
+                next_attempt_at: now,
+            };
+            assert_eq!(
+                next_attempt(Some(&state), 7, now),
+                (u32::MAX, first_failed_at)
+            );
+            assert_eq!(next_attempt(Some(&state), 8, now), (1, now));
+            assert_eq!(next_attempt(None, 7, now), (1, now));
+        }
+
+        #[test]
+        fn next_retry_deadline_does_not_panic_on_duration_max() {
+            let now = std::time::Instant::now();
+            let deadline = next_retry_deadline(now, Duration::MAX);
+            assert_eq!(
+                deadline.duration_since(now),
+                skilj_retry::cap_wait(Duration::MAX)
+            );
+            assert_eq!(
+                next_retry_deadline(now, Duration::from_secs(5)).duration_since(now),
+                Duration::from_secs(5)
+            );
         }
     }
 }

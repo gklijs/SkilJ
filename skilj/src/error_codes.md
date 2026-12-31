@@ -197,6 +197,7 @@ produce, to `skilj-codegen`'s and `skilj-core`'s tables of hints and guides
 | `schema_incompatible` | graphql, rest | `add new fields as Option<T>; never remove, narrow or retype an existing field, and use a new type for a reshape` | `skilj#if-a-registration-or-a-submission-gets-rejected` |
 | `schema_too_new` | graphql, rest |  |  |
 | `schema_upgrade_required` | graphql, rest |  |  |
+| `schema_version_overflow` | graphql, rest |  |  |
 | `secret_access_not_granted` | graphql, rest |  |  |
 | `secret_grantee_invalid` | graphql, rest |  |  |
 | `secret_name_invalid` | graphql, rest |  |  |

@@ -6,6 +6,10 @@
 //! knowledge of the projection's shape, matching how a real
 //! `skilj-graphql` deployment's dynamically-generated per-projection
 //! types work ([docs/architecture.md §11](../../docs/architecture.md#skilj-tui-console) / §5.1).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use serde_json::{json, Value};
 use skilj_tui::graphql::Client;

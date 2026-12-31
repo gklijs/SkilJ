@@ -5,6 +5,10 @@
 //! The real server side of this same protocol is already proven against
 //! a real `skilj-graphql` schema in `skilj/tests/event_subscription.rs`;
 //! this is this crate's own client half, verified independently.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::IntoResponse;

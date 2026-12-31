@@ -30,6 +30,10 @@
 //!     ProcessCommand itself" - it's `RegisterEventType`/
 //!     `RegisterCommandType`'s registration-ordering obligation, not
 //!     ProcessCommand's.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{

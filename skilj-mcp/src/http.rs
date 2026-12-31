@@ -194,7 +194,7 @@ fn metadata_url(resource: &str) -> String {
     let (origin, path) = match resource.find("://") {
         Some(scheme_end) => {
             let rest = scheme_end + 3;
-            match resource[rest..].find('/') {
+            match resource.get(rest..).and_then(|after| after.find('/')) {
                 Some(slash) => resource.split_at(rest + slash),
                 None => (resource, ""),
             }

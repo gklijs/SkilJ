@@ -26,6 +26,10 @@
 //! printed with an `EPHYRA_REPLAY=<seed>:<iteration>` line that reproduces
 //! it, and remembered under `.ephyra/regressions/`, git-ignored for the same
 //! reason as `model_unique_value.regressions`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 mod unique_crm;
 

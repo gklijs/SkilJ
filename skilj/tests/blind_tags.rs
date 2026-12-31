@@ -5,6 +5,10 @@
 //! however it was written, without the address being stored anywhere in
 //! the clear. Forgetting the customer frees the address and removes the
 //! hash when the `BlindTag` says so, and keeps it taken when it doesn't.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

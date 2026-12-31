@@ -4,6 +4,10 @@
 //! refuses (or skips) it with a code, and doctor reports it with the same
 //! code - with the database, and, where it needs none, without. Each test
 //! uses bounded contexts of its own, in this binary's one database.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -938,7 +942,8 @@ async fn database() -> Option<String> {
 
 /// A bounded context name of a test's own.
 fn context() -> String {
-    format!("doc_{}", &skilj_core::shared::generate_token_id()[..12])
+    let id = skilj_core::shared::generate_token_id();
+    format!("doc_{}", id.get(..12).unwrap())
 }
 
 /// A small builder in `bc`, as every test builds.
@@ -2432,11 +2437,8 @@ fn a_role_that_cannot_read_the_tables_is_a_database_error() {
             return;
         };
         let bc = context();
-        let role = format!(
-            "doctor_reader_{}",
-            &skilj_core::shared::generate_token_id()[..8]
-        )
-        .to_lowercase();
+        let id = skilj_core::shared::generate_token_id();
+        let role = format!("doctor_reader_{}", id.get(..8).unwrap()).to_lowercase();
         let pool = skilj_core::db::connect(&url).await.unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE \"{role}\" LOGIN PASSWORD 'doctor-reader'"

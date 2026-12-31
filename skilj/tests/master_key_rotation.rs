@@ -12,6 +12,10 @@
 //!
 //! Each test gets a database of its own: the master key state is one row
 //! for the whole database.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -265,7 +269,7 @@ fn hex(bytes: &[u8]) -> String {
 fn unhex(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .map(|i| u8::from_str_radix(text.get(i..i + 2).unwrap(), 16).unwrap())
         .collect()
 }
 
@@ -3562,7 +3566,8 @@ fn move_measurement() {
                 fake.lock().unwrap().delay = Duration::ZERO;
                 seed(&setup, &bc, &vault, "s", DATA_KEYS).await;
                 let key = format!("m{}", generate_token_id());
-                let (target, version, since) = assign(&setup, &keys, &bc, &key[..20]).await;
+                let (target, version, since) =
+                    assign(&setup, &keys, &bc, key.get(..20).unwrap()).await;
                 fake.lock().unwrap().delay = Duration::from_millis(latency);
                 fake.lock().unwrap().requests.clear();
 

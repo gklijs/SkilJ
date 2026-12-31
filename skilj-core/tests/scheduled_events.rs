@@ -7,6 +7,10 @@
 //! scheduler orchestration (the background task walking due occurrences,
 //! locking the EventType row for multi-instance safety) is `db`/`skilj`
 //! layer, tested separately.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;

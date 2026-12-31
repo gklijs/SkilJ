@@ -9,6 +9,10 @@
 //! and provisioning harness, plus a retraction event type and insertion
 //! helper that writes a retraction the way the store does (target's
 //! tags copied, `RETRACTS_TAG_KEY` added).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};

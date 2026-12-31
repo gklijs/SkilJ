@@ -512,8 +512,12 @@ fn fields(body: &str) -> Vec<FieldIn<'static>> {
             let (ty, rest): (&'static str, &str) = if value.starts_with(['[', '{']) {
                 ("String", "")
             } else if let Some(q) = value.chars().next().filter(|c| *c == '"' || *c == '\'') {
-                let end = value[1..].find(q).map_or(value.len(), |i| i + 2);
-                ("String", &value[end.min(value.len())..])
+                let after_open = value.get(q.len_utf8()..).unwrap_or_default();
+                let rest = after_open
+                    .find(q)
+                    .and_then(|i| after_open.get(i + q.len_utf8()..))
+                    .unwrap_or_default();
+                ("String", rest)
             } else {
                 let (first, rest) = value.split_once(char::is_whitespace).unwrap_or((value, ""));
                 (value_type(first), rest)
@@ -726,6 +730,24 @@ mod tests {
         assert_eq!(
             types("\n\"name\": \"foo\"\n"),
             vec![("name".into(), "String", false, false, false)]
+        );
+    }
+
+    #[test]
+    fn quoted_value_flags_start_after_closing_quote() {
+        let parsed: Vec<_> =
+            fields(r#"id: "" tag, code: "a"tag, email: 'a'pii, note: "a" tag pii"#)
+                .into_iter()
+                .map(|f| (f.name, f.ty, f.id, f.pii))
+                .collect();
+        assert_eq!(
+            parsed,
+            vec![
+                ("id".into(), "String", true, false),
+                ("code".into(), "String", true, false),
+                ("email".into(), "String", false, true),
+                ("note".into(), "String", true, true),
+            ]
         );
     }
 

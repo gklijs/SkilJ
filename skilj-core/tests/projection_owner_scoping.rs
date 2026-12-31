@@ -22,6 +22,10 @@
 //! its own doc comment for the shared provisioning harness this file
 //! duplicates rather than extracts (the same call every prior pass in
 //! this project already made).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{self, AccessLevel, Role, RoleAccessMapping, RoleStatus};

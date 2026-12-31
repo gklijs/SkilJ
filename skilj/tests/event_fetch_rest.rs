@@ -6,6 +6,10 @@
 //! `DATABASE_URL`-then-embedded-Postgres-then-skip harness as
 //! `skilj/tests/command_trigger.rs` - see its own doc comment for the
 //! details, not repeated a third time here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

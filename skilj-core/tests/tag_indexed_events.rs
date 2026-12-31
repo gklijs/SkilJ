@@ -7,6 +7,10 @@
 //! isolation" shape `skilj-core/tests/submit_command.rs` already uses
 //! for `db::submit_command` - see that file's own doc comment for the
 //! harness details, not repeated a third time here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;
@@ -827,7 +831,10 @@ fn the_tag_trigger_sources_carry_their_markers() {
     assert!(!PROBING_TRIGGER.contains("DO SELECT"));
     assert!(!PROBING_TRIGGER.contains("NOT EXISTS"));
     for source in [DO_SELECT_TRIGGER, PROBING_TRIGGER] {
-        let body = &source[source.find("$index$").unwrap()..];
+        let body = source
+            .find("$index$")
+            .and_then(|i| source.get(i..))
+            .unwrap();
         assert!(body.contains(EXPANDED_ONCE), "{source}");
         assert!(body.contains("incoming AS MATERIALIZED"), "{source}");
         assert_eq!(
@@ -838,7 +845,10 @@ fn the_tag_trigger_sources_carry_their_markers() {
             "{source}"
         );
         assert_eq!(source.matches("$index$").count(), 2, "{source}");
-        let body = &source[source.find("$index$").unwrap()..];
+        let body = source
+            .find("$index$")
+            .and_then(|i| source.get(i..))
+            .unwrap();
         assert!(body.trim_end().ends_with("END $index$;"), "{source}");
     }
     let code: String = TAG_INDEX_PATCH

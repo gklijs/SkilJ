@@ -2,6 +2,10 @@
 //! failover, what was committed after it doesn't, and the promoted server
 //! is on a new timeline. Run as root this takes the system-binaries path
 //! CI uses (docs/architecture.md §176).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use skilj_test_support::FailoverServer;
 

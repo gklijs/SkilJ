@@ -423,7 +423,7 @@ pub fn register_projection(
     let rebuild_needed = schema_changed || consumed_change_has_history || becoming_sync;
 
     let new_schema_version = if schema_changed {
-        existing.schema_version + 1
+        crate::registration_checks::next_schema_version(existing.schema_version)?
     } else {
         existing.schema_version
     };

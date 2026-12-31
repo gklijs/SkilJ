@@ -3,6 +3,10 @@
 //! and output as an MCP client would, on a database seeded directly through
 //! `skilj_core` - the same provisioning (`DATABASE_URL`, else embedded,
 //! else skip) as `tests/data.rs`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use serde_json::{json, Value};
 use skilj_core::bootstrap::ContextCreator;

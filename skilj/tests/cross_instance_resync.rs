@@ -5,6 +5,10 @@
 //! (`DeliveryIsAtMostOnce`: no silent gaps) rather than carry on. Its own
 //! test binary and database, since it terminates every `LISTEN` backend
 //! in the database. Harness copied from `cross_instance.rs`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

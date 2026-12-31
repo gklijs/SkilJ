@@ -11,6 +11,10 @@
 //! Uncovered, with reason - see the doc comment at the bottom of this
 //! file: `surface-actor`/`surface-provides.SubjectErasure` (2) - the
 //! usual GraphQL-scaffolding gap.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{self, AccessLevel, Role, RoleAccessMapping, RoleStatus};

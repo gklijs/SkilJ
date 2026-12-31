@@ -9,6 +9,10 @@
 //! `deliver_to_subscriptions` rule it's paired with. Fixture shapes
 //! mirror that file's own `bounded_context`/`event_type`/`event`
 //! helpers exactly.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{AccessLevel, Role, RoleAccessMapping, RoleStatus};
@@ -324,4 +328,23 @@ fn subscription_selects_an_event_whose_type_copy_has_moved_on() {
         event_store::deliver_to_subscriptions(&later, &[subscription], |_, _| None, &[]).len(),
         1
     );
+}
+
+/// Extreme and zero capacities must be clamped rather than panicking inside
+/// `tokio::sync::broadcast::channel`. Never pass `usize::MAX >> 1`, which Tokio
+/// accepts and attempts to allocate eagerly.
+#[test]
+fn try_new_clamps_extreme_and_zero_capacities() {
+    for capacity in [usize::MAX, 0] {
+        match EventBroadcaster::try_new(capacity) {
+            Ok(broadcaster) => {
+                let _rx = broadcaster.subscribe();
+            }
+            // `AppendNotifier::try_new()` may fail if OS randomness is unavailable.
+            Err(skilj_core::error::Error::Encryption(_)) => {}
+            Err(other) => {
+                panic!("EventBroadcaster::try_new({capacity}) returned unexpected error: {other:?}")
+            }
+        }
+    }
 }

@@ -182,7 +182,7 @@ impl Recorder {
 
     fn write(&self, mut line: String) {
         let Some(file) = &self.file else { return };
-        let mut file = file.lock().unwrap();
+        let mut file = file.lock().unwrap_or_else(|e| e.into_inner());
         line.push('\n');
         file.write_all(line.as_bytes())
             .and_then(|()| file.flush())

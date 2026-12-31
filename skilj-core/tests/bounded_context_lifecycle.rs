@@ -27,6 +27,10 @@
 //! `surface-actor`/`surface-exposure`/`surface-provides` for the four
 //! GraphQL-only surfaces (9, `BoundedContextDeletion` included), same
 //! scaffolding gap as `CommandSubmission`'s.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{self, AccessLevel, Role, RoleAccessMapping, RoleStatus};

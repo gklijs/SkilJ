@@ -8,6 +8,10 @@
 //! `CommandDispatcher` actually receives is captured and asserted. The
 //! `DATABASE_URL`-then-embedded-Postgres-then-skip harness
 //! `deadline_cancel_ordering.rs` uses is reused, not re-explained.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use std::sync::{Arc, Mutex};
 
@@ -720,5 +724,170 @@ fn a_blob_subject_deadline_whose_subject_was_not_forgotten_still_fires() {
         let (decisions, status, _) = fire_blob_subject(&pool, false).await;
         assert_eq!(decisions, 1);
         assert_eq!(status, "fired");
+    });
+}
+
+struct FailingDispatcher;
+
+impl CommandDispatcher for FailingDispatcher {
+    fn dispatch(
+        &self,
+        _bounded_context: &str,
+        _command_type: &str,
+        _payload: &str,
+        _matching_events: &[Event],
+    ) -> Option<skilj_core::error::Result<CommandDecision>> {
+        None
+    }
+    fn dispatch_with(
+        &self,
+        _bounded_context: &str,
+        _command_type: &str,
+        _payload: &str,
+        _matching_events: &[Event],
+        _snapshots: &[SnapshotState],
+        _context: &DecisionContext,
+    ) -> Option<skilj_core::error::Result<CommandDecision>> {
+        Some(Err(skilj_core::error::Error::BlobStore(
+            "simulated deadline failure".to_string(),
+        )))
+    }
+    fn required_role(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+        None
+    }
+    fn snapshot_name(&self, _: &str, _: &str) -> Option<Option<&'static str>> {
+        None
+    }
+    fn dispatch_from_snapshot(
+        &self,
+        _bounded_context: &str,
+        _command_type: &str,
+        _payload: &str,
+        _snapshot_state_json: &str,
+        _events_since_snapshot: &[Event],
+        _context: &DecisionContext,
+    ) -> Option<skilj_core::error::Result<CommandDecision>> {
+        Some(Err(skilj_core::error::Error::BlobStore(
+            "simulated deadline failure".to_string(),
+        )))
+    }
+}
+
+async fn seed_due_deadline_at_max_attempts(
+    pool: &Pool,
+) -> (BoundedContext, skilj_core::event_cache::EventCache) {
+    let bc = seed_bounded_context(pool).await;
+    let placed = seed_event_type(pool, &bc).await;
+    append(pool, &placed).await;
+    seed_command_type(pool, &bc, "SendReminder").await;
+    let name: &'static str = Box::leak(bc.name.clone().into_boxed_str());
+    let schedules = SchedulesAt {
+        info: schedule_info(name),
+        fire_at: test_now() - jiff::SignedDuration::from_mins(1),
+        expires_at: None,
+    };
+    let cache = skilj_core::event_cache::EventCache::new(0);
+    db::catch_up_schedule_deadline(pool, &schedules.info, &schedules, &cache)
+        .await
+        .expect("scheduling deadline must succeed");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE \"bc_{}\".deadlines SET attempt_count = $1, payload = $2",
+        bc.name
+    )))
+    .bind(i32::MAX)
+    .bind(r#"{"order_id":"o-1"}"#)
+    .execute(pool)
+    .await
+    .expect("seeding attempt_count = i32::MAX must succeed");
+    (bc, cache)
+}
+
+/// Failing a due deadline whose persisted `attempt_count` is already `i32::MAX`
+/// must saturate at `i32::MAX` instead of overflowing: a bounded policy parks
+/// the row (clearing its payload) and records a matching parked delivery, while
+/// an unbounded policy leaves it pending with no parked delivery.
+#[test]
+fn deadline_at_i32_max_attempts_parks_under_bounded_policy_and_retries_under_unbounded_policy() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let now = test_now();
+        let broadcaster = skilj_core::event_store::EventBroadcaster::new(16);
+
+        let (bounded_bc, bounded_cache) = seed_due_deadline_at_max_attempts(&pool).await;
+        db::fire_due_deadlines(
+            &pool,
+            &FailingDispatcher,
+            &NoProjections,
+            &NoSnapshots,
+            &broadcaster,
+            &bounded_cache,
+            &bounded_bc.name,
+            now,
+            None,
+            &skilj_retry::RetryPolicy::default(),
+            &[],
+        )
+        .await
+        .expect("firing bounded deadline at i32::MAX attempts must not fail");
+        let (bounded_status, bounded_attempts, bounded_payload): (String, i32, String) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT status, attempt_count, payload FROM \"bc_{}\".deadlines LIMIT 1",
+                bounded_bc.name
+            )))
+            .fetch_one(&pool)
+            .await
+            .expect("bounded deadline row must exist");
+        assert_eq!(bounded_status, "parked");
+        assert_eq!(bounded_attempts, i32::MAX);
+        assert_eq!(bounded_payload, "{}");
+        let bounded_parked = db::list_parked_deliveries(&pool, &bounded_bc.name)
+            .await
+            .expect("listing bounded parked deliveries must succeed");
+        assert_eq!(bounded_parked.len(), 1);
+        assert_eq!(bounded_parked[0].kind, db::ParkedDeliveryKind::Deadline);
+        assert_eq!(bounded_parked[0].attempt_count, i32::MAX);
+        assert_eq!(
+            bounded_parked[0].request_json,
+            serde_json::json!({"order_id": "o-1"})
+        );
+
+        let (unbounded_bc, unbounded_cache) = seed_due_deadline_at_max_attempts(&pool).await;
+        let unbounded_policy = skilj_retry::RetryPolicy::unbounded(
+            std::time::Duration::from_secs(1),
+            2.0,
+            std::time::Duration::from_secs(300),
+        );
+        db::fire_due_deadlines(
+            &pool,
+            &FailingDispatcher,
+            &NoProjections,
+            &NoSnapshots,
+            &broadcaster,
+            &unbounded_cache,
+            &unbounded_bc.name,
+            now,
+            None,
+            &unbounded_policy,
+            &[],
+        )
+        .await
+        .expect("firing unbounded deadline at i32::MAX attempts must not fail");
+        let (unbounded_status, unbounded_attempts, unbounded_payload): (String, i32, String) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT status, attempt_count, payload FROM \"bc_{}\".deadlines LIMIT 1",
+                unbounded_bc.name
+            )))
+            .fetch_one(&pool)
+            .await
+            .expect("unbounded deadline row must exist");
+        assert_eq!(unbounded_status, "pending");
+        assert_eq!(unbounded_attempts, i32::MAX);
+        assert_eq!(unbounded_payload, r#"{"order_id":"o-1"}"#);
+        let unbounded_parked = db::list_parked_deliveries(&pool, &unbounded_bc.name)
+            .await
+            .expect("listing unbounded parked deliveries must succeed");
+        assert!(unbounded_parked.is_empty());
     });
 }

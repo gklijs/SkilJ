@@ -26,6 +26,10 @@
 //! ordinary schema-evolution behaviour - so it uses a fresh,
 //! `unique_name`-scoped template bounded context instead, fully isolated
 //! from the compiled fixture the dispatch test needs.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

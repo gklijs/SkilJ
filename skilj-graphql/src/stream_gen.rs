@@ -79,7 +79,7 @@ impl<Ok, Err> TryYielder<Ok, Err> {
         let mut pending = Some(item);
         poll_fn(move |_cx| match pending.take() {
             Some(item) => {
-                *slot.lock().unwrap() = Some(item);
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(item);
                 Poll::Pending
             }
             None => Poll::Ready(()),
@@ -104,7 +104,7 @@ impl<Ok, Err, Fut: Future<Output = ()>> Stream for Generator<Ok, Err, Fut> {
                 this.body = None;
             }
         }
-        if let Some(item) = this.slot.lock().unwrap().take() {
+        if let Some(item) = this.slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
             Poll::Ready(Some(item))
         } else if this.body.is_none() {
             Poll::Ready(None)

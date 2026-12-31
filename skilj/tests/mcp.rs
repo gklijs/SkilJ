@@ -9,7 +9,10 @@
 //! cleared (OP-4, OP-9, OP-10, OP-11). Replay refuses a command type or a
 //! history with sensitive fields, and an accepted decision whose events
 //! carry one is answered without them (OP-3).
-
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 #![cfg(feature = "mcp")]
 
 use schemars::JsonSchema;

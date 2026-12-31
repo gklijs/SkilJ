@@ -29,6 +29,10 @@
 //! otherwise from `PATH` (`DATABASE_URL` to run against a server of your
 //! own, as the other benchmarks). See docs/performance.md and
 //! docs/architecture.md §184 for the numbers.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 mod deposit_bench;
 

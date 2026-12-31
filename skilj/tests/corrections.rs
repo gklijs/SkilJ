@@ -2,6 +2,10 @@
 //! against Postgres, on the case that makes them hard: a unique email address
 //! that is a blind tag, so `decide()` can't compare values and the old value
 //! has to be released by tags alone.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff_sqlx::ToSqlx;
 use schemars::JsonSchema;

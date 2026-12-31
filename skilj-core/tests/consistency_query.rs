@@ -4,6 +4,10 @@
 //! event and whether its own ticket id was used, not every event carrying
 //! the company's tag. Same `DATABASE_URL`-then-embedded-Postgres-then-skip
 //! harness as `submit_command.rs`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;

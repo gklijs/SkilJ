@@ -8,6 +8,10 @@
 //! known key is fine here) - in `support`, shared with `agent_tools.rs`,
 //! since `server.rs`'s own copy lives in a binary, not something a test
 //! file can pull in.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 mod support;
 

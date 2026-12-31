@@ -198,6 +198,7 @@ fn status_for(err: &CoreError) -> StatusCode {
             EventStoreError::SensitiveFieldTagOverlap => StatusCode::BAD_REQUEST,
             EventStoreError::SensitiveFieldSubjectAlias => StatusCode::BAD_REQUEST,
             EventStoreError::SchemaIncompatible => StatusCode::CONFLICT,
+            EventStoreError::SchemaVersionOverflow => StatusCode::INTERNAL_SERVER_ERROR,
             EventStoreError::TagMappingKeyDropped => StatusCode::CONFLICT,
             EventStoreError::InvalidBlindTagMapping => StatusCode::BAD_REQUEST,
             EventStoreError::BlindTagMismatch => StatusCode::CONFLICT,

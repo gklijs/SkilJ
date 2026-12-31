@@ -18,6 +18,10 @@
 //! Same `DATABASE_URL`-then-embedded-Postgres-then-skip harness and JWKS
 //! test server as `conformance.rs`, duplicated rather than shared, like
 //! every other test binary here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

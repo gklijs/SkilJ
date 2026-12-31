@@ -1,6 +1,11 @@
 //! Issue #158: isolated PostgreSQL protocol experiment, not production APIs.
 //! DATABASE_URL must name a disposable Docker PostgreSQL 18+ server.
 //! cargo test --release -p skilj --test dcb_concurrency_experiment dcb_concurrency_experiment -- --ignored --nocapture
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
+
 use futures_util::future::join_all;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::time::{Duration, Instant};

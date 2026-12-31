@@ -1202,7 +1202,7 @@ fn record_failure(
     let now = Timestamp::now();
     let state = match retry_state {
         Some(state) if state.sequence == sequence => {
-            state.attempt += 1;
+            state.attempt = state.attempt.saturating_add(1);
             state
         }
         _ => retry_state.insert(OutboundRetryState {
@@ -1543,5 +1543,39 @@ mod tests {
         .await
         .expect("204 No Content must succeed in report_parked_delivery");
         record_unparkable_message("test", "orders:0:1", "409 bounded_context_archived");
+    }
+
+    #[test]
+    fn record_failure_saturates_at_u32_max() {
+        let target = OutboundTarget {
+            credential: "tok.sec",
+            event_type: "OrderPlaced",
+            partition: None,
+            key_tag_key: None,
+        };
+        let policy = skilj_retry::RetryPolicy::unbounded(
+            std::time::Duration::from_secs(1),
+            2.0,
+            std::time::Duration::from_secs(60),
+        );
+        let now = Timestamp::now();
+        let mut retry_state = Some(OutboundRetryState {
+            sequence: 42,
+            attempt: u32::MAX,
+            first_failed_at: now,
+            next_attempt_at: now,
+        });
+        assert!(matches!(
+            record_failure(
+                &target,
+                "Kafka",
+                42,
+                &"transient failure",
+                &policy,
+                &mut retry_state,
+            ),
+            FailureOutcome::Backoff
+        ));
+        assert_eq!(retry_state.expect("retry state kept").attempt, u32::MAX);
     }
 }

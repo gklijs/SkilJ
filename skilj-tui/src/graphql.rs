@@ -251,14 +251,17 @@ pub fn with_prefix(document: &str, prefix: &str) -> String {
             _ => {}
         }
         let starts_name = (c.is_ascii_alphabetic() || c == '_')
-            && !document[..i]
-                .ends_with(|p: char| p.is_ascii_alphanumeric() || p == '_' || p == '$');
+            && !document.get(..i).is_some_and(|before| {
+                before.ends_with(|p: char| p.is_ascii_alphanumeric() || p == '_' || p == '$')
+            });
         if braces == 1 && parens == 0 && starts_name {
-            let end = document[i..]
+            let tail = document.get(i..).unwrap_or_default();
+            let len = tail
                 .find(|n: char| !(n.is_ascii_alphanumeric() || n == '_'))
-                .map_or(document.len(), |len| i + len);
-            let name = &document[i..end];
-            let rest = document[end..].trim_start();
+                .unwrap_or(tail.len());
+            let end = i + len;
+            let name = tail.get(..len).unwrap_or_default();
+            let rest = tail.get(len..).unwrap_or_default().trim_start();
             if !name.starts_with("__") && name != "on" && !rest.starts_with(':') {
                 let mut first = prefix.chars();
                 let lower: String = first
@@ -274,7 +277,10 @@ pub fn with_prefix(document: &str, prefix: &str) -> String {
                     .into_iter()
                     .chain(field)
                     .collect();
-                if document[..i].trim_end().ends_with(':') {
+                if document
+                    .get(..i)
+                    .is_some_and(|before| before.trim_end().ends_with(':'))
+                {
                     // Already aliased: only the field is renamed.
                     out.push_str(&format!("{lower}{upper}"));
                 } else {
@@ -537,10 +543,18 @@ pub fn spawn_live_events(
                 continue;
             }
             tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(max_delay);
+            delay = next_reconnect_delay(delay, max_delay);
         }
     });
     rx
+}
+
+/// Doubles `delay` without overflowing [`Duration`] and caps it at `max_delay`.
+fn next_reconnect_delay(
+    delay: std::time::Duration,
+    max_delay: std::time::Duration,
+) -> std::time::Duration {
+    delay.saturating_mul(2).min(max_delay)
 }
 
 /// Makes sure rustls has a process-level crypto provider before a
@@ -695,7 +709,24 @@ async fn recv_json(ws: &mut WsStream) -> Result<Value, ClientError> {
 
 #[cfg(test)]
 mod tests {
-    use super::with_prefix;
+    use super::{next_reconnect_delay, with_prefix};
+    use std::time::Duration;
+
+    #[test]
+    fn next_reconnect_delay_saturates_on_duration_max() {
+        assert_eq!(
+            next_reconnect_delay(Duration::MAX, Duration::MAX),
+            Duration::MAX
+        );
+        assert_eq!(
+            next_reconnect_delay(Duration::MAX, Duration::from_secs(30)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            next_reconnect_delay(Duration::from_secs(2), Duration::from_secs(30)),
+            Duration::from_secs(4)
+        );
+    }
 
     #[test]
     fn root_fields_are_prefixed_and_aliased_back() {

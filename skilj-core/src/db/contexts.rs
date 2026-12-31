@@ -429,7 +429,9 @@ pub async fn list_bounded_contexts(pool: &Pool) -> crate::error::Result<Vec<Boun
         let template = contexts_by_name.get(&template_name).cloned().expect(
             "bounded_contexts.template references a bounded_contexts row that no longer exists",
         );
-        contexts_by_name.get_mut(&name).unwrap().template = Some(Box::new(template));
+        if let Some(context) = contexts_by_name.get_mut(&name) {
+            context.template = Some(Box::new(template));
+        }
     }
 
     // Name order, deliberately, and the reason is a caller-visible

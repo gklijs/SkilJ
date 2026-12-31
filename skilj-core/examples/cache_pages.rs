@@ -36,7 +36,7 @@ fn main() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap()
+        .expect("build tokio runtime")
         .block_on(run());
 }
 
@@ -44,9 +44,11 @@ async fn run() {
     let pool =
         db::connect(&std::env::var("DATABASE_URL").expect("dedicated benchmark database URL"))
             .await
-            .unwrap();
-    db::migrate(&pool).await.unwrap();
-    let now = "2026-11-08T00:00:00Z".parse().unwrap();
+            .expect("connect to benchmark database");
+    db::migrate(&pool).await.expect("run migrations");
+    let now = "2026-11-08T00:00:00Z"
+        .parse()
+        .expect("parse constant timestamp");
     let bc = BoundedContext {
         name: format!("cache_probe_{}", skilj_core::shared::generate_token_id()),
         status: BoundedContextStatus::Active,
@@ -73,13 +75,19 @@ async fn run() {
         last_fired_at: None,
         event_read_allowed: true,
     };
-    db::insert_bounded_context(&pool, &bc).await.unwrap();
-    db::upsert_event_type(&pool, &event_type).await.unwrap();
+    db::insert_bounded_context(&pool, &bc)
+        .await
+        .expect("insert bounded context");
+    db::upsert_event_type(&pool, &event_type)
+        .await
+        .expect("upsert Deposited event type");
     let rare = EventType {
         name: "Rare".into(),
         ..event_type.clone()
     };
-    db::upsert_event_type(&pool, &rare).await.unwrap();
+    db::upsert_event_type(&pool, &rare)
+        .await
+        .expect("upsert Rare event type");
     let events: Vec<Event> = (0..10_000)
         .map(|sequence| Event {
             bounded_context: bc.clone(),
@@ -108,14 +116,18 @@ async fn run() {
         .collect();
     // Insert through the normal writer so cache hydration/registrations are real.
     for event in &events {
-        let sequence = db::next_sequence(&pool, &bc.name).await.unwrap();
+        let sequence = db::next_sequence(&pool, &bc.name)
+            .await
+            .expect("allocate next sequence");
         assert_eq!(sequence, event.sequence);
-        db::insert_event(&pool, event, None).await.unwrap();
+        db::insert_event(&pool, event, None)
+            .await
+            .expect("insert probe event");
     }
     println!("window,page,selection,path,mean_requested_bytes,mean_allocations,p95_us");
     for window in [1000, 10_000] {
         let cache = EventCache::new(window);
-        cache.warm(&pool, &bc.name).await.unwrap();
+        cache.warm(&pool, &bc.name).await.expect("warm event cache");
         let after = 10_000 - window as i64 - 1;
         for size in [1, 100] {
             for name in [None, Some("Rare")] {
@@ -141,15 +153,15 @@ async fn run() {
                                 },
                             )
                             .await
-                            .unwrap();
+                            .expect("read bounded event chunk");
                         } else {
                             // Previous production selection order, including freshening
                             // and current registration copies on every served record.
                             let events = cache
                                 .try_events_after(&pool, &bc.name, after)
                                 .await
-                                .unwrap()
-                                .unwrap();
+                                .expect("read events after sequence")
+                                .expect("warmed cache returns events");
                             black_box(
                                 events
                                     .into_iter()
@@ -182,5 +194,5 @@ async fn run() {
     }
     db::hard_delete_bounded_context(&pool, &bc.name)
         .await
-        .unwrap();
+        .expect("hard-delete probe bounded context");
 }

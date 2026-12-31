@@ -80,6 +80,70 @@ Two panic classes are not covered by this check:
   runtime overflow checks are disabled, so checked arithmetic or explicit
   bounds checks remain necessary wherever overflow would be a bug.
 
+## Workspace panic-lint policy
+
+Root `Cargo.toml` enables four Clippy lints workspace-wide under
+`[workspace.lints.clippy]`: `string_slice = "warn"`, `unwrap_used = "warn"`,
+`unimplemented = "warn"`, and `todo = "warn"`. Root `clippy.toml` sets
+`allow-unwrap-in-tests = true` alongside the existing `sqlx::Transaction::commit`
+restriction.
+
+- **Scope of `allow-unwrap-in-tests` and integration tests (UD1 Option A):**
+  Clippy's `allow-unwrap-in-tests = true` exempts `#[test]` functions and
+  `#[cfg(test)]` modules, not plain helper functions in integration tests
+  (`tests/*.rs`) or examples (`examples/*.rs`). All five `src/` hits were fixed
+  (`skilj-core/src/db/contexts.rs`, `skilj-graphql/src/federation.rs`,
+  `skilj-graphql/src/stream_gen.rs`, `skilj-test-support/src/bench.rs`), all
+  fourteen `.unwrap()` calls in `skilj-core/examples/cache_pages.rs` were
+  replaced with `.expect("...")`, `EventType::scheduled_payload` carries
+  `#[expect(clippy::unimplemented, reason = "...")]`, and the 150 flagged
+  integration-test files (including `tests/*/mod.rs`) carry
+  `#![expect(clippy::unwrap_used, reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules")]`.
+  Those headers were verified under the CI feature sets (default,
+  `--features skilj/local,skilj/mcp`, and `--features skilj-kafka/zstd`).
+  Non-CI cfg or feature combinations may hit `unfulfilled_lint_expectations`
+  under `-D warnings`; resolve that by changing the affected file's header to
+  `#![allow(clippy::unwrap_used, reason = "...")]`.
+- **Lints kept off:** `clippy::expect_used` remains off because deliberate
+  invariants use `.expect("...")` with an explanation.
+  `clippy::arithmetic_side_effects` remains off because it produces high noise
+  on bounded indices and SQL-backed counters.
+- **Profile overflow flags do not protect library consumers:** enabling
+  `overflow-checks = true` in a workspace profile affects only this workspace's
+  builds; downstream applications control their own `release` profile, so
+  library code must use checked, saturating, or explicitly clamped operations.
+- **No `Instant + configurable Duration` (issue #329):** always bound waits
+  with `skilj_retry::cap_wait` or checked arithmetic so extreme configured
+  durations cannot panic on `Instant` addition. In `skilj-temporal`,
+  `next_retry_deadline` caps with `skilj_retry::cap_wait` (30 years) and steps
+  down through `[86_400, 3_600, 60, 1]` seconds via `checked_add` before
+  falling back to `now`, avoiding reliance on assumed OS `Instant` range bounds
+  and avoiding silently collapsing straight to an immediate retry.
+- **Capacity clamping and terminal Kafka offsets (issue #332, UD2 Option A):**
+  `EventBroadcaster::try_new` clamps capacities to `1..=1_048_576` (`1 << 20`)
+  and logs a `warn` on clamping; `CommandBatcher::leader_permits` clamps both
+  explicit and pool-derived counts to `1..=Semaphore::MAX_PERMITS`. In
+  `skilj-kafka`, reaching `i64::MAX` logs an error and skips commit/message,
+  marks the partition `exhausted` and `paused`, pauses fetching on that
+  partition while already-queued `< i64::MAX` messages drain and commit, drops
+  buffered post-exhaustion deliveries silently, and never resumes an exhausted
+  partition (other partitions continue running).
+- **Accepted SQL-backed `i64`/`INT` arithmetic:** PostgreSQL `BIGINT`
+  sequences (`Event.sequence` and siblings) take roughly 292,000 years to
+  exhaust at one million inserts per second. In
+  `skilj-core/src/db/routes.rs:879`, SQL `attempt_count = attempt_count + 1`
+  runs on PostgreSQL `INT`, which fails loudly with an overflow error rather
+  than wrapping silently.
+- **`skilj-core` `indexing_slicing` triage (issue #332):** running
+  `cargo clippy -p skilj-core --lib -- -W clippy::indexing_slicing` found 43
+  hits across 10 files (`base64.rs` 6, `blind.rs` 2, `db/approvals.rs` 1,
+  `db/projection_records.rs` 1, `db/events.rs` 1, `db/commands.rs` 2,
+  `db/projection_consumers.rs` 8, `db/database_url.rs` 2,
+  `event_store/mod.rs` 18, `shared/mod.rs` 2). The lint stays disabled.
+- **Deferred non-core CGA expansion:** expanding CGA beyond `skilj-core`
+  (to `skilj-graphql`, `skilj-rest`, `skilj-mcp`, the bridges, and other
+  workspace crates) is deferred until the `skilj-core` baseline shrinks.
+
 ## Reducing findings
 
 The chrono → jiff switch (RUSTSEC-2026-0543, docs/architecture.md §254)
@@ -466,3 +530,11 @@ removed, and CGA conservatively records `jiff::Timestamp::duration_since` on
 `now.duration_since(state.rotated_at) < every` (as already present for
 `deadlines.rs` and `routes.rs`). Tool, configuration, lockfile and analysis
 gaps are unchanged.
+
+Issue #332's panic-lint and overflow-hardening pass (docs/architecture.md §293)
+re-records the baseline from 8,005 to 8,003 potential panic occurrences with
+3,354 analysis gaps unchanged. Replacing `contexts_by_name.get_mut(&name).unwrap()`
+in `skilj-core/src/db/contexts.rs` removes one `Option::unwrap` finding and
+reduces the `Option<Box<BoundedContext>>` drop count from 2 to 1, while
+updating the source spans of `Box::new`, that drop, and `HashMap::get_mut`.
+Tool, configuration, lockfile and analysis gaps are unchanged.

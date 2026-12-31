@@ -121,11 +121,18 @@ repository = "https://github.com/gklijs/SkilJ"
 
 # Lints every crate opts into with `[lints] workspace = true`. Kept to the
 # few that guard rules this workspace already follows (AGENTS.md): every
-# public enum of a library crate is `#[non_exhaustive]`, and every
-# suppression says why. CI's `-D warnings` makes them errors.
+# public enum of a library crate is `#[non_exhaustive]`, every suppression
+# says why, and panic-prone string slicing, `unwrap`, `unimplemented!`, and
+# `todo!` are flagged workspace-wide (`clippy.toml` allows `unwrap` inside
+# `#[test]` functions and `#[cfg(test)]` modules; see scripts/cga/README.md).
+# CI's `-D warnings` makes them errors.
 [workspace.lints.clippy]
 exhaustive_enums = "warn"
 allow_attributes_without_reason = "warn"
+string_slice = "warn"
+unwrap_used = "warn"
+unimplemented = "warn"
+todo = "warn"
 
 # Shared dependency versions across the workspace, so crates that share a
 # dependency (e.g. skilj-core and skilj-graphql both need serde) can't drift

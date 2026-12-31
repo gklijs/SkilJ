@@ -6,6 +6,10 @@
 //! see its own doc comment for the details, duplicated here rather than
 //! extracted into shared test-support (not yet worth it for two files,
 //! the same call this project's earlier passes already made).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

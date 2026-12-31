@@ -4,6 +4,10 @@
 //! and what holds a blob back from it; and a deleted bounded context's
 //! bytes. Same `DATABASE_URL`-then-embedded-Postgres-then-skip harness as
 //! `blob_references.rs`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

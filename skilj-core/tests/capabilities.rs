@@ -5,6 +5,10 @@
 //! The persistence of a change is `persistence.rs`'s business; the gates
 //! the capabilities open are `projection_owner_scoping.rs`'s and
 //! `private_field_visibility.rs`'s.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{

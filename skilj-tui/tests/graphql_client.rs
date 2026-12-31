@@ -3,6 +3,10 @@
 //! `{query, variables}` body shape) and how it parses a response back
 //! (`data` on success, `errors[]` - including the `code`/`traceId`
 //! extensions - into a typed `ClientError::Graphql` on failure).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use serde_json::{json, Value};
 use skilj_tui::graphql::{Client, ClientError};

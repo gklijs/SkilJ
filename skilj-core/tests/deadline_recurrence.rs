@@ -14,6 +14,10 @@
 //! The same `DATABASE_URL`-then-embedded-Postgres-then-skip harness
 //! `deadline_cancel_ordering.rs` already uses is reused here, not
 //! re-explained.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;

@@ -7,6 +7,10 @@
 //! Where the dossier goes: in the correction command's payload. Each event's
 //! `causation_id` is its command's id, so the retraction leads to it, and a
 //! payload field can be sensitive where a retraction's `reason` can't.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

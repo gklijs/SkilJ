@@ -9,6 +9,10 @@
 //! Needs Docker, as the broker crates' tests do: skipped with a `skipping:`
 //! line when it can't start a container, which fails CI (docs/architecture.md
 //! §223).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use serde_json::{json, Value};
 use skilj::{

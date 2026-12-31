@@ -1,4 +1,8 @@
 //! Non-object MCP agent tool definitions are omitted with a warning (docs/architecture.md §292).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use serde_json::json;
 use skilj_core::access_control::{CommandToken, TokenStatus};

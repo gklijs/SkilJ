@@ -9,6 +9,10 @@
 //! the same pattern `skilj-core/tests/jwt_verification.rs` uses, with the
 //! identical test RSA keypair - see that file's own doc comment for
 //! where it came from.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

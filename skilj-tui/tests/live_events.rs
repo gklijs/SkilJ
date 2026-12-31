@@ -5,6 +5,10 @@
 //! `errors: [{ code: "subscription_lagged" }]`, then `complete`. The client
 //! must report that, reconnect, and resubscribe with `fromSequence` set to
 //! the last sequence it delivered.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;

@@ -39,6 +39,10 @@
 //! an idle settle after each scenario's seed and setup, before its
 //! catch-up is timed, and after the catch-up ("Comparing two Postgres
 //! servers").
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;

@@ -4,6 +4,10 @@
 //! the cursor backwards with 409, as the real server does
 //! (docs/architecture.md §75) - an earlier mock accepted any order, which
 //! is how the bug in §169 went unnoticed.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::extract::State;
 use axum::http::StatusCode;

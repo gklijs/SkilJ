@@ -7,6 +7,10 @@
 //! `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS`, and `SKILJ_BENCH_SLOWDOWN_US`
 //! are `skilj_test_support::bench`'s (docs/performance.md, "Comparing two
 //! commits").
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::extract::State;
 use axum::http::StatusCode;

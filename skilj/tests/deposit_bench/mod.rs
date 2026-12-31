@@ -5,6 +5,10 @@
 //! the same command deciding from a `Balance` snapshot item (§19, §202);
 //! `DepositBlind` is an uncapped deposit whose query reads nothing
 //! (§201).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

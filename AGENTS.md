@@ -107,7 +107,7 @@ node --test scripts/cga/check.test.mjs
 
 The baseline compares finding identities and occurrence counts, so removing one finding cannot offset an unrelated new one. After an intended reduction, run `node scripts/cga/check.mjs --record` and review `scripts/cga/baseline.json`'s diff. Compiler failures and new analysis gaps (code CGA leaves out of the call graph, printed by the compatibility patch) fail the check. Tool/config changes require an explicit baseline update.
 
-Coverage is partial: `dyn Trait` calls reach no impl for a generic type (tracked as analysis gaps), and GraphQL, REST, and other crates are outside the initial baseline. This does not establish that requests cannot panic. See `scripts/cga/README.md` for coverage, setup, artifacts, and the compatibility patch. `[profile.cga]` is release with opt-level 2; normal builds stay on stable.
+Coverage is partial: `dyn Trait` calls reach no impl for a generic type (tracked as analysis gaps), and GraphQL, REST, and other crates are outside the initial baseline. This does not establish that requests cannot panic. See `scripts/cga/README.md` for coverage, setup, artifacts, the compatibility patch, the workspace panic-lint policy (`unwrap_used`, `string_slice`, `unimplemented`, `todo`), accepted SQL-backed `i64`/`INT` arithmetic rationales, `skilj-core` `indexing_slicing` triage, and deferred non-core CGA expansion. `[profile.cga]` is release with opt-level 2; normal builds stay on stable.
 
 ## CI checks
 

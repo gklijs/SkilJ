@@ -5,7 +5,10 @@
 //! always hand-written: the `decide_*` functions. The rest is proof that
 //! the generated `BlindTag`, blind tag mappings and sensitive fields
 //! compile and work against a real Postgres.
-
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 #![allow(
     clippy::exhaustive_enums,
     reason = "includes skilj-codegen's generated code, whose event enum is exhaustive"

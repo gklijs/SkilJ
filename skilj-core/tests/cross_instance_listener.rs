@@ -5,6 +5,10 @@
 //! listening again before it does. Its own test binary (and database):
 //! it terminates every `LISTEN` backend in the database, which would
 //! disturb any other listener sharing it.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use skilj_core::cross_instance::{self, Listener, Message};
 use skilj_core::db::{self, Pool};

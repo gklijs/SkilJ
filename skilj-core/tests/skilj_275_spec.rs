@@ -22,6 +22,10 @@
 //!
 //! Tests requiring new public items or crate-internal hooks/counters remain
 //! deferred to unit/integration tests added alongside the implementation.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -278,7 +282,9 @@ fn assert_token_join_table_first(sql: &str, schema: &str, type_table: &str) {
         .to_ascii_uppercase()
         .find(" FROM ")
         .unwrap_or_else(|| panic!("expected FROM clause in SQL: {sql}"));
-    let tail = &sql[from_pos..];
+    let tail = sql
+        .get(from_pos..)
+        .unwrap_or_else(|| panic!("invalid FROM offset in SQL: {sql}"));
     let access_tokens_table = format!("{schema}.access_tokens");
     let type_table_fq = format!("{schema}.{type_table}");
 

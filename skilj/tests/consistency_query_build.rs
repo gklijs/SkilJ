@@ -1,6 +1,10 @@
 //! What `build()` refuses in a command type's `consistency_query()`
 //! (docs/architecture.md §198, §201). Checked before `build()` connects, so no
 //! database is needed: the URL below is never dialled.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

@@ -6,6 +6,10 @@
 //! `tests/schema_driven_forms.rs` already established for issue #8 -
 //! see that file's own doc comment for why a bogus-endpoint fetch task
 //! spawned in the background is harmless and never awaited here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;

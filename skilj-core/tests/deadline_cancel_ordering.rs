@@ -4,6 +4,10 @@
 //! event into a deadline, the cancel matched nothing, the deadline was
 //! created a moment later and fired regardless. Here the two catch-ups are
 //! driven by hand in exactly that order.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;

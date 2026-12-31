@@ -25,6 +25,10 @@
 //! after an intended change, re-record them with
 //! `SKILJ_RECORD_IMPORT=1 cargo test -p skilj-codegen --test import` and
 //! review the diff.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use skilj_codegen::import::{import, Source};
 

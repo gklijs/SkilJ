@@ -261,7 +261,7 @@ impl<T: Copy> MessageRetry<T> {
         if another_instance {
             return RetryDecision::Wait(ANOTHER_INSTANCE_RETRY_DELAY);
         }
-        self.attempt += 1;
+        self.attempt = self.attempt.saturating_add(1);
         let first_failed_at = *self.first_failed_at.get_or_insert(now);
         if permanent || policy.is_exhausted(self.attempt, elapsed_since(first_failed_at)) {
             RetryDecision::Park {
@@ -277,6 +277,20 @@ impl<T: Copy> MessageRetry<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_retry_saturates_at_u32_max() {
+        let policy = RetryPolicy::unbounded(Duration::from_secs(1), 2.0, Duration::from_secs(60));
+        let mut retry = MessageRetry {
+            attempt: u32::MAX,
+            first_failed_at: Some(0),
+        };
+        assert_eq!(
+            retry.on_failure(&policy, 1, |_| Duration::ZERO, false, false),
+            RetryDecision::Wait(Duration::from_secs(60))
+        );
+        assert_eq!(retry.attempt(), u32::MAX);
+    }
 
     #[test]
     fn message_retry_parks_once_the_policy_is_exhausted() {

@@ -6,6 +6,10 @@
 //! the builder's limit for the next write, and clearing it brings the
 //! builder's back. Same `DATABASE_URL`-then-embedded-Postgres-then-skip
 //! harness as `payload_validation.rs`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

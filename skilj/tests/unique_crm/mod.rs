@@ -35,7 +35,10 @@
 //!   address now; the store rejects `retraction_target_mismatch` for a
 //!   release of another address than the payload's, which the decision reads
 //!   the history of.
-
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 // Each test binary that includes this module uses a different part of it.
 #![allow(
     dead_code,

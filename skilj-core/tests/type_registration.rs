@@ -16,6 +16,10 @@
 //! obligations belongs to `RegisterProjection`/`RebuildProjection`/
 //! `DiscardProjectionRebuild`, not yet propagated - see
 //! `event_store`'s own doc comment).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{self, AccessLevel, Role, RoleAccessMapping, RoleStatus};
@@ -2031,4 +2035,110 @@ fn declaration_problems_accepts_two_sensitive_fields_sharing_a_subject_field() {
     assert!(!problems
         .iter()
         .any(|p| { p.error.code() == event_store::Error::SensitiveFieldSubjectAlias.code() }));
+}
+
+/// Re-registering an `EventType` with an evolved backwards-compatible schema
+/// when `schema_version` is already `i64::MAX` must return
+/// `schema_version_overflow` instead of overflowing.
+#[test]
+fn register_event_type_rejects_schema_version_overflow() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+    let existing = EventType {
+        schema_version: i64::MAX,
+        ..existing_event_type(schema_v1(), Vec::new())
+    };
+
+    match event_store::register_event_type(
+        &mapping,
+        &bc,
+        "OrderPlaced".into(),
+        schema_v2_added_optional_field(),
+        Vec::new(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        None,
+        false,
+        Some(&existing),
+        timestamp(0),
+    ) {
+        Err(err) => assert_eq!(SkiljRejection::code(&err), "schema_version_overflow"),
+        Ok(other) => panic!("expected schema_version_overflow error, got {other:?}"),
+    }
+
+    match event_store::register_event_type(
+        &mapping,
+        &bc,
+        "OrderPlaced".into(),
+        schema_v1(),
+        Vec::new(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        false,
+        false,
+        false,
+        None,
+        None,
+        false,
+        Some(&existing),
+        timestamp(0),
+    ) {
+        Ok(registration) => assert_eq!(registration.event_type().schema_version, i64::MAX),
+        Err(err) => panic!("unchanged schema at i64::MAX should succeed, got {err:?}"),
+    }
+}
+
+/// Re-registering a `CommandType` with an evolved backwards-compatible schema
+/// when `schema_version` is already `i64::MAX` must return
+/// `schema_version_overflow` instead of overflowing.
+#[test]
+fn register_command_type_rejects_schema_version_overflow() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+    let existing = CommandType {
+        schema_version: i64::MAX,
+        ..existing_command_type(schema_v1(), Vec::new())
+    };
+
+    match event_store::register_command_type(
+        &mapping,
+        &bc,
+        "PlaceOrder".into(),
+        schema_v2_added_optional_field(),
+        Vec::new(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        false,
+        Some(&existing),
+    ) {
+        Err(err) => assert_eq!(SkiljRejection::code(&err), "schema_version_overflow"),
+        Ok(other) => panic!("expected schema_version_overflow error, got {other:?}"),
+    }
+
+    match event_store::register_command_type(
+        &mapping,
+        &bc,
+        "PlaceOrder".into(),
+        schema_v1(),
+        Vec::new(),
+        None,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        false,
+        Some(&existing),
+    ) {
+        Ok(registration) => assert_eq!(registration.command_type().schema_version, i64::MAX),
+        Err(err) => panic!("unchanged schema at i64::MAX should succeed, got {err:?}"),
+    }
 }

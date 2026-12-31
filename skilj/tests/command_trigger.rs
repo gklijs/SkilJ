@@ -6,6 +6,10 @@
 //! `skilj-core/tests/persistence.rs`/`skilj/tests/reconciliation.rs` -
 //! see either's own doc comment for the details, not repeated a third
 //! time here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

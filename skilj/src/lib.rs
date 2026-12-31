@@ -3606,7 +3606,14 @@ impl SkiljBuilder {
     /// opt-in override" register `async_projection_poll_interval` already
     /// lives in.
     ///
-    /// Clamped to at least 1 - a zero-capacity broadcast channel can't exist.
+    /// Clamped to `1..=1_048_576` (`1 << 20`) - a zero-capacity broadcast
+    /// channel can't exist, and larger buffers risk excessive allocation or
+    /// panicking inside `tokio::sync::broadcast::channel`. Values outside
+    /// that range emit a `warn` log when clamped. Because Tokio eagerly
+    /// allocates the full ring buffer (`Vec<Mutex<Slot<Event>>>`) at
+    /// construction time, values near the ceiling allocate hundreds of MB of
+    /// heap; `1_048_576` is an upper safety ceiling, not a recommended
+    /// default.
     pub fn event_broadcast_capacity(mut self, capacity: usize) -> Self {
         self.event_broadcast_capacity = capacity;
         self

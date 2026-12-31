@@ -685,13 +685,103 @@ enum Handled {
 }
 
 /// One partition's state in [`run_inbound_until`]: whether a message of
-/// it is in flight, the messages received behind that one, and the
-/// offset the next new message must be at least.
+/// it is in flight, whether it is paused (backpressure or exhausted at
+/// `i64::MAX`), whether it reached the terminal `i64::MAX` offset, the
+/// messages received behind the in-flight batch, and the offset the next
+/// new message must be at least.
 struct PartitionQueue<'m> {
     busy: bool,
     paused: bool,
+    exhausted: bool,
     queue: VecDeque<(OwnedMessage, &'m InboundMapping)>,
     next_offset: i64,
+}
+
+/// Returns the next Kafka offset to commit (`offset + 1`), or `None` when
+/// `offset` is `i64::MAX` and cannot advance without overflowing.
+fn checked_commit_offset(topic: &str, partition: i32, offset: i64) -> Option<Offset> {
+    match offset.checked_add(1) {
+        Some(next) => Some(Offset::Offset(next)),
+        None => {
+            tracing::error!(
+                topic,
+                partition,
+                offset,
+                "Kafka offset cannot advance past i64::MAX - skipping commit"
+            );
+            None
+        }
+    }
+}
+
+/// Advances `next_offset` past `msg_offset` when it is new and representable.
+/// Returns `false` for duplicate offsets (`< *next_offset`) or at `i64::MAX`,
+/// leaving `*next_offset` unchanged.
+fn advance_next_offset(
+    next_offset: &mut i64,
+    topic: &str,
+    partition: i32,
+    msg_offset: i64,
+) -> bool {
+    if msg_offset < *next_offset {
+        tracing::debug!(
+            topic,
+            partition,
+            offset = msg_offset,
+            "message already received - skipping"
+        );
+        return false;
+    }
+    let Some(next) = msg_offset.checked_add(1) else {
+        tracing::error!(
+            topic,
+            partition,
+            offset = msg_offset,
+            "Kafka offset reached i64::MAX - skipping message and exhausting partition"
+        );
+        return false;
+    };
+    *next_offset = next;
+    true
+}
+
+/// Outcome of recording a received message's offset in a partition queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartitionOffsetOutcome {
+    /// Message is new and representable; enqueue or dispatch it.
+    Accept,
+    /// Message is skipped (already received or partition already exhausted).
+    Skip,
+    /// Message offset is `i64::MAX`; skip it, mark the partition exhausted,
+    /// and pause fetching on that partition while already-queued `< i64::MAX`
+    /// messages drain and other partitions continue running.
+    ExhaustAndPause,
+}
+
+fn record_partition_offset(
+    state: &mut PartitionQueue<'_>,
+    topic: &str,
+    partition: i32,
+    msg_offset: i64,
+) -> PartitionOffsetOutcome {
+    if state.exhausted {
+        return PartitionOffsetOutcome::Skip;
+    }
+    if advance_next_offset(&mut state.next_offset, topic, partition, msg_offset) {
+        return PartitionOffsetOutcome::Accept;
+    }
+    if msg_offset == i64::MAX {
+        state.exhausted = true;
+        state.paused = true;
+        return PartitionOffsetOutcome::ExhaustAndPause;
+    }
+    PartitionOffsetOutcome::Skip
+}
+
+/// Returns `true` when a paused partition should resume fetching after
+/// draining to or below half the buffer. Exhausted partitions never resume.
+fn should_resume_partition(state: &PartitionQueue<'_>) -> bool {
+    state.paused && !state.exhausted && state.queue.len() <= INBOUND_PARTITION_BUFFER / 2
 }
 
 /// The next messages of a partition, up to `max`, in order, with their
@@ -720,12 +810,11 @@ fn partition_list(topic: &str, partition: i32) -> TopicPartitionList {
 /// Commits `msg`'s offset - the next offset to read, like
 /// `commit_message` does.
 fn commit(consumer: &StreamConsumer, msg: &OwnedMessage) {
+    let Some(next) = checked_commit_offset(msg.topic(), msg.partition(), msg.offset()) else {
+        return;
+    };
     let mut list = TopicPartitionList::new();
-    if let Err(e) = list.add_partition_offset(
-        msg.topic(),
-        msg.partition(),
-        Offset::Offset(msg.offset() + 1),
-    ) {
+    if let Err(e) = list.add_partition_offset(msg.topic(), msg.partition(), next) {
         tracing::error!("committing a Kafka offset failed: {e}");
         return;
     }
@@ -1187,7 +1276,7 @@ pub async fn run_inbound_until_with(
                     Some((next, mapping)) => in_flight.push(start(next, mapping)),
                     None => state.busy = false,
                 }
-                if state.paused && state.queue.len() <= INBOUND_PARTITION_BUFFER / 2 {
+                if should_resume_partition(state) {
                     state.paused = false;
                     if let Err(e) = consumer.resume(&partition_list(&key.0, key.1)) {
                         // Most likely revoked meanwhile; a new assignment
@@ -1235,6 +1324,7 @@ pub async fn run_inbound_until_with(
                     .or_insert_with(|| PartitionQueue {
                         busy: false,
                         paused: false,
+                        exhausted: false,
                         queue: VecDeque::new(),
                         next_offset: i64::MIN,
                     });
@@ -1242,16 +1332,23 @@ pub async fn run_inbound_until_with(
                 // again from the last committed offset - messages already
                 // queued or handled here. Dispatching them again would be
                 // harmless (skilj dedupes them) but out of order.
-                if msg.offset() < state.next_offset {
-                    tracing::debug!(
-                        topic,
-                        partition = msg.partition(),
-                        offset = msg.offset(),
-                        "message already received - skipping"
-                    );
-                    continue;
+                // At i64::MAX, no representable next offset exists, so mark
+                // the partition exhausted and pause fetching while queued
+                // messages below i64::MAX finish draining.
+                match record_partition_offset(state, topic, msg.partition(), msg.offset()) {
+                    PartitionOffsetOutcome::Accept => {}
+                    PartitionOffsetOutcome::Skip => continue,
+                    PartitionOffsetOutcome::ExhaustAndPause => {
+                        if let Err(e) = consumer.pause(&partition_list(topic, msg.partition())) {
+                            tracing::warn!(
+                                topic,
+                                partition = msg.partition(),
+                                "pausing an exhausted partition failed: {e}"
+                            );
+                        }
+                        continue;
+                    }
                 }
-                state.next_offset = msg.offset() + 1;
                 let partition = msg.partition();
                 let msg = msg.detach();
                 if !state.busy {
@@ -1367,5 +1464,83 @@ mod tests {
             highest_contiguous_commit(&all_commit).map(Message::offset),
             Some(2)
         );
+    }
+
+    #[test]
+    fn checked_commit_offset_rejects_i64_max() {
+        assert_eq!(checked_commit_offset("orders", 0, i64::MAX), None);
+        assert_eq!(
+            checked_commit_offset("orders", 0, i64::MAX - 1),
+            Some(Offset::Offset(i64::MAX))
+        );
+    }
+
+    #[test]
+    fn advance_next_offset_rejects_i64_max() {
+        let mut next = i64::MAX - 1;
+        assert!(!advance_next_offset(&mut next, "orders", 0, i64::MAX - 2));
+        assert_eq!(next, i64::MAX - 1);
+        assert!(advance_next_offset(&mut next, "orders", 0, i64::MAX - 1));
+        assert_eq!(next, i64::MAX);
+        assert!(!advance_next_offset(&mut next, "orders", 0, i64::MAX));
+        assert_eq!(next, i64::MAX);
+
+        // Exercise the terminal partition lifecycle: already-queued `< i64::MAX`
+        // messages drain and commit, exhaustion pauses the partition, buffered
+        // post-exhaustion deliveries are skipped, and draining never resumes it.
+        let mapping = InboundMapping {
+            credential: "tok.sec".to_string(),
+            action: skilj_bridge::InboundAction::Record {
+                event_type: "OrderPlaced".to_string(),
+            },
+            blobs: None,
+        };
+        let mut state = PartitionQueue {
+            busy: true,
+            paused: false,
+            exhausted: false,
+            queue: VecDeque::new(),
+            next_offset: i64::MAX - 1,
+        };
+        assert_eq!(
+            record_partition_offset(&mut state, "orders", 0, i64::MAX - 1),
+            PartitionOffsetOutcome::Accept
+        );
+        state
+            .queue
+            .push_back((dummy_message(i64::MAX - 1), &mapping));
+        assert_eq!(
+            record_partition_offset(&mut state, "orders", 0, i64::MAX),
+            PartitionOffsetOutcome::ExhaustAndPause
+        );
+        assert!(state.exhausted);
+        assert!(state.paused);
+        assert_eq!(state.next_offset, i64::MAX);
+        // Any buffered post-exhaustion delivery is skipped silently.
+        assert_eq!(
+            record_partition_offset(&mut state, "orders", 0, i64::MAX),
+            PartitionOffsetOutcome::Skip
+        );
+        // Already-queued message below i64::MAX still drains for commit.
+        let (drained, _) = take_batch(&mut state, 1).expect("queued message drains");
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].offset(), i64::MAX - 1);
+        assert_eq!(
+            checked_commit_offset("orders", 0, drained[0].offset()),
+            Some(Offset::Offset(i64::MAX))
+        );
+        assert!(state.queue.is_empty());
+        // Exhausted partitions must never resume fetching even when empty.
+        assert!(!should_resume_partition(&state));
+
+        // Healthy paused partitions still resume once drained below threshold.
+        let healthy = PartitionQueue {
+            busy: true,
+            paused: true,
+            exhausted: false,
+            queue: VecDeque::new(),
+            next_offset: 10,
+        };
+        assert!(should_resume_partition(&healthy));
     }
 }

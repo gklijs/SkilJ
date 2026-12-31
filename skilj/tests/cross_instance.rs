@@ -15,6 +15,10 @@
 //! `event_subscription.rs`; this file's whole point would be trivially
 //! satisfied by same-instance delivery, so care is taken that instance A
 //! and instance B never share more than the database connection string.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

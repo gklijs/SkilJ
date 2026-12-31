@@ -9522,7 +9522,7 @@ Tests: `skilj-retry/tests/backoff_edges.rs` (uncapped, negative and non-finite m
 
 Fix: a zero capacity is a disabled cache - `warm`/`append` do nothing and every lookup misses (`Ok(None)`), so callers read Postgres. Separately, `freshen` loaded everything since the window's last known sequence even when that was the whole history (a bounded context never warmed, such as one added at runtime) or more than the window can hold, only to keep the last `capacity`. It now refills such a window from the recent tail, with the same query `warm` uses, and fetches a delta only when it's smaller than the window.
 
-Also from the same sweep of configuration values that reach tokio primitives: `event_broadcast_capacity(0)` panicked inside `tokio::sync::broadcast::channel` during `build()`; `EventBroadcaster::new` now clamps to 1. (`CommandBatcher`'s knobs already clamped; poll intervals only reach `tokio::time::sleep`, where zero is a busy loop, not a panic.)
+Also from the same sweep of configuration values that reach tokio primitives: `event_broadcast_capacity(0)` panicked inside `tokio::sync::broadcast::channel` during `build()`; `EventBroadcaster::new` now clamps to `1..=1_048_576` (`1 << 20`) and logs a `warn` when clamped (updated for issue #332, [§293](#overflow-hardening-and-panic-lints)). Because `tokio::sync::broadcast::channel` eagerly allocates its ring buffer (`Vec<Mutex<Slot<Event>>>`) up front at construction time, configuring near `1_048_576` (or running the `try_new(usize::MAX)` boundary test) allocates hundreds of MB of heap; `1_048_576` is an upper safety ceiling rather than a recommended default. (`CommandBatcher`'s knobs already clamped; poll intervals only reach `tokio::time::sleep`, where zero is a busy loop, not a panic.)
 
 Tests: `a_zero_capacity_cache_misses_instead_of_claiming_nothing_exists` (failed before), `a_cold_window_fills_from_the_recent_tail`, `a_zero_capacity_broadcaster_is_still_usable`.
 
@@ -14816,6 +14816,38 @@ This change removes the remaining low-severity panic paths from the 0.5.0 panic 
    - `skilj-tui/tests/cli.rs`: `endpoint_scheme_is_validated_at_parse_time`.
    - `skilj-graphql/tests/resolver_errors.rs`: `add_bounded_context_missing_read_back_returns_not_found` and `retry_parked_delivery_closed_semaphore_returns_graphql_error`.
    - `skilj-mcp/tests/agent_tool_definition.rs`: `non_object_tool_definition_is_omitted_with_warning`.
+
+<a id="overflow-hardening-and-panic-lints"></a>
+## 293. Arithmetic overflow hardening, capacity clamping, and workspace clippy panic lints (issue #332)
+
+This change enables four panic-prone Clippy lints across the workspace, hardens near-`MAX` arithmetic, capacity, and `Instant` deadline sites, and documents the workspace panic-lint and CGA policy in `scripts/cga/README.md` (linked from `AGENTS.md`).
+
+1. **Workspace Clippy panic lints (`Cargo.toml`, `clippy.toml`, `scripts/cga/README.md`).**
+   - Root `Cargo.toml` adds `string_slice = "warn"`, `unwrap_used = "warn"`, `unimplemented = "warn"`, and `todo = "warn"` under `[workspace.lints.clippy]`.
+   - Root `clippy.toml` adds `allow-unwrap-in-tests = true` alongside the existing `sqlx::Transaction::commit` restriction.
+   - `EventType::scheduled_payload` (`skilj-core/src/plugin/mod.rs`) carries `#[expect(clippy::unimplemented, reason = "...")]` so its trait contract and startup/doctor probe stay unchanged.
+   - All `string_slice` hits across `src/` and `tests/` were replaced with `.get(..)` checks. All five `src/` `unwrap_used` hits (`skilj-core/src/db/contexts.rs`, `skilj-graphql/src/federation.rs`, `skilj-graphql/src/stream_gen.rs`, `skilj-test-support/src/bench.rs`) were fixed without panicking (using `if let Some`, `match`, or mutex poison recovery), and the 14 `.unwrap()` calls in `skilj-core/examples/cache_pages.rs` became `.expect("...")`.
+   - Because `allow-unwrap-in-tests = true` exempts only `#[test]` functions and `#[cfg(test)]` modules (not plain helper functions in `tests/*.rs` or `examples/*.rs`), the 150 integration-test files flagged on `cb367df` (including `tests/*/mod.rs`) carry `#![expect(clippy::unwrap_used, reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules")]`, verified under default, `--features skilj/local,skilj/mcp`, and `--features skilj-kafka/zstd`.
+
+2. **`schema_version_overflow` (`skilj-core/src/registration_checks.rs`, `skilj-core/src/event_store/mod.rs`, `skilj-core/src/projections/mod.rs`, `skilj-rest/src/error.rs`, `skilj/src/error_codes.md`).**
+   - `schema_properties` and `schema_required` (both `pub(crate)`) moved from `event_store/mod.rs` to `registration_checks.rs` alongside the new `pub(crate) fn next_schema_version(current: i64) -> crate::error::Result<i64>`, keeping `event_store/mod.rs` within its Atlas line limit (ratcheted from `3302` to `3237` in `.config/architecture.toml`) with zero public-declaration growth (`skilj-core` remains `1199/1200`).
+   - `event_store::Error::SchemaVersionOverflow` maps to code `"schema_version_overflow"` and HTTP `500 Internal Server Error` in `skilj-rest/src/error.rs`, with a matching row in `skilj/src/error_codes.md` (empty hint/guide columns because no agent-guide section explains it).
+   - `register_event_type`, `register_command_type`, and `register_projection` use `next_schema_version(existing.schema_version)?` instead of `existing.schema_version + 1`. `specs/skilj.allium` is unchanged because `schema_version` is an unbounded `Integer` there; `i64::MAX` is an implementation bound.
+
+3. **Capacity clamping (§79 update).**
+   - `EventBroadcaster::try_new` clamps via `clamp_broadcast_capacity` to `1..=1_048_576` (`1 << 20`) and emits `tracing::warn!` on out-of-range values (`0` or `> 1_048_576`), preventing Tokio `broadcast::channel` panics and unbounded allocations while preserving valid large capacities such as `1_000_000`. Because `tokio::sync::broadcast::channel` eagerly allocates its ring buffer (`Vec<Mutex<Slot<Event>>>`) up front at construction time, configuring near the `1_048_576` ceiling (or running the `try_new(usize::MAX)` boundary test in `skilj-core/tests/event_broadcast.rs`) transiently or statically allocates hundreds of MB of heap; `1_048_576` is an upper safety ceiling rather than a recommended default. `SkiljBuilder::event_broadcast_capacity`'s doc comment in `skilj/src/lib.rs` reflects the range, warning, and eager allocation cost.
+   - `CommandBatcher::leader_permits` delegates to `compute_leader_permits`, clamping both explicit overrides and pool-derived defaults (`pool_max_connections / 2`) to `1..=Semaphore::MAX_PERMITS`.
+
+4. **Counters, reconnect backoff, `Instant` deadlines, and Kafka offsets.**
+   - `skilj-retry/src/lib.rs`, `skilj-bridge/src/lib.rs`, `skilj-temporal/src/lib.rs` (`next_attempt`), and `skilj-core/src/db/deadlines.rs` use `saturating_add(1)` for attempt counters.
+   - `skilj-tui/src/graphql.rs` extracts `next_reconnect_delay` using `delay.saturating_mul(2).min(max_delay)`.
+   - `skilj-temporal/src/lib.rs` extracts `next_retry_deadline`, capping with `#329`'s `skilj_retry::cap_wait` (30 years) and stepping down through `[86_400, 3_600, 60, 1]` seconds via `checked_add` before falling back to `now`, avoiding reliance on assumed OS `Instant` bounds and avoiding silently collapsing straight to an immediate retry.
+   - `skilj-kafka/src/lib.rs` extracts `checked_commit_offset` (logging and returning `None` at `i64::MAX`), `advance_next_offset` (returning `false` and leaving `next_offset` unchanged for duplicates or `i64::MAX`), `record_partition_offset`, and `should_resume_partition`, adding `exhausted: bool` on `PartitionQueue`. At `i64::MAX`, the message is skipped, the partition is marked `exhausted` and `paused`, fetching is paused on that partition while already-queued `< i64::MAX` messages finish draining and committing, buffered post-exhaustion deliveries are dropped silently, and exhausted partitions never resume (other partitions continue running).
+
+5. **Static analysis and tests.**
+   - `scripts/cga/baseline.json` drops from `8,005` to `8,003` potential panic occurrences (`3,354` analysis gaps unchanged) after removing the `Option::unwrap` in `skilj-core/src/db/contexts.rs` and reducing the `Option<Box<BoundedContext>>` drop count there from `2` to `1`.
+   - Integration tests: `skilj-core/tests/{event_broadcast,type_registration,projection_registration,command_batcher,deadline_expiry}.rs`.
+   - Unit tests: `clamp_broadcast_capacity_bounds_extremes`, `compute_leader_permits_clamps_explicit_and_default`, `message_retry_saturates_at_u32_max`, `record_failure_saturates_at_u32_max`, `next_attempt_saturates_at_u32_max`, `next_retry_deadline_does_not_panic_on_duration_max`, `checked_commit_offset_rejects_i64_max`, `advance_next_offset_rejects_i64_max` (including the terminal partition drain/pause/no-resume lifecycle), and `next_reconnect_delay_saturates_on_duration_max`.
 
 
 

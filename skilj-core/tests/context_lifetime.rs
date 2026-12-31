@@ -11,6 +11,10 @@
 //!
 //! Same `DATABASE_URL`-then-embedded-Postgres-then-skip harness as
 //! `submit_command.rs`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use futures_util::StreamExt;
 use jiff::Timestamp;

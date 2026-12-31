@@ -16,6 +16,10 @@
 //! rule it's checked after) - held structurally by `staged`'s own
 //! get-or-create lookup, the same argument `RevokedRoleImpliesMappingsRevoked`
 //! makes for its own cascade.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{self, AccessLevel, Role, RoleAccessMapping, RoleStatus};
@@ -1138,4 +1142,52 @@ fn scoped_admin_cannot_change_or_rebuild_shared_projection_definitions() {
             .code(),
         "unscoped_admin_required"
     );
+}
+
+/// Re-registering a `Projection` with an evolved backwards-compatible schema
+/// when `schema_version` is already `i64::MAX` must return
+/// `schema_version_overflow` instead of overflowing.
+#[test]
+fn register_projection_rejects_schema_version_overflow() {
+    let mapping = access_mapping(RoleStatus::Active, AccessLevel::Admin);
+    let bc = bounded_context(BoundedContextStatus::Active);
+    let existing = Projection {
+        schema_version: i64::MAX,
+        ..existing_projection(Vec::new(), false)
+    };
+
+    match projections::register_projection(
+        &mapping,
+        &bc,
+        "OrderSummary".into(),
+        r#"{"type":"object","properties":{"total":{"type":"integer"}}}"#.into(),
+        Vec::new(),
+        false,
+        None,
+        Some(&existing),
+        None,
+        &[],
+    ) {
+        Err(err) => assert_eq!(SkiljRejection::code(&err), "schema_version_overflow"),
+        Ok(other) => panic!("expected schema_version_overflow error, got {other:?}"),
+    }
+
+    match projections::register_projection(
+        &mapping,
+        &bc,
+        "OrderSummary".into(),
+        base_schema(),
+        Vec::new(),
+        true,
+        None,
+        Some(&existing),
+        None,
+        &[],
+    ) {
+        Ok(ProjectionRegistration::RebuildStaged(rebuild)) => {
+            assert_eq!(rebuild.schema_version, i64::MAX);
+        }
+        Ok(other) => panic!("expected RebuildStaged at i64::MAX, got {other:?}"),
+        Err(err) => panic!("unchanged schema at i64::MAX should succeed, got {err:?}"),
+    }
 }

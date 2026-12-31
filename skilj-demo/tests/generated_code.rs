@@ -5,6 +5,10 @@
 //! exactly those files, from `OUT_DIR`, against the checked-in copies in
 //! `fixtures/`. A difference fails here until it is re-recorded on
 //! purpose: `SKILJ_RECORD_GENERATED=1 cargo test -p skilj-demo --test generated_code`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 /// Re-records the checked-in copies instead of comparing against them.
 const RECORD_ENV: &str = "SKILJ_RECORD_GENERATED";

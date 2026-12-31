@@ -1,6 +1,11 @@
 //! Reproducible read probe. Run explicitly with DATABASE_URL and:
 //! cargo test --release -p skilj-core --test authorized_event_bench -- --ignored --nocapture
 //! SKILJ_BENCH_EVENTS defaults to one million; SKILJ_BENCH_RUNS to 20.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
+
 use jiff::Timestamp;
 use skilj_core::access_control::{AccessLevel, Role, RoleAccessMapping, RoleStatus};
 use skilj_core::db::{self, AuthorizedEventQuery};

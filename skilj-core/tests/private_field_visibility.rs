@@ -18,6 +18,10 @@
 //! DB round-trip of `EventType.private_fields`/`CommandType.private_fields`/
 //! `PrivateFieldGrant` itself is covered by `persistence.rs`'s existing
 //! whole-struct `assert_eq!` round-trip convention.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::access_control::{

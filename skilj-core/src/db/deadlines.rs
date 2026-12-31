@@ -1025,7 +1025,7 @@ pub(super) async fn record_deadline_failure(
     if resolve_if_subject_forgotten(pool, schema, row, None, now).await {
         return Ok(());
     }
-    let attempt_count = row.attempt_count + 1;
+    let attempt_count = row.attempt_count.saturating_add(1);
     let first_failed_at = row.first_failed_at.unwrap_or(now);
     let elapsed =
         std::time::Duration::try_from(now.duration_since(first_failed_at)).unwrap_or_default();

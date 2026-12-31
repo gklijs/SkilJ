@@ -26,6 +26,10 @@
 //! rather than truncating shared tables between tests, so tests stay
 //! safe to run concurrently against the same database - the same reason
 //! `skilj-core`'s own pure-function tests never share mutable state.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;

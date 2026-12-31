@@ -971,7 +971,7 @@ mod tests {
             let problems = crate::validate(&source).unwrap();
             let found: Vec<_> = problems
                 .iter()
-                .map(|p| (p.code, p.span.clone().map(|span| &source[span])))
+                .map(|p| (p.code, p.span.clone().and_then(|span| source.get(span))))
                 .collect();
             // The unknown types in file order, then the shape error, at
             // `taggs` in the original text.

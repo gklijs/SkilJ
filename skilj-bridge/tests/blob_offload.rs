@@ -3,6 +3,10 @@
 //! marked value is uploaded whatever its size and replaced by the reference
 //! skilj answers, the rest of the message stays, and a mapping with blobs
 //! never goes through the batch routes.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};

@@ -2,6 +2,10 @@
 //! refuses as expired is replaced by running the command again - on the
 //! live feed (a 4403 close) and on queries (`jwt_verification_failed`) -
 //! and several refusals at once run it once.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 #![cfg(unix)]
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};

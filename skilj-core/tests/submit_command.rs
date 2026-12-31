@@ -11,6 +11,10 @@
 //! `DATABASE_URL`-then-embedded-Postgres-then-skip harness as that file -
 //! see its own doc comment for the details, not repeated a third time
 //! here.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use jiff_sqlx::ToSqlx;

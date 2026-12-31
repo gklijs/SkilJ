@@ -4,3 +4,7 @@
 disallowed-methods = [
     { path = "sqlx::Transaction::commit", reason = "use skilj_core::db::commit: COMMIT on an aborted transaction rolls back without an error" },
 ]
+# Allow `.unwrap()` inside `#[test]` functions and `#[cfg(test)]` modules.
+# Plain helper functions in integration tests (`tests/*.rs`) and examples are
+# not exempt by Clippy; see scripts/cga/README.md.
+allow-unwrap-in-tests = true

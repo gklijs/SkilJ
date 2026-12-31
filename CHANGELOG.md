@@ -21,6 +21,28 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- **Arithmetic overflow hardening, capacity clamping, and workspace clippy panic
+  lints** (issue #332, docs/architecture.md §79, §293):
+  - Enabled `clippy::string_slice`, `clippy::unwrap_used`,
+    `clippy::unimplemented`, and `clippy::todo` as workspace warnings in root
+    `Cargo.toml` with `allow-unwrap-in-tests = true` in `clippy.toml`, fixed or
+    replaced all non-test hits (`src/` and `skilj-core/examples/cache_pages.rs`),
+    and added `#![expect(clippy::unwrap_used, reason = "...")]` to the 150
+    flagged integration-test files (documented in `scripts/cga/README.md`).
+  - Added `schema_version_overflow` (`event_store::Error::SchemaVersionOverflow`,
+    HTTP 500) using `checked_add(1)` for `register_event_type`,
+    `register_command_type`, and `register_projection`.
+  - Clamped `EventBroadcaster::try_new` capacity to `1..=1_048_576` (`1 << 20`)
+    with a `warn` log on clamping, and clamped `CommandBatcher::leader_permits`
+    (explicit and pool-derived defaults) to `1..=Semaphore::MAX_PERMITS`.
+  - Hardened retry/attempt counters (`skilj-retry`, `skilj-bridge`,
+    `skilj-temporal`, `skilj-core/src/db/deadlines.rs`) with
+    `saturating_add(1)`, TUI reconnect backoff with `saturating_mul(2)`,
+    `skilj-temporal` retry deadlines via `skilj_retry::cap_wait` with
+    conservative `checked_add` step-down fallbacks, and Kafka inbound offset
+    tracking/commits with `checked_add(1)` plus terminal partition exhaustion
+    and pause at `i64::MAX`.
+
 - **Sensitive/private field redaction and encryption now fail closed for
   non-object JSON payloads and unresolvable nested paths** (SEC-04): a
   payload that parses as valid JSON but is not an object (a bare string,

@@ -28,6 +28,10 @@
 //!   asserts `fsync`, `synchronous_commit`, and `full_page_writes` are `on`;
 //! - `SKILJ_BENCH_RECORD`, `SKILJ_BENCH_ROUNDS`, `SKILJ_BENCH_SLOWDOWN_US`,
 //!   and `SKILJ_BENCH_SERVER_STATS`: `skilj_test_support::bench`'s knobs.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

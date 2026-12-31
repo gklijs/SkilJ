@@ -16,6 +16,10 @@
 //!   as the helpdesk's `CreateTicket` read before its snapshot;
 //! - **query**: the company's latest lifecycle event, and `TicketCreated`
 //!   for its own ticket id - two index lookups.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::Timestamp;
 use skilj_core::bootstrap::ContextCreator;

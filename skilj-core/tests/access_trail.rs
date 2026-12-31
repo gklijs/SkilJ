@@ -4,6 +4,10 @@
 //! past instant from those events. The fold is pure; the writers and the
 //! baseline need Postgres (see `persistence.rs`'s module comment for how
 //! the database is found).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test helpers; allow-unwrap-in-tests skips only #[test] fns and #[cfg(test)] modules"
+)]
 
 use jiff::{SignedDuration, Timestamp};
 use skilj_core::access_control::{
