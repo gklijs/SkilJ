@@ -373,6 +373,7 @@ async fn check_reachable(database_url: &str, label: &str) -> bool {
             skilj_core::db::migrate(&pool)
                 .await
                 .unwrap_or_else(|e| panic!("migrating {label}: {e} (a migration failing is the code under test failing, never a skip)"));
+            pool.close().await;
             true
         }
         Err(e) => {
@@ -792,6 +793,9 @@ fn projection_query_end_to_end() {
             response["errors"][0]["extensions"]["code"],
             "Projection_not_found"
         );
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -996,6 +1000,9 @@ fn projection_schema_end_to_end() {
             response["errors"][0]["extensions"]["code"],
             "Projection_not_found"
         );
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -1267,6 +1274,9 @@ fn capability_gated_projection_gates_both_projection_and_projection_schema_end_t
             "after the grant: {response:?}"
         );
         assert_eq!(response["data"]["projection"]["total"], 30);
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -1466,6 +1476,9 @@ fn keyed_projection_end_to_end() {
             .as_array()
             .unwrap()
             .is_empty());
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -1895,6 +1908,9 @@ fn keyed_projection_decrypt_on_read_end_to_end() {
             json!([{ "sequence": first }]),
             "{response:?}"
         );
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -2101,6 +2117,9 @@ fn colliding_projection_type_names_serve_one_and_refuse_the_other() {
             json!([{ "name": served[0] }, { "name": "asOfSequence" }]),
             "the type is the served projection's own: {response:?}"
         );
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -2261,6 +2280,9 @@ fn each_caller_sees_only_its_own_bounded_contexts_in_the_schema() {
         )
         .await;
         assert!(type_names(&as_reader).contains(&theirs_type), "{as_reader}");
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -2517,6 +2539,9 @@ fn each_caller_sees_only_the_root_fields_it_can_use() {
             response["errors"][0]["extensions"]["code"], "unauthenticated",
             "{response}"
         );
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -2860,6 +2885,9 @@ fn capability_mutations_and_reads_end_to_end() {
         )
         .await;
         assert_unknown_field(&response, "capabilityHistory");
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -3292,6 +3320,9 @@ fn capability_delegation_respects_admin_scope() {
             .await;
             assert!(response.get("errors").is_none(), "{response:?}");
         }
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -4060,6 +4091,7 @@ fn runtime_register_projection_tightening_enforces_stored_protections_on_query_a
         assert!(both_schema.get("errors").is_none(), "{both_schema:?}");
 
         skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -4310,5 +4342,7 @@ fn capability_delegation_uses_one_snapshot() {
         let fresh_ids: std::collections::BTreeSet<String> =
             fresh_mappings.into_iter().map(|m| m.role.id).collect();
         assert_eq!(fresh_ids, [admin.id, agent_a.id].into_iter().collect());
+
+        pool.close().await;
     });
 }

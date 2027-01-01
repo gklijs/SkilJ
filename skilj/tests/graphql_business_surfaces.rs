@@ -784,6 +784,7 @@ async fn check_reachable(database_url: &str, label: &str) -> bool {
             skilj_core::db::migrate(&pool)
                 .await
                 .unwrap_or_else(|e| panic!("migrating {label}: {e} (a migration failing is the code under test failing, never a skip)"));
+            pool.close().await;
             true
         }
         Err(e) => {
@@ -3199,6 +3200,9 @@ fn private_field_grants_respect_owner_scope() {
         assert_eq!(inspect_note(globex_seq).await, (json!(null), json!(null)));
         assert_eq!(command_note(&acme_cmd_id).await, json!("acme-secret"));
         assert_eq!(command_note(&globex_cmd_id).await, json!(null));
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -3416,6 +3420,9 @@ fn private_field_grant_listing_authorizes_before_role_lookup() {
             Some("Role_not_found"),
             "{response:?}"
         );
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -5365,7 +5372,7 @@ fn private_field_grant_listing_uses_one_snapshot() {
         if test_database_url().await.is_none() {
             return;
         }
-        let (_skilj, pool, bc_name, _jwt, admin) = setup_with(|builder| {
+        let (skilj, pool, bc_name, _jwt, admin) = setup_with(|builder| {
             builder
                 .event_type::<CaseNoteAdded>()
                 .command_type::<AddCaseNote>()
@@ -5632,6 +5639,9 @@ fn private_field_grant_listing_uses_one_snapshot() {
             err.code(),
             skilj_core::access_control::Error::UnscopedAdminRequired.code()
         );
+
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
 
@@ -5721,8 +5731,9 @@ fn private_field_grants_recheck_concurrent_narrowing() {
             revoked_at: None,
         };
         let grant_id = grant.id.clone();
+        let writer_task_pool = writer_pool.clone();
         let writer = tokio::spawn(async move {
-            db::grant_private_field_access_with_trail(&writer_pool, &grant).await
+            db::grant_private_field_access_with_trail(&writer_task_pool, &grant).await
         });
 
         for attempt in 0.. {
@@ -5788,5 +5799,10 @@ fn private_field_grants_recheck_concurrent_narrowing() {
         .await
         .unwrap();
         assert!(!trail.iter().any(|e| e.payload.contains(&grant_id)));
+
+        blocker_pool.close().await;
+        writer_pool.close().await;
+        skilj.shutdown(std::time::Duration::from_secs(10)).await;
+        pool.close().await;
     });
 }
