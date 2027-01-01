@@ -479,6 +479,19 @@ pub async fn commit(mut tx: Transaction<'_, Postgres>) -> crate::error::Result<(
     tx.commit().await.map_err(crate::error::Error::from_commit)
 }
 
+/// Begins a read-only PostgreSQL transaction running at `REPEATABLE READ`
+/// isolation so authorization lookups, role lookups, and result hydration
+/// observe one consistent snapshot without taking row locks.
+pub(super) async fn begin_repeatable_read_only(
+    pool: &Pool,
+) -> crate::error::Result<Transaction<'static, Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 /// Releases `savepoint`, a transaction begun inside another one: its writes
 /// stay in the enclosing transaction, which [`commit`] commits. No probe:
 /// `RELEASE SAVEPOINT` already fails in an aborted transaction.
@@ -568,6 +581,9 @@ pub use projection_records::*;
 
 mod access;
 pub use access::*;
+
+mod private_field_grants;
+pub use private_field_grants::*;
 
 mod authorized_events;
 pub use authorized_events::*;

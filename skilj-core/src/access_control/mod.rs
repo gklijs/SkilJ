@@ -474,11 +474,12 @@ pub enum Error {
     #[error("this grant's access level is too low for this action")]
     InsufficientAccessLevel,
 
-    /// Shared schema, projection rebuild, or bounded-context archival changes
-    /// need an admin grant with no owner scope; they affect every owner in the
+    /// Shared schema, projection rebuild, bounded-context archival, or
+    /// cross-grantor private-field grant listing changes need an admin grant
+    /// with no owner scope; they affect or expose data for every owner in the
     /// bounded context.
     #[error(
-        "schema, projection rebuild, and bounded-context archival changes require an unscoped admin grant"
+        "schema, projection rebuild, bounded-context archival, and cross-grantor private-field grant listing require an unscoped admin grant"
     )]
     UnscopedAdminRequired,
 
@@ -486,21 +487,26 @@ pub enum Error {
     #[error("this RoleAccessMapping is scoped to a different bounded context")]
     GrantBoundedContextMismatch,
 
-    /// Cross-tenant read/write fix (docs/architecture.md's own write-up
-    /// of these passes): a grant/token names a `scope`, the record's own
-    /// type declares an owner dimension, and the record's own derived
-    /// owner either differs from `scope` or is not yet established -
-    /// fail-closed, the same "affirmatively provable, not merely
-    /// un-contradicted" framing every caller of this variant shares. A
-    /// single-record surface (`projections::query_projection`,
-    /// `event_store::inspect_event`, `event_store::authorise_command_submission`/
-    /// `authorise_command_trigger`/`create_external_event`/`create_direct_event`,
-    /// the write side always having exactly one record to authorise
-    /// rather than a range) rejects outright with this; multi-record read
-    /// surfaces (`event_store::query_events`/`count_events`/
-    /// `deliver_to_subscriptions`/`fetch_events`/`consume_events`) never
-    /// construct it at all - a record that fails this check is filtered
-    /// out of the result, not a reason to fail the whole call.
+    /// Cross-tenant read/write/delegation fix (docs/architecture.md's own
+    /// write-up of these passes): a grant/token names a `scope` and either
+    /// the record's own type declares an owner dimension whose derived owner
+    /// differs from `scope` or is not yet established, a scoped admin tries
+    /// to delegate or revoke a capability on a target grant whose `scope`
+    /// does not equal `admin.scope`, or a scoped caller tries to mint a
+    /// blanket (recordless) private-field grant - fail-closed, the same
+    /// "affirmatively provable, not merely un-contradicted" framing every
+    /// caller of this variant shares. Single-record surfaces
+    /// (`projections::query_projection`, `event_store::inspect_event`,
+    /// `event_store::authorise_command_submission`/
+    /// `authorise_command_trigger`/`create_external_event`/
+    /// `create_direct_event`, `grant_capability`/`revoke_capability`,
+    /// `grant_private_field_access_for_event`/
+    /// `grant_private_field_access_for_command`) reject outright with this;
+    /// multi-record read surfaces (`event_store::query_events`/`count_events`/
+    /// `deliver_to_subscriptions`/`fetch_events`/`consume_events`, and
+    /// `capabilityDelegation` for scoped ordinary admins) never construct it
+    /// at all - out-of-scope entries are filtered out of the result, not a
+    /// reason to fail the whole call.
     #[error("this grant is scoped to a value that does not match this record's own owner")]
     GrantScopeMismatch,
 
@@ -784,8 +790,11 @@ fn check_capability_actor(
             if admin.level != AccessLevel::Admin {
                 return Err(Error::InsufficientAccessLevel.into());
             }
-            if admin.bounded_context != target.bounded_context {
+            if !admin.bounded_context.same_as(&target.bounded_context) {
                 return Err(Error::GrantBoundedContextMismatch.into());
+            }
+            if admin.scope.is_some() && target.scope != admin.scope {
+                return Err(Error::GrantScopeMismatch.into());
             }
             if admin.role == target.role {
                 return Err(Error::SelfGrantRefused.into());
@@ -799,9 +808,15 @@ fn check_capability_actor(
 }
 
 /// See `rule GrantCapabilityAsSuperadmin` and `rule GrantCapabilityAsAdmin`.
-/// Returns the mapping as it should be stored; persisting it is
-/// [`crate::db::add_mapping_capability`], which makes the same two
-/// checks (not already held, under the limit) atomically.
+/// A scoped admin (`admin.scope.is_some()`) may delegate only to an active
+/// target grant with the exact same `scope` (`Error::GrantScopeMismatch`
+/// otherwise); unscoped admins and superadmins remain bounded-context-wide.
+/// Returns the mapping as it should be stored; authorized persistence must go
+/// through [`crate::db::change_mapping_capability_checked_with_trail`] (or
+/// [`crate::db::change_mapping_capability_with_trail`]), which locks and
+/// revalidates actor authority, scope, and target state together with the
+/// access trail. Raw [`crate::db::add_mapping_capability`] is a low-level
+/// column updater that bypasses actor and scope checks.
 pub fn grant_capability(
     actor: CapabilityActor<'_>,
     target: &RoleAccessMapping,
@@ -820,6 +835,12 @@ pub fn grant_capability(
 }
 
 /// See `rule RevokeCapabilityAsSuperadmin` and `rule RevokeCapabilityAsAdmin`.
+/// Authorized persistence must go through
+/// [`crate::db::change_mapping_capability_checked_with_trail`] (or
+/// [`crate::db::change_mapping_capability_with_trail`]), which locks and
+/// revalidates actor authority, scope, and target state together with the
+/// access trail; raw [`crate::db::remove_mapping_capability`] does not
+/// revalidate actor authority or scope.
 pub fn revoke_capability(
     actor: CapabilityActor<'_>,
     target: &RoleAccessMapping,
@@ -1451,9 +1472,11 @@ fn require_may_share<R: crate::event_store::PrivateFieldRecord>(
 /// See `rule GrantPrivateFieldAccessForEvent`. `id` is the caller's own
 /// `generate_token_id()` output, not this function's to generate - the
 /// same treatment `create_role`'s `id`/every `create_*_token` function's
-/// `id` already gets. `event: None` mints a blanket grant; `Some` a
-/// per-record one, checked by `require_may_share` above. `field: None`
-/// shares every `Own`/`Addressed` field; `Some` only that one.
+/// `id` already gets. `event: None` mints a blanket grant and requires an
+/// unscoped grant (`access_mapping.scope.is_none()`); `Some` mints a
+/// per-record one, checked against `event_owner_scope_satisfied` and
+/// `require_may_share`. `field: None` shares every `Own`/`Addressed` field;
+/// `Some` only that one.
 pub fn grant_private_field_access_for_event(
     access_mapping: &RoleAccessMapping,
     grantee: &Role,
@@ -1468,12 +1491,25 @@ pub fn grant_private_field_access_for_event(
     if grantee.status != RoleStatus::Active {
         return Err(Error::RoleNotActive.into());
     }
-    if let Some(event) = event {
-        if !event
-            .bounded_context
-            .same_as(&access_mapping.bounded_context)
-        {
-            return Err(Error::PrivateFieldRecordWrongBoundedContext.into());
+    match event {
+        Some(event) => {
+            if !event
+                .bounded_context
+                .same_as(&access_mapping.bounded_context)
+            {
+                return Err(Error::PrivateFieldRecordWrongBoundedContext.into());
+            }
+            if !crate::event_store::event_owner_scope_satisfied(
+                event,
+                access_mapping.scope.as_deref(),
+            ) {
+                return Err(Error::GrantScopeMismatch.into());
+            }
+        }
+        None => {
+            if access_mapping.scope.is_some() {
+                return Err(Error::GrantScopeMismatch.into());
+            }
         }
     }
     require_may_share(event, field, &access_mapping.role)?;
@@ -1493,7 +1529,8 @@ pub fn grant_private_field_access_for_event(
 
 /// See `rule GrantPrivateFieldAccessForCommand` - same shape and
 /// reasoning as `grant_private_field_access_for_event` above, checked
-/// against a `Command` instead of an `Event`.
+/// against a `Command` and `command_owner_scope_satisfied` instead of an
+/// `Event`.
 pub fn grant_private_field_access_for_command(
     access_mapping: &RoleAccessMapping,
     grantee: &Role,
@@ -1508,12 +1545,25 @@ pub fn grant_private_field_access_for_command(
     if grantee.status != RoleStatus::Active {
         return Err(Error::RoleNotActive.into());
     }
-    if let Some(command) = command {
-        if !command
-            .bounded_context
-            .same_as(&access_mapping.bounded_context)
-        {
-            return Err(Error::PrivateFieldRecordWrongBoundedContext.into());
+    match command {
+        Some(command) => {
+            if !command
+                .bounded_context
+                .same_as(&access_mapping.bounded_context)
+            {
+                return Err(Error::PrivateFieldRecordWrongBoundedContext.into());
+            }
+            if !crate::event_store::command_owner_scope_satisfied(
+                command,
+                access_mapping.scope.as_deref(),
+            ) {
+                return Err(Error::GrantScopeMismatch.into());
+            }
+        }
+        None => {
+            if access_mapping.scope.is_some() {
+                return Err(Error::GrantScopeMismatch.into());
+            }
         }
     }
     require_may_share(command, field, &access_mapping.role)?;
@@ -1556,12 +1606,43 @@ pub fn revoke_private_field_access(
     })
 }
 
+/// Checks whether `access_mapping` may list outgoing private-field grants
+/// for `grantor_role_id` (or its own grants when `None`), returning the
+/// authorized grantor role id.
+///
+/// Self-listing (`None` or equal to `access_mapping.role.id`) is open to
+/// every active grant. Listing a different grantor requires an active,
+/// unscoped `AccessLevel::Admin` grant: non-admins fail with
+/// `Error::InsufficientAccessLevel`, and scoped admins fail with
+/// `Error::UnscopedAdminRequired`.
+pub(crate) fn authorize_private_field_grant_listing<'a>(
+    access_mapping: &'a RoleAccessMapping,
+    grantor_role_id: Option<&'a str>,
+) -> crate::error::Result<&'a str> {
+    if access_mapping.status != RoleStatus::Active {
+        return Err(Error::GrantNotActive.into());
+    }
+    match grantor_role_id {
+        None => Ok(&access_mapping.role.id),
+        Some(id) if id == access_mapping.role.id => Ok(id),
+        Some(id) if access_mapping.level == AccessLevel::Admin => {
+            if access_mapping.scope.is_some() {
+                return Err(Error::UnscopedAdminRequired.into());
+            }
+            Ok(id)
+        }
+        Some(_) => Err(Error::InsufficientAccessLevel.into()),
+    }
+}
+
 /// See `rule ListPrivateFieldGrants`. `all_grants_in_context` is the
 /// caller's own already-loaded snapshot - this bounded context's rows
 /// alone, the same "pure function, I/O resolved before the call" split
 /// every other rule in this crate follows - filtered here down to
 /// `grantor`'s own (or, when `grantor` is omitted, the caller's own).
-/// Naming a *different* grantor requires `access_mapping.level = admin`;
+/// Naming a *different* grantor requires an unscoped
+/// `access_mapping.level = admin` grant (`Error::InsufficientAccessLevel`
+/// for non-admins, `Error::UnscopedAdminRequired` for scoped admins);
 /// naming none, or naming oneself, needs no particular level - reading
 /// back one's own decisions needs no grant beyond having made them.
 /// Revoked grants are included, not filtered out - see the rule's own
@@ -1571,18 +1652,13 @@ pub fn list_private_field_grants(
     grantor: Option<&Role>,
     all_grants_in_context: &[PrivateFieldGrant],
 ) -> crate::error::Result<Vec<PrivateFieldGrant>> {
-    if access_mapping.status != RoleStatus::Active {
-        return Err(Error::GrantNotActive.into());
-    }
-    let subject = match grantor {
-        None => &access_mapping.role,
-        Some(named) if named == &access_mapping.role => named,
-        Some(named) if access_mapping.level == AccessLevel::Admin => named,
-        Some(_) => return Err(Error::InsufficientAccessLevel.into()),
-    };
+    let subject_id = authorize_private_field_grant_listing(
+        access_mapping,
+        grantor.map(|role| role.id.as_str()),
+    )?;
     Ok(all_grants_in_context
         .iter()
-        .filter(|g| &g.grantor == subject)
+        .filter(|g| g.grantor.id == subject_id)
         .cloned()
         .collect())
 }

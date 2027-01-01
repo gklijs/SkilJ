@@ -2499,13 +2499,15 @@ entity PrivateFieldGrant {
     -- PrivateFieldGrantNamesAtMostOneRecord.
     --
     -- A blanket grant is a convenience, not a wider trust boundary. It
-    -- cannot be checked against records that do not exist yet, so it is
+    -- requires an unscoped RoleAccessMapping (access_mapping.scope = null)
+    -- and cannot be checked against records that do not exist yet, so it is
     -- trusted when it is made and re-derived at every read against the
     -- specific record being read: the grantor must still be the default
     -- reader of the field being read for the grant to let anyone through it
-    -- (see the render_event note above rule DeliverToSubscriptions). So it
-    -- never reaches further than the same grantor could have reached one
-    -- record at a time.
+    -- (see the render_event note above rule DeliverToSubscriptions). Per-record
+    -- grants are likewise checked against the record's owner scope when made
+    -- and re-derived per field at render time. So a grant never reaches
+    -- further than the same grantor could have reached one record at a time.
     event: Event?
     command: Command?
 
@@ -8925,6 +8927,7 @@ rule GrantCapabilityAsAdmin {
     requires: access_mapping.level = admin
     requires: target.status = active
     requires: target.bounded_context = access_mapping.bounded_context
+    requires: access_mapping.scope = null or target.scope = access_mapping.scope
     requires: target.role != access_mapping.role
     requires: capability in access_mapping.delegable
     requires: capability not in target.capabilities
@@ -8945,6 +8948,7 @@ rule RevokeCapabilityAsAdmin {
     requires: access_mapping.level = admin
     requires: target.status = active
     requires: target.bounded_context = access_mapping.bounded_context
+    requires: access_mapping.scope = null or target.scope = access_mapping.scope
     requires: target.role != access_mapping.role
     requires: capability in access_mapping.delegable
     requires: capability in target.capabilities
@@ -9475,6 +9479,14 @@ rule GrantPrivateFieldAccessForEvent {
         event = null
         or event?.bounded_context = access_mapping.bounded_context
 
+    -- A named event must satisfy the grantor's owner scope
+    -- (grant_scope_mismatch otherwise). A blanket grant has no record to
+    -- scope-check, so only an unscoped grant (access_mapping.scope = null)
+    -- may mint one (including field-specific blanket grants).
+    requires:
+        (event = null and access_mapping.scope = null)
+        or (event != null and event_owner_scope_satisfied(event, access_mapping.scope))
+
     -- The grantor must genuinely be this record's own default private
     -- reader. Checked only when a record is named: a blanket grant cannot
     -- be checked against records that do not exist yet, so it is trusted
@@ -9572,15 +9584,15 @@ rule GrantPrivateFieldAccessForEvent {
         -- render-time re-check in the render_event note above rule
         -- DeliverToSubscriptions.
         --
-        -- A blanket grant - event and command both null - is the one call
-        -- that reaches no such check, because there is no record to ask
-        -- about. It is trusted when made and re-derived per record at
-        -- every read, which is what stops it being a wider trust boundary
-        -- than the per-record form: a reader coming through either form
-        -- sees a private field only where the grantor would itself have
-        -- been that field's default reader, so the grant never
-        -- reaches past what the grantor could have handed over one record
-        -- at a time.
+        -- A blanket grant - event and command both null - is allowed only
+        -- for an unscoped RoleAccessMapping (access_mapping.scope = null),
+        -- because there is no record to check against the grantor's owner
+        -- scope. Named-record grants enforce event_owner_scope_satisfied or
+        -- command_owner_scope_satisfied at grant creation (failing closed
+        -- with grant_scope_mismatch), while default-reader checks continue
+        -- to be re-derived per field at every read for both per-record and
+        -- blanket grants. So a grant never reaches past what the grantor
+        -- could have handed over one record at a time.
         --
         -- is_field_default_reader(record, field, access_mapping) is the
         -- same question about one field: the record's type declares a
@@ -9612,6 +9624,9 @@ rule GrantPrivateFieldAccessForCommand {
     requires:
         command = null
         or command?.bounded_context = access_mapping.bounded_context
+    requires:
+        (command = null and access_mapping.scope = null)
+        or (command != null and command_owner_scope_satisfied(command, access_mapping.scope))
     requires:
         command = null
         or field != null
@@ -9695,11 +9710,13 @@ rule ListPrivateFieldGrants {
     when: ListPrivateFieldGrants(access_mapping, grantor?, after_grant_id?)
     requires: access_mapping.status = active
 
-    -- Own grants to anyone; anyone else's to an admin only.
+    -- Own grants to anyone; anyone else's to an unscoped admin only
+    -- (non-admins receive insufficient_access_level; scoped admins receive
+    -- unscoped_admin_required).
     requires:
         grantor = null
         or grantor = access_mapping.role
-        or access_mapping.level = admin
+        or (access_mapping.level = admin and access_mapping.scope = null)
 
     -- Bound before the collection below so the caller's choice stays
     -- nameable inside it, where grantor is each grant's own field - the
@@ -12489,7 +12506,11 @@ surface CapabilityDelegation {
     exposes:
         access_mapping.delegable
         for target in RoleAccessMappings where bounded_context = access_mapping.bounded_context
-                and status = active:
+                and status = active
+                and target.role.status = active
+                and (access_mapping.role.superadmin = true
+                    or access_mapping.scope = null
+                    or target.scope = access_mapping.scope):
             target.role.id
             target.role.name
             target.capabilities
@@ -12500,11 +12521,17 @@ surface CapabilityDelegation {
 
     @guarantee DelegationIsBounded
         -- An admin may only hand out, or take back, a capability in its
-        -- own delegable set, only for another grant in its own bounded
-        -- context. It cannot change delegable - that is a superadmin's
-        -- alone - so delegation cannot pass itself along. Lowering the
-        -- set does not undo what was already granted (see rule
-        -- SetDelegableCapabilities).
+        -- own delegable set, only for another active grant in its own
+        -- bounded context, and when access_mapping.scope is set only for
+        -- an active target grant with the exact same scope
+        -- (grant_scope_mismatch otherwise). CapabilityDelegation filters
+        -- exposed targets to the same scope for scoped ordinary admins;
+        -- unscoped admins and superadmins holding an active admin grant
+        -- on the context see every active grant (a superadmin without an
+        -- active admin grant still receives grant_not_active). It cannot
+        -- change delegable - that is a superadmin's alone - so delegation
+        -- cannot pass itself along. Lowering the set does not undo what
+        -- was already granted (see rule SetDelegableCapabilities).
 
     @guarantee SelfGrantRefused
         -- An admin cannot grant or revoke a capability on its own grant,
@@ -12602,19 +12629,23 @@ surface PrivateFieldGrantManagement {
         --
         -- A grantor may only ever name a record it is genuinely the
         -- default private reader of: the creator of an own-kind field's
-        -- record, or the party an addressed-kind field points at. Naming
-        -- anything else is refused outright rather than recorded and
-        -- silently ignored at read time. Naming one field of a record means
-        -- being that field's own default reader, not just the record's. A
-        -- per-record grant is re-derived per field at read time just as a
-        -- blanket one is, so neither shows a grantee what its grantor can't
-        -- read itself.
+        -- record, or the party an addressed-kind field points at. It must
+        -- also satisfy the grantor's owner scope when scoped
+        -- (event_owner_scope_satisfied / command_owner_scope_satisfied,
+        -- failing closed with grant_scope_mismatch). Naming anything else
+        -- is refused outright rather than recorded and silently ignored at
+        -- read time. Naming one field of a record means being that field's
+        -- own default reader, not just the record's. A per-record grant is
+        -- re-derived per field at read time just as a blanket one is, so
+        -- neither shows a grantee what its grantor can't read itself.
 
     @guarantee BlanketGrantsAreReDerivedAtRenderTime
-        -- A grant naming no record at all is a convenience, never a wider
-        -- trust boundary. It cannot be checked when it is made, because
-        -- the records it covers need not exist yet, so it is checked
-        -- instead at every read against the specific record being read:
+        -- A grant naming no record at all (including a field-specific
+        -- blanket grant) requires an unscoped grant
+        -- (access_mapping.scope = null; scoped callers fail with
+        -- grant_scope_mismatch). It is a convenience, never a wider trust
+        -- boundary. Because the records it covers need not exist yet, it
+        -- is checked at every read against the specific record being read:
         -- the grantee sees a private field only where the grantor would
         -- itself have been that field's default reader at that moment. A
         -- blanket grant therefore never reaches past what the same grantor
@@ -12641,10 +12672,12 @@ surface PrivateFieldGrantManagement {
         -- Any active grant may list its own outgoing grants, at any level:
         -- reading back a decision you made yourself needs no authority
         -- beyond having made it. Listing a different Role's grants is the
-        -- oversight half and requires admin level, the same as every other
-        -- cross-caller listing on this track. Either way it is scoped to
-        -- the caller's own bounded context - a grant made in another
-        -- context is invisible here, admin or not.
+        -- oversight half and requires an unscoped admin grant (non-admins
+        -- receive insufficient_access_level and scoped admins receive
+        -- unscoped_admin_required, checked before looking up the named
+        -- grantor role). Either way it is scoped to the caller's own
+        -- bounded context - a grant made in another context is invisible
+        -- here, admin or not.
 
     @guidance
         -- GraphQL only, and by construction rather than by policy: all

@@ -12,18 +12,20 @@
 //! its own level - `ReadAccess` is what lets that caller reach this
 //! surface at all, not just read what it was addressed with.
 
-use super::{not_found, require_read_mapping};
+use super::{not_found, require_caller, require_read_mapping};
 use crate::error::to_graphql_error;
 use crate::naming::Naming;
 use crate::GraphqlState;
 use async_graphql::dynamic::{Field, FieldFuture, FieldValue, InputValue, TypeRef};
 
 /// `grantPrivateFieldAccessForEvent(boundedContext: String!, granteeRoleId: ID!, eventSequence: Int, field: String): PrivateFieldGrant!` -
-/// `eventSequence` omitted mints a blanket grant (see `value PrivateField`'s
-/// own doc comment on what that reaches); named, a per-record one,
-/// checked against `is_default_private_reader`. `field` omitted shares
-/// every `own`/`addressed` field the grant reaches; named, only that one
-/// (see `access_control::grant_private_field_access_for_event`).
+/// `eventSequence` omitted mints a blanket grant (unscoped grants only;
+/// scoped grants fail with `grant_scope_mismatch`); named, a per-record one,
+/// checked against `event_owner_scope_satisfied` and
+/// `is_default_private_reader`. `field` omitted shares every `own`/`addressed`
+/// field the grant reaches; named, only that one (see
+/// `access_control::grant_private_field_access_for_event`). Revalidated inside
+/// `db::grant_private_field_access_with_trail`.
 pub fn grant_private_field_access_for_event_field(n: &Naming) -> Field {
     Field::new(
         n.root("grantPrivateFieldAccessForEvent"),
@@ -102,7 +104,8 @@ pub fn grant_private_field_access_for_event_field(n: &Naming) -> Field {
 
 /// `grantPrivateFieldAccessForCommand(boundedContext: String!, granteeRoleId: ID!, commandId: ID, field: String): PrivateFieldGrant!` -
 /// same shape and reasoning as `grantPrivateFieldAccessForEvent` above,
-/// checked against a `Command` instead of an `Event`.
+/// checked against a `Command` and `command_owner_scope_satisfied` instead of
+/// an `Event`.
 pub fn grant_private_field_access_for_command_field(n: &Naming) -> Field {
     Field::new(
         n.root("grantPrivateFieldAccessForCommand"),
@@ -231,20 +234,22 @@ pub fn revoke_private_field_access_field(n: &Naming) -> Field {
 
 /// `listPrivateFieldGrants(boundedContext: String!, grantorRoleId: ID): [PrivateFieldGrant!]!` -
 /// omitted `grantorRoleId` lists the caller's own outgoing grants,
-/// available to anyone; naming a *different* grantor requires
-/// `access_mapping.level = admin` - the compliance/oversight half (see
-/// `access_control::list_private_field_grants`'s own doc comment).
+/// available to any active caller; naming a *different* grantor requires an
+/// unscoped `access_mapping.level = admin` grant (`unscoped_admin_required`
+/// for scoped admins, `insufficient_access_level` for non-admins), checked
+/// before looking up the foreign grantor role. Reads from one
+/// `REPEATABLE READ READ ONLY` snapshot (see
+/// `access_control::list_private_field_grants`).
 pub fn list_private_field_grants_field(n: &Naming) -> Field {
     Field::new(
         n.root("listPrivateFieldGrants"),
         TypeRef::named_nn_list_nn(n.ty("PrivateFieldGrant")),
         |ctx| {
             FieldFuture::new(async move {
+                let caller = require_caller(&ctx)?;
                 let state = ctx.data::<GraphqlState>()?;
                 let bounded_context_name =
                     ctx.args.try_get("boundedContext")?.string()?.to_string();
-                let access_mapping =
-                    require_read_mapping(&ctx, &state.pool, &bounded_context_name).await?;
                 let grantor_role_id = ctx
                     .args
                     .get("grantorRoleId")
@@ -252,28 +257,15 @@ pub fn list_private_field_grants_field(n: &Naming) -> Field {
                     .map(|v| v.string().map(str::to_string))
                     .transpose()?;
 
-                let grantor = match &grantor_role_id {
-                    Some(id) => Some(
-                        skilj_core::db::get_role(&state.pool, id)
-                            .await
-                            .map_err(to_graphql_error)?
-                            .ok_or_else(|| not_found("Role", id))?,
-                    ),
-                    None => None,
-                };
-
-                let all_grants_in_context = skilj_core::db::list_private_field_grants_for_context(
+                let grants = skilj_core::db::list_private_field_grants_snapshot(
                     &state.pool,
+                    &caller.id,
                     &bounded_context_name,
+                    grantor_role_id.as_deref(),
                 )
                 .await
-                .map_err(to_graphql_error)?;
-                let grants = skilj_core::access_control::list_private_field_grants(
-                    &access_mapping,
-                    grantor.as_ref(),
-                    &all_grants_in_context,
-                )
-                .map_err(to_graphql_error)?;
+                .map_err(to_graphql_error)?
+                .ok_or_else(|| not_found("Role", grantor_role_id.as_deref().unwrap_or_default()))?;
 
                 Ok(Some(FieldValue::list(
                     grants.into_iter().map(FieldValue::owned_any),

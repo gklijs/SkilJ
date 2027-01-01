@@ -21,6 +21,54 @@ README.md, "Status and stability").
 
 ### Fixed
 
+- **Owner-scope enforcement on admin capability delegation and private-field
+  grants** (issue #335, docs/authorization.md §§4, 7, 10, 11,
+  docs/architecture.md §§31, 124, 228, 229, 233, 272):
+  - Scoped admins (`RoleAccessMapping.scope = Some(s)`) may now call
+    `grantCapability` and `revokeCapability` only on active target grants with
+    the exact same `scope` (unscoped or other-tenant targets fail with
+    `grant_scope_mismatch`), and `capabilityDelegation` filters returned active
+    grants to matching scope for scoped ordinary admins while keeping
+    unscoped admins and superadmins holding an active admin grant
+    bounded-context-wide (a superadmin without an active admin grant still
+    receives `grant_not_active`).
+  - `grantPrivateFieldAccessForEvent` and `grantPrivateFieldAccessForCommand`
+    now enforce `event_owner_scope_satisfied` / `command_owner_scope_satisfied`
+    for named records and refuse blanket (recordless) shares — including
+    field-specific blanket grants — from scoped grants with
+    `grant_scope_mismatch`.
+  - `listPrivateFieldGrants` now checks cross-grantor authorization via
+    `access_control::authorize_private_field_grant_listing` before looking up
+    a foreign `grantorRoleId`: self-listing remains open to every active caller,
+    non-admins fail with `insufficient_access_level`, and scoped admins fail
+    with `unscoped_admin_required` (unscoped admins retain cross-grantor
+    oversight).
+  - Capability changes (`db::change_mapping_capability_checked_with_trail` /
+    `db::change_mapping_capability_with_trail`) and private-field grants
+    (`db::grant_private_field_access_with_trail`) now lock `bounded_contexts`
+    (`FOR KEY SHARE`), `roles` (`FOR SHARE`), and `role_access_mappings`
+    (`FOR SHARE OF m` on the acting admin mapping and `FOR UPDATE OF m` on the
+    target mapping for capability changes, in ascending `role_id` order;
+    `FOR SHARE OF m` on the grantor mapping for private-field grants), and
+    `db::grant_private_field_access_with_trail` additionally locks the named
+    record's `{schema}.event_types` or `{schema}.command_types` row `FOR SHARE`
+    in a single joined lookup (serializing concurrent type re-registrations
+    that tighten `owner_tag_key` or alter `private_fields` without hydrating
+    originating commands or transferring record payloads unless an `Addressed`
+    private field is checked), rejects non-active or pre-revoked grant inputs, and
+    revalidates live authorization and record owner scope inside the write
+    transaction before writing or appending to the access trail. Library
+    callers of `skilj_core::db::change_mapping_capability_with_trail` and
+    `skilj_core::db::grant_private_field_access_with_trail` that previously
+    supplied unmapped, revoked, non-active, or out-of-scope actors/grantors or
+    grants now receive `GrantNotActive`, `RoleNotActive`, `NotSuperadmin`,
+    `CapabilityNotDelegable`, `GrantScopeMismatch`, or
+    `PrivateFieldGrantNotActive` instead of succeeding.
+    `capabilityDelegation` and `listPrivateFieldGrants` now read authorization,
+    role lookups, and rows from a single `REPEATABLE READ READ ONLY` snapshot
+    (closed explicitly with `rollback()` before returning the pooled
+    connection).
+
 - **Arithmetic overflow hardening, capacity clamping, and workspace clippy panic
   lints** (issue #332, docs/architecture.md §79, §293):
   - Enabled `clippy::string_slice`, `clippy::unwrap_used`,

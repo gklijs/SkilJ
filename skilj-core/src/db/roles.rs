@@ -95,15 +95,51 @@ pub async fn insert_superadmin_if_none_active(
     Ok(true)
 }
 
-#[tracing::instrument(skip_all)]
-pub async fn get_role(pool: &Pool, id: &str) -> crate::error::Result<Option<Role>> {
+pub(super) async fn get_role_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    id: &str,
+) -> crate::error::Result<Option<Role>> {
     let row: Option<RoleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ROLE_COLUMNS} FROM roles WHERE id = $1"
     )))
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     Ok(row.map(RoleRow::into_domain))
+}
+
+/// Locks the named `roles` rows `FOR SHARE` in ascending `id` order so
+/// concurrent writers sharing an actor or grantor role do not serialize on
+/// the `roles` row while still preventing concurrent role revocation
+/// (`roles -> role_access_mappings -> admin sequence`).
+pub(super) async fn lock_roles_share(
+    conn: &mut sqlx::PgConnection,
+    role_ids: &[&str],
+) -> crate::error::Result<std::collections::HashMap<String, Role>> {
+    let mut ids: Vec<&str> = role_ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let rows: Vec<RoleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1) ORDER BY id FOR SHARE"
+    )))
+    .bind(&ids)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let role = row.into_domain();
+            (role.id.clone(), role)
+        })
+        .collect())
+}
+
+#[tracing::instrument(skip_all)]
+pub async fn get_role(pool: &Pool, id: &str) -> crate::error::Result<Option<Role>> {
+    get_role_on(pool, id).await
 }
 
 /// Every `Role` this engine currently knows of - the full-snapshot

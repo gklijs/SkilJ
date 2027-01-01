@@ -1360,3 +1360,485 @@ fn list_private_field_grants_includes_revoked_grants_too() {
 
     assert_eq!(grants, vec![revoked]);
 }
+
+// ---------------------------------------------------------------------
+// Owner-scope enforcement on private-field grants and oversight listing
+// ---------------------------------------------------------------------
+
+fn scoped_access_mapping(role: Role, level: AccessLevel, scope: Option<&str>) -> RoleAccessMapping {
+    RoleAccessMapping {
+        scope: scope.map(str::to_string),
+        ..access_mapping(role, level)
+    }
+}
+
+fn company_tag_mappings() -> Vec<TagMapping> {
+    vec![TagMapping {
+        key: "company".into(),
+        field: "company_id".into(),
+        blind: false,
+    }]
+}
+
+fn company_tags(company: Option<&str>, present: bool) -> Vec<skilj_core::shared::Tag> {
+    if present {
+        vec![skilj_core::shared::Tag {
+            key: "company".into(),
+            value: company.map(str::to_string),
+        }]
+    } else {
+        Vec::new()
+    }
+}
+
+fn owned_event_type(private_fields: Vec<PrivateField>) -> EventType {
+    EventType {
+        tag_mappings: company_tag_mappings(),
+        owner_tag_key: Some("company".into()),
+        ..event_type(private_fields)
+    }
+}
+
+fn owned_command_type(private_fields: Vec<PrivateField>) -> CommandType {
+    CommandType {
+        tag_mappings: company_tag_mappings(),
+        owner_tag_key: Some("company".into()),
+        ..command_type(private_fields)
+    }
+}
+
+fn owned_event(
+    et: &EventType,
+    sequence: i64,
+    client_id: &str,
+    payload: &str,
+    company: Option<&str>,
+    present: bool,
+) -> Event {
+    Event {
+        tags: company_tags(company, present),
+        ..event(et, sequence, client_id, payload)
+    }
+}
+
+fn owned_command(
+    ct: &CommandType,
+    id: &str,
+    client_id: &str,
+    payload: &str,
+    company: Option<&str>,
+    present: bool,
+) -> Command {
+    Command {
+        consistency_tags: company_tags(company, present),
+        ..command(ct, id, client_id, payload)
+    }
+}
+
+#[test]
+fn private_field_event_grants_respect_owner_scope() {
+    let creator = role("role-1", "Agent", "agent@x");
+    let grantee = role("role-2", "Colleague", "colleague@x");
+    let scoped = scoped_access_mapping(creator.clone(), AccessLevel::Write, Some("acme"));
+    let unscoped = scoped_access_mapping(creator.clone(), AccessLevel::Write, None);
+
+    let et = owned_event_type(vec![own_field()]);
+    let acme = owned_event(
+        &et,
+        1,
+        "role-1",
+        r#"{"note":"private"}"#,
+        Some("acme"),
+        true,
+    );
+    let globex = owned_event(
+        &et,
+        2,
+        "role-1",
+        r#"{"note":"private"}"#,
+        Some("globex"),
+        true,
+    );
+    let missing_tag = owned_event(&et, 3, "role-1", r#"{"note":"private"}"#, None, false);
+    let null_tag = owned_event(&et, 4, "role-1", r#"{"note":"private"}"#, None, true);
+
+    for field in [None, Some("note")] {
+        let grant = access_control::grant_private_field_access_for_event(
+            &scoped,
+            &grantee,
+            Some(&acme),
+            field,
+            format!("grant-ok-{field:?}"),
+            timestamp(0),
+        )
+        .unwrap();
+        assert_eq!(grant.event_sequence, Some(1));
+        assert_eq!(grant.field.as_deref(), field);
+
+        for out_of_scope in [&globex, &missing_tag, &null_tag] {
+            let err = access_control::grant_private_field_access_for_event(
+                &scoped,
+                &grantee,
+                Some(out_of_scope),
+                field,
+                "grant-denied".into(),
+                timestamp(0),
+            )
+            .unwrap_err();
+            assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+        }
+    }
+
+    // Addressed default reader on a mismatched owner record is still refused.
+    let addressed_et = owned_event_type(vec![addressed_field()]);
+    let addressed_globex = owned_event(
+        &addressed_et,
+        5,
+        "other-creator",
+        r#"{"note":"private","addressee_id":"role-1"}"#,
+        Some("globex"),
+        true,
+    );
+    let err = access_control::grant_private_field_access_for_event(
+        &scoped_access_mapping(creator.clone(), AccessLevel::Read, Some("acme")),
+        &grantee,
+        Some(&addressed_globex),
+        Some("note"),
+        "grant-addr".into(),
+        timestamp(0),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+
+    // Ownerless event types remain shareable by scoped callers.
+    let ownerless_et = event_type(vec![own_field()]);
+    let ownerless = event(&ownerless_et, 6, "role-1", r#"{"note":"private"}"#);
+    for field in [None, Some("note")] {
+        access_control::grant_private_field_access_for_event(
+            &scoped,
+            &grantee,
+            Some(&ownerless),
+            field,
+            format!("grant-ownerless-{field:?}"),
+            timestamp(0),
+        )
+        .unwrap();
+    }
+
+    // Unscoped callers can still share events regardless of owner tag.
+    for ev in [&globex, &missing_tag, &null_tag] {
+        access_control::grant_private_field_access_for_event(
+            &unscoped,
+            &grantee,
+            Some(ev),
+            None,
+            format!("grant-unscoped-{}", ev.sequence),
+            timestamp(0),
+        )
+        .unwrap();
+    }
+
+    // Bounded-context mismatch still takes precedence over owner scope mismatch.
+    let other_bc = Event {
+        bounded_context: BoundedContext {
+            name: "other".into(),
+            ..bounded_context()
+        },
+        ..globex
+    };
+    let err = access_control::grant_private_field_access_for_event(
+        &scoped,
+        &grantee,
+        Some(&other_bc),
+        None,
+        "grant-wrong-bc".into(),
+        timestamp(0),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.code(),
+        access_control::Error::PrivateFieldRecordWrongBoundedContext.code()
+    );
+}
+
+#[test]
+fn private_field_command_grants_respect_owner_scope() {
+    let creator = role("role-1", "Agent", "agent@x");
+    let grantee = role("role-2", "Colleague", "colleague@x");
+    let scoped = scoped_access_mapping(creator.clone(), AccessLevel::Write, Some("acme"));
+    let unscoped = scoped_access_mapping(creator.clone(), AccessLevel::Write, None);
+
+    let ct = owned_command_type(vec![own_field()]);
+    let acme = owned_command(
+        &ct,
+        "cmd-acme",
+        "role-1",
+        r#"{"note":"private"}"#,
+        Some("acme"),
+        true,
+    );
+    let globex = owned_command(
+        &ct,
+        "cmd-globex",
+        "role-1",
+        r#"{"note":"private"}"#,
+        Some("globex"),
+        true,
+    );
+    let missing_tag = owned_command(
+        &ct,
+        "cmd-missing",
+        "role-1",
+        r#"{"note":"private"}"#,
+        None,
+        false,
+    );
+    let null_tag = owned_command(
+        &ct,
+        "cmd-null",
+        "role-1",
+        r#"{"note":"private"}"#,
+        None,
+        true,
+    );
+
+    for field in [None, Some("note")] {
+        let grant = access_control::grant_private_field_access_for_command(
+            &scoped,
+            &grantee,
+            Some(&acme),
+            field,
+            format!("grant-cmd-ok-{field:?}"),
+            timestamp(0),
+        )
+        .unwrap();
+        assert_eq!(grant.command_id.as_deref(), Some("cmd-acme"));
+        assert_eq!(grant.field.as_deref(), field);
+
+        for out_of_scope in [&globex, &missing_tag, &null_tag] {
+            let err = access_control::grant_private_field_access_for_command(
+                &scoped,
+                &grantee,
+                Some(out_of_scope),
+                field,
+                "grant-cmd-denied".into(),
+                timestamp(0),
+            )
+            .unwrap_err();
+            assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+        }
+    }
+
+    let addressed_ct = owned_command_type(vec![addressed_field()]);
+    let addressed_globex = owned_command(
+        &addressed_ct,
+        "cmd-addr",
+        "other-creator",
+        r#"{"note":"private","addressee_id":"role-1"}"#,
+        Some("globex"),
+        true,
+    );
+    let err = access_control::grant_private_field_access_for_command(
+        &scoped_access_mapping(creator.clone(), AccessLevel::Read, Some("acme")),
+        &grantee,
+        Some(&addressed_globex),
+        Some("note"),
+        "grant-cmd-addr".into(),
+        timestamp(0),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+
+    let ownerless_ct = command_type(vec![own_field()]);
+    let ownerless = command(
+        &ownerless_ct,
+        "cmd-ownerless",
+        "role-1",
+        r#"{"note":"private"}"#,
+    );
+    for field in [None, Some("note")] {
+        access_control::grant_private_field_access_for_command(
+            &scoped,
+            &grantee,
+            Some(&ownerless),
+            field,
+            format!("grant-cmd-ownerless-{field:?}"),
+            timestamp(0),
+        )
+        .unwrap();
+    }
+
+    for cmd in [&globex, &missing_tag, &null_tag] {
+        access_control::grant_private_field_access_for_command(
+            &unscoped,
+            &grantee,
+            Some(cmd),
+            None,
+            format!("grant-cmd-unscoped-{}", cmd.id),
+            timestamp(0),
+        )
+        .unwrap();
+    }
+
+    let other_bc = Command {
+        bounded_context: BoundedContext {
+            name: "other".into(),
+            ..bounded_context()
+        },
+        ..globex
+    };
+    let err = access_control::grant_private_field_access_for_command(
+        &scoped,
+        &grantee,
+        Some(&other_bc),
+        None,
+        "grant-cmd-wrong-bc".into(),
+        timestamp(0),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.code(),
+        access_control::Error::PrivateFieldRecordWrongBoundedContext.code()
+    );
+}
+
+#[test]
+fn scoped_callers_cannot_make_blanket_private_field_grants() {
+    let grantor = role("role-1", "Agent", "agent@x");
+    let grantee = role("role-2", "Colleague", "colleague@x");
+
+    for level in [AccessLevel::Read, AccessLevel::Write, AccessLevel::Admin] {
+        let scoped = scoped_access_mapping(grantor.clone(), level, Some("acme"));
+        for field in [None, Some("note")] {
+            let ev_err = access_control::grant_private_field_access_for_event(
+                &scoped,
+                &grantee,
+                None,
+                field,
+                "grant-ev-blanket".into(),
+                timestamp(0),
+            )
+            .unwrap_err();
+            assert_eq!(
+                ev_err.code(),
+                access_control::Error::GrantScopeMismatch.code(),
+                "level={level:?} field={field:?}"
+            );
+
+            let cmd_err = access_control::grant_private_field_access_for_command(
+                &scoped,
+                &grantee,
+                None,
+                field,
+                "grant-cmd-blanket".into(),
+                timestamp(0),
+            )
+            .unwrap_err();
+            assert_eq!(
+                cmd_err.code(),
+                access_control::Error::GrantScopeMismatch.code(),
+                "level={level:?} field={field:?}"
+            );
+        }
+    }
+
+    // Unscoped callers keep blanket sharing for both events and commands.
+    for level in [AccessLevel::Read, AccessLevel::Write] {
+        let unscoped = scoped_access_mapping(grantor.clone(), level, None);
+        for field in [None, Some("note")] {
+            let ev_grant = access_control::grant_private_field_access_for_event(
+                &unscoped,
+                &grantee,
+                None,
+                field,
+                format!("grant-ev-ok-{level:?}-{field:?}"),
+                timestamp(0),
+            )
+            .unwrap();
+            assert_eq!(ev_grant.event_sequence, None);
+            assert_eq!(ev_grant.field.as_deref(), field);
+
+            let cmd_grant = access_control::grant_private_field_access_for_command(
+                &unscoped,
+                &grantee,
+                None,
+                field,
+                format!("grant-cmd-ok-{level:?}-{field:?}"),
+                timestamp(0),
+            )
+            .unwrap();
+            assert_eq!(cmd_grant.command_id, None);
+            assert_eq!(cmd_grant.field.as_deref(), field);
+        }
+    }
+}
+
+#[test]
+fn cross_grantor_listing_requires_unscoped_admin() {
+    let me = role("role-1", "Agent", "agent@x");
+    let other = role("role-2", "Other", "other@x");
+    let grantee = role("role-3", "Colleague", "colleague@x");
+    let mine = blanket_grant(me.clone(), grantee.clone());
+    let theirs = PrivateFieldGrant {
+        id: "grant-2".into(),
+        ..blanket_grant(other.clone(), grantee)
+    };
+    let all = [mine.clone(), theirs.clone()];
+
+    // Self-listing (omitted or explicit own id) stays open to every active caller.
+    for level in [AccessLevel::Read, AccessLevel::Write, AccessLevel::Admin] {
+        for scope in [None, Some("acme")] {
+            let mapping = scoped_access_mapping(me.clone(), level, scope);
+            assert_eq!(
+                access_control::list_private_field_grants(&mapping, None, &all).unwrap(),
+                vec![mine.clone()]
+            );
+            assert_eq!(
+                access_control::list_private_field_grants(&mapping, Some(&me), &all).unwrap(),
+                vec![mine.clone()]
+            );
+        }
+    }
+
+    // Scoped admin cannot list another grantor's outgoing grants.
+    let scoped_admin = scoped_access_mapping(me.clone(), AccessLevel::Admin, Some("acme"));
+    let err =
+        access_control::list_private_field_grants(&scoped_admin, Some(&other), &all).unwrap_err();
+    assert_eq!(
+        err.code(),
+        access_control::Error::UnscopedAdminRequired.code()
+    );
+
+    // Unscoped admin retains bounded-context-wide grantor oversight.
+    let unscoped_admin = scoped_access_mapping(me.clone(), AccessLevel::Admin, None);
+    assert_eq!(
+        access_control::list_private_field_grants(&unscoped_admin, Some(&other), &all).unwrap(),
+        vec![theirs]
+    );
+
+    // Non-admins still get InsufficientAccessLevel for another grantor.
+    for level in [AccessLevel::Read, AccessLevel::Write] {
+        for scope in [None, Some("acme")] {
+            let mapping = scoped_access_mapping(me.clone(), level, scope);
+            let err = access_control::list_private_field_grants(&mapping, Some(&other), &all)
+                .unwrap_err();
+            assert_eq!(
+                err.code(),
+                access_control::Error::InsufficientAccessLevel.code()
+            );
+        }
+    }
+
+    // Inactive mapping still fails closed with GrantNotActive.
+    for scope in [None, Some("acme")] {
+        let inactive = RoleAccessMapping {
+            status: RoleStatus::Revoked,
+            ..scoped_access_mapping(me.clone(), AccessLevel::Admin, scope)
+        };
+        for grantor in [None, Some(&other)] {
+            let err =
+                access_control::list_private_field_grants(&inactive, grantor, &all).unwrap_err();
+            assert_eq!(err.code(), access_control::Error::GrantNotActive.code());
+        }
+    }
+}

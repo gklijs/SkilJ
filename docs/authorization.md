@@ -209,11 +209,16 @@ The rules, in short:
 - **Level** is `Read`, `Write` or `Admin`, each including the one before.
 - **Scope** on a grant confines it to one owner's records wherever a projection declares an owner
   tag, for admin grants too (§23). A scoped admin can only mint or revoke tokens within its own
-  scope (§92). Type registration, projection rebuild changes, and `archiveBoundedContext` require an
-  **unscoped** Admin grant: otherwise an admin could remove the owner dimension, change
-  private-field protections, or archive a shared bounded context for every tenant (§240, §274).
-  Parked deliveries and `forgetSubject` remain bounded-context-wide; a tenant that needs a
-  fully confined admin gets its own bounded context.
+  scope (§92), can only delegate or revoke capabilities on active target grants with the exact
+  same `scope` (`grant_scope_mismatch` otherwise), and sees only matching-scope active grants in
+  `capabilityDelegation`. Type registration, projection rebuild changes, `archiveBoundedContext`,
+  and cross-grantor `listPrivateFieldGrants` require an **unscoped** Admin grant: otherwise an
+  admin could remove the owner dimension, change private-field protections, archive a shared
+  bounded context, or enumerate another tenant's outgoing private-field shares
+  (`unscoped_admin_required`). Scoped callers likewise cannot create blanket (recordless)
+  private-field grants (`grant_scope_mismatch`), and named-record shares must satisfy the
+  record's owner-scope predicate. Parked deliveries and `forgetSubject` remain
+  bounded-context-wide; a tenant that needs a fully confined admin gets its own bounded context.
 - **A refused projection looks like a missing one.** A caller without the capability gets the
   same answer, and the same absent type in its per-caller GraphQL schema, as for a name that does
   not exist (§138, §228).
@@ -386,6 +391,18 @@ Notes:
 - Parked requests and a rejection's `matchingEvents` are masked by the same rules (§118, §119).
 - Private fields are redacted in a read, not in stored projection or snapshot state; §177
   documents what a snapshot keeps.
+- Sharing a private field with `grantPrivateFieldAccessForEvent` or
+  `grantPrivateFieldAccessForCommand` checks owner scope at grant creation: named events and
+  commands must satisfy `event_owner_scope_satisfied` / `command_owner_scope_satisfied`
+  (`grant_scope_mismatch` otherwise), and blanket (recordless) grants — including field-specific
+  ones — require an unscoped grant (`scope = null`). Both checks are revalidated inside the
+  write transaction under `bounded_contexts` (`FOR KEY SHARE`), `roles` (`FOR SHARE`), and
+  `role_access_mappings` (`FOR SHARE OF m`) locks against the live record, while default-reader
+  entitlement continues to be re-derived per field at render time. `listPrivateFieldGrants`
+  allows self-listing (omitted or own `grantorRoleId`) for any active grant, requires an
+  unscoped `Admin` grant for another grantor (`insufficient_access_level` for non-admins,
+  `unscoped_admin_required` for scoped admins, checked before looking up the named grantor role),
+  and reads from a single `REPEATABLE READ READ ONLY` snapshot.
 
 ## 8. Authenticating a REST request
 
@@ -486,7 +503,9 @@ flowchart TD
     W -- Superadmin --> SUP["May change any grant's capabilities,<br/>its own included"]:::step
     W -- "Admin grant" --> ADM1{"Target grant is in the admin's<br/>own bounded context?"}:::decision
     ADM1 -- no --> D1["grant_not_active"]:::deny
-    ADM1 -- yes --> ADM2{"Target is the admin's<br/>own grant?"}:::decision
+    ADM1 -- yes --> ADMS{"If admin is scoped, does<br/>target.scope equal admin.scope?"}:::decision
+    ADMS -- no --> D4["grant_scope_mismatch"]:::deny
+    ADMS -- yes --> ADM2{"Target is the admin's<br/>own grant?"}:::decision
     ADM2 -- yes --> D2["SelfGrantRefused"]:::deny
     ADM2 -- no --> ADM3{"Capability is in the admin's<br/>delegable set?"}:::decision
     ADM3 -- no --> D3["Refused"]:::deny
@@ -503,8 +522,18 @@ flowchart TD
 ```
 
 An admin can run a team without being able to read what the team reads: handing out access and
-holding it are separate things. Lowering `delegable` does not reach back to what the admin
-already granted. A grant holds at most 16 capabilities and delegates at most 16.
+holding it are separate things. A scoped admin (`scope` set) may grant or revoke capabilities
+only on active target grants with the exact same `scope` (`grant_scope_mismatch` for unscoped
+or other-tenant targets), and `capabilityDelegation` shows only active grants matching that
+scope (unscoped admins and superadmins holding an active admin grant on the context see every
+active grant; a superadmin without an active admin grant still gets `grant_not_active`). Both
+mutations revalidate actor and target rows inside the write transaction after locking
+`bounded_contexts` (`FOR KEY SHARE`), `roles` (`FOR SHARE` in ascending id order), and the
+required active mappings (`FOR SHARE OF m` on the acting admin mapping and `FOR UPDATE OF m`
+on the target mapping, in ascending `role_id` order). `capabilityDelegation`
+reads caller role, admin mapping, and visible grants from one `REPEATABLE READ READ ONLY`
+snapshot. Lowering `delegable` does not reach back to what the admin already granted. A grant
+holds at most 16 capabilities and delegates at most 16.
 
 Where a capability is required, and what happens without it:
 
@@ -542,7 +571,11 @@ flowchart LR
 
 - Payloads hold ids only, never names or subjects, so there is nothing a person could ask to
   have forgotten.
-- Refused attempts are not recorded: they change nothing.
+- Refused attempts are not recorded: they change nothing. Both capability mutations and
+  private-field grant writes revalidate authority, owner scope, and target state inside the
+  writing transaction (locking `bounded_contexts`, `roles`, and `role_access_mappings` before
+  the `admin` context's sequence row), so a concurrent narrowing or replacement never leaves a
+  denied grant or trail event behind.
 - At startup each active grant whose events do not fold to held gets one `AccessBaselined`, so
   history starts from what it held at upgrade. That covers a grant with no events and one that
   only has capability events. A grant revoked before that gets no invented history.

@@ -52,18 +52,7 @@ pub async fn insert_role_access_mapping<'e>(
     Ok(())
 }
 
-/// `None` when this `(role, bounded_context)` pair has no *active*
-/// mapping, its role is missing/inactive, or its bounded context is missing.
-/// Active mappings onto archived bounded contexts are still returned so callers
-/// emit `BoundedContextArchived` rather than `GrantNotActive`. Loaded in a
-/// single SQL join.
-#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
-pub async fn get_active_role_access_mapping(
-    pool: &Pool,
-    role_id: &str,
-    bounded_context: &str,
-) -> crate::error::Result<Option<RoleAccessMapping>> {
-    use sqlx::Row;
+fn active_role_access_mapping_select(where_and_tail: &str) -> String {
     let aliased = |columns: &str, alias: &str| {
         columns
             .split(", ")
@@ -71,26 +60,23 @@ pub async fn get_active_role_access_mapping(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let sql = format!(
+    format!(
         "SELECT {}, {}, {} \
          FROM role_access_mappings m \
          JOIN roles mr ON mr.id = m.role_id \
          JOIN bounded_contexts bc ON bc.name = m.bounded_context \
          {HYDRATED_BOUNDED_CONTEXT_JOINS} \
-         WHERE m.role_id = $1 AND m.bounded_context = $2 \
-         AND m.status = 'active' AND mr.status = 'active'",
+         {where_and_tail}",
         aliased(ROLE_ACCESS_MAPPING_COLUMNS, "m"),
         aliased(ROLE_COLUMNS, "mr"),
         hydrated_bounded_context_columns(),
-    );
-    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(role_id)
-        .bind(bounded_context)
-        .fetch_optional(pool)
-        .await?
-    else {
-        return Ok(None);
-    };
+    )
+}
+
+fn active_role_access_mapping_from_row(
+    row: &sqlx::postgres::PgRow,
+) -> crate::error::Result<RoleAccessMapping> {
+    use sqlx::Row;
     let role = Role {
         id: row.try_get("mr_id")?,
         external_subject: row.try_get("mr_external_subject")?,
@@ -105,10 +91,10 @@ pub async fn get_active_role_access_mapping(
             .map(jiff_sqlx::Timestamp::to_jiff),
         identity_subject_key: row.try_get("mr_identity_subject_key")?,
     };
-    let bounded_context = hydrated_bounded_context(&row)?;
+    let bounded_context = hydrated_bounded_context(row)?;
     let capabilities: Vec<String> = row.try_get("m_capabilities")?;
     let delegable: Vec<String> = row.try_get("m_delegable")?;
-    Ok(Some(RoleAccessMapping {
+    Ok(RoleAccessMapping {
         role,
         bounded_context,
         level: access_level_from_str(&row.try_get::<String, _>("m_level")?),
@@ -123,7 +109,84 @@ pub async fn get_active_role_access_mapping(
         revoked_at: row
             .try_get::<Option<jiff_sqlx::Timestamp>, _>("m_revoked_at")?
             .map(jiff_sqlx::Timestamp::to_jiff),
-    }))
+    })
+}
+
+/// [`get_active_role_access_mapping`] on any executor or transaction
+/// connection, allowing callers inside a `REPEATABLE READ READ ONLY` snapshot
+/// to authorize and list from one database snapshot without taking row locks.
+pub(super) async fn get_active_role_access_mapping_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    role_id: &str,
+    bounded_context: &str,
+) -> crate::error::Result<Option<RoleAccessMapping>> {
+    let sql = active_role_access_mapping_select(
+        "WHERE m.role_id = $1 AND m.bounded_context = $2 \
+         AND m.status = 'active' AND mr.status = 'active'",
+    );
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(role_id)
+        .bind(bounded_context)
+        .fetch_optional(executor)
+        .await?
+    else {
+        return Ok(None);
+    };
+    active_role_access_mapping_from_row(&row).map(Some)
+}
+
+/// Locks and hydrates an active mapping on `conn` (`FOR UPDATE OF m` when
+/// `for_update` is true, `FOR SHARE OF m` otherwise). Callers lock
+/// `bounded_contexts` `FOR KEY SHARE` and `roles` `FOR SHARE` first.
+async fn lock_active_role_access_mapping(
+    conn: &mut sqlx::PgConnection,
+    role_id: &str,
+    bounded_context: &str,
+    for_update: bool,
+) -> crate::error::Result<Option<RoleAccessMapping>> {
+    let lock = if for_update {
+        "FOR UPDATE OF m"
+    } else {
+        "FOR SHARE OF m"
+    };
+    let sql = active_role_access_mapping_select(&format!(
+        "WHERE m.role_id = $1 AND m.bounded_context = $2 \
+         AND m.status = 'active' AND mr.status = 'active' \
+         {lock}"
+    ));
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(role_id)
+        .bind(bounded_context)
+        .fetch_optional(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    active_role_access_mapping_from_row(&row).map(Some)
+}
+
+/// Locks and hydrates an active mapping `FOR SHARE OF m` on `conn` (callers
+/// lock `bounded_contexts` `FOR KEY SHARE` and `roles` `FOR SHARE` first).
+pub(super) async fn lock_active_role_access_mapping_share(
+    conn: &mut sqlx::PgConnection,
+    role_id: &str,
+    bounded_context: &str,
+) -> crate::error::Result<Option<RoleAccessMapping>> {
+    lock_active_role_access_mapping(conn, role_id, bounded_context, false).await
+}
+
+/// `None` when this `(role, bounded_context)` pair has no *active*
+/// mapping, its role is missing/inactive, or its bounded context is missing.
+/// Active mappings onto archived bounded contexts are still returned so callers
+/// emit `BoundedContextArchived` rather than `GrantNotActive`. Loaded in a
+/// single SQL join.
+#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
+pub async fn get_active_role_access_mapping(
+    pool: &Pool,
+    role_id: &str,
+    bounded_context: &str,
+) -> crate::error::Result<Option<RoleAccessMapping>> {
+    get_active_role_access_mapping_on(pool, role_id, bounded_context).await
 }
 
 /// Most capabilities one grant may hold, and most it may delegate
@@ -296,11 +359,11 @@ pub async fn revoke_role_access_mapping_with_trail(
     Ok(true)
 }
 
-/// The capability mutations' write: applies the grant or revoke and, only
-/// when it applied, records the event in the same transaction. `false`
-/// when a concurrent change got there first (nothing is recorded).
-#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
-pub async fn change_mapping_capability_with_trail(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared transaction implementation for both the checked and bool capability writers"
+)]
+async fn change_mapping_capability_impl(
     pool: &Pool,
     role_id: &str,
     bounded_context: &str,
@@ -308,16 +371,121 @@ pub async fn change_mapping_capability_with_trail(
     grant: bool,
     actor_role_id: &str,
     via_admin: bool,
-) -> crate::error::Result<bool> {
+    missing_target_is_noop: bool,
+) -> crate::error::Result<Option<RoleAccessMapping>> {
     let admin = require_admin_bounded_context(pool).await?;
     let mut tx = pool.begin().await?;
+    // Lock order: `bounded_contexts` (`FOR KEY SHARE`, serializing with
+    // `hard_delete_bounded_context_with_trail`'s `FOR UPDATE` on
+    // `bounded_contexts`) -> `roles` (`FOR SHARE`, sorted, matching
+    // `revoke_role_and_mappings`) -> `role_access_mappings` (sorted) ->
+    // admin sequence.
+    let context_present = match lock_context_generation(&mut tx, bounded_context).await {
+        Ok(_gen) => true,
+        Err(crate::error::Error::Database(sqlx::Error::RowNotFound)) => {
+            if via_admin {
+                return Err(crate::access_control::Error::GrantNotActive.into());
+            }
+            false
+        }
+        Err(err) => return Err(err),
+    };
+    if !context_present {
+        let roles = lock_roles_share(&mut tx, &[actor_role_id]).await?;
+        let Some(actor_role) = roles.get(actor_role_id) else {
+            return Err(crate::access_control::Error::RoleNotActive.into());
+        };
+        crate::access_control::require_active_superadmin(actor_role)?;
+        return if missing_target_is_noop {
+            Ok(None)
+        } else {
+            Err(crate::access_control::Error::GrantNotActive.into())
+        };
+    }
+    let roles = lock_roles_share(&mut tx, &[actor_role_id, role_id]).await?;
+    // Lock actor mapping FOR SHARE OF m and target mapping FOR UPDATE OF m in
+    // ascending role_id order so concurrent delegations by the same admin on
+    // distinct targets do not serialize on the actor row.
+    let (actor_mapping, target_mapping) = if via_admin {
+        match actor_role_id.cmp(role_id) {
+            std::cmp::Ordering::Less => {
+                let actor =
+                    lock_active_role_access_mapping(&mut tx, actor_role_id, bounded_context, false)
+                        .await?;
+                let target =
+                    lock_active_role_access_mapping(&mut tx, role_id, bounded_context, true)
+                        .await?;
+                (actor, target)
+            }
+            std::cmp::Ordering::Greater => {
+                let target =
+                    lock_active_role_access_mapping(&mut tx, role_id, bounded_context, true)
+                        .await?;
+                let actor =
+                    lock_active_role_access_mapping(&mut tx, actor_role_id, bounded_context, false)
+                        .await?;
+                (actor, target)
+            }
+            std::cmp::Ordering::Equal => {
+                let target =
+                    lock_active_role_access_mapping(&mut tx, role_id, bounded_context, true)
+                        .await?;
+                (target.clone(), target)
+            }
+        }
+    } else {
+        let target =
+            lock_active_role_access_mapping(&mut tx, role_id, bounded_context, true).await?;
+        (None, target)
+    };
+    let actor = if via_admin {
+        let Some(actor_mapping) = actor_mapping.as_ref() else {
+            return Err(crate::access_control::Error::GrantNotActive.into());
+        };
+        crate::access_control::CapabilityActor::Admin(actor_mapping)
+    } else {
+        let Some(actor_role) = roles.get(actor_role_id) else {
+            return Err(crate::access_control::Error::RoleNotActive.into());
+        };
+        crate::access_control::require_active_superadmin(actor_role)?;
+        crate::access_control::CapabilityActor::Superadmin(actor_role)
+    };
+    let Some(target) = target_mapping.as_ref() else {
+        return if missing_target_is_noop {
+            Ok(None)
+        } else {
+            Err(crate::access_control::Error::GrantNotActive.into())
+        };
+    };
+    let decision = if grant {
+        crate::access_control::grant_capability(actor, target, capability)
+    } else {
+        crate::access_control::revoke_capability(actor, target, capability)
+    };
+    let updated = match decision {
+        Ok(updated) => updated,
+        Err(crate::error::Error::AccessControl(
+            crate::access_control::Error::CapabilityNotAdded
+            | crate::access_control::Error::CapabilityNotRevoked,
+        )) if missing_target_is_noop => return Ok(None),
+        Err(err) => return Err(err),
+    };
     let applied = if grant {
         add_mapping_capability(&mut *tx, role_id, bounded_context, capability).await?
     } else {
         remove_mapping_capability(&mut *tx, role_id, bounded_context, capability).await?
     };
     if !applied {
-        return Ok(false);
+        return if missing_target_is_noop {
+            Ok(None)
+        } else {
+            Err(if grant {
+                crate::access_control::Error::CapabilityNotAdded
+            } else {
+                crate::access_control::Error::CapabilityNotRevoked
+            }
+            .into())
+        };
     }
     record_access_event(
         &mut tx,
@@ -333,7 +501,69 @@ pub async fn change_mapping_capability_with_trail(
     )
     .await?;
     crate::db::commit(tx).await?;
-    Ok(true)
+    Ok(Some(updated))
+}
+
+/// The capability mutations' checked write: locks context lifetime, actor and
+/// target roles (`FOR SHARE` in ascending id order), and the required active
+/// mappings (actor `FOR SHARE OF m` when `via_admin`, target `FOR UPDATE OF m`,
+/// in ascending `role_id` order), revalidates
+/// [`crate::access_control::grant_capability`] or
+/// [`crate::access_control::revoke_capability`] against those live rows,
+/// applies the atomic capability update, records the trail event in the same
+/// transaction, and returns the updated locked mapping.
+#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
+pub async fn change_mapping_capability_checked_with_trail(
+    pool: &Pool,
+    role_id: &str,
+    bounded_context: &str,
+    capability: &str,
+    grant: bool,
+    actor_role_id: &str,
+    via_admin: bool,
+) -> crate::error::Result<RoleAccessMapping> {
+    change_mapping_capability_impl(
+        pool,
+        role_id,
+        bounded_context,
+        capability,
+        grant,
+        actor_role_id,
+        via_admin,
+        false,
+    )
+    .await?
+    .ok_or_else(|| crate::access_control::Error::GrantNotActive.into())
+}
+
+/// The capability mutations' write: locks and revalidates actor and target
+/// authority inside the transaction (see
+/// [`change_mapping_capability_checked_with_trail`]), then applies the grant
+/// or revoke and records the event together. Returns `false` when the target
+/// mapping is gone/revoked or the capability change is a no-op (nothing is
+/// recorded); unauthorized or narrowed actors still fail with the core error.
+#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
+pub async fn change_mapping_capability_with_trail(
+    pool: &Pool,
+    role_id: &str,
+    bounded_context: &str,
+    capability: &str,
+    grant: bool,
+    actor_role_id: &str,
+    via_admin: bool,
+) -> crate::error::Result<bool> {
+    Ok(change_mapping_capability_impl(
+        pool,
+        role_id,
+        bounded_context,
+        capability,
+        grant,
+        actor_role_id,
+        via_admin,
+        true,
+    )
+    .await?
+    .is_some())
 }
 
 /// `SetDelegableCapabilities`' write, with its `DelegableCapabilitiesSet`
@@ -612,11 +842,122 @@ pub async fn list_active_role_access_mappings_for_bounded_context(
     mappings_from_rows(pool, rows, Some(bounded_context)).await
 }
 
-/// `RoleAccessMappingRow::into_domain` for many rows at once: every Role
-/// they name in one query, and each distinct bounded context once
-/// (`known`, when the caller already has it, not at all), instead of both
-/// per row. A row naming a Role or bounded context that's gone is skipped,
-/// as `into_domain` skips it.
+/// Lists capability-delegation data (`(delegable, visible_mappings)`) for
+/// `caller_role_id` in `bounded_context` over `conn` inside
+/// `begin_repeatable_read_only`.
+async fn list_capability_delegation_on(
+    conn: &mut sqlx::PgConnection,
+    caller_role_id: &str,
+    bounded_context: &str,
+) -> crate::error::Result<(std::collections::BTreeSet<String>, Vec<RoleAccessMapping>)> {
+    let Some(admin) =
+        get_active_role_access_mapping_on(&mut *conn, caller_role_id, bounded_context)
+            .await?
+            .filter(|m| m.level == AccessLevel::Admin)
+    else {
+        return Err(crate::access_control::Error::GrantNotActive.into());
+    };
+    let scope_filter = if admin.role.superadmin {
+        None
+    } else {
+        admin.scope.as_deref()
+    };
+    let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \
+         JOIN roles r ON r.id = m.role_id \
+         WHERE m.bounded_context = $1 AND m.status = 'active' AND r.status = 'active' \
+         AND ($2::text IS NULL OR m.scope = $2) \
+         ORDER BY m.id"
+    )))
+    .bind(&admin.bounded_context.name)
+    .bind(scope_filter)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mappings = mappings_from_rows_on(&mut *conn, rows, &admin.bounded_context).await?;
+    Ok((admin.delegable, mappings))
+}
+
+/// Lists capability-delegation data (`(delegable, visible_mappings)`) for
+/// `caller_role_id` in `bounded_context` in a fresh `REPEATABLE READ READ ONLY`
+/// transaction so caller lookup, admin authorization, and grant hydration
+/// observe one consistent snapshot without taking row locks.
+///
+/// Requires an active `Admin` mapping even for a superadmin, preserving
+/// `require_admin_mapping` (`GrantNotActive` otherwise). Active superadmins
+/// and unscoped admins see every active grant in `bounded_context`; scoped
+/// ordinary admins see only active grants whose `scope` equals their own.
+#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]
+pub async fn list_capability_delegation_snapshot(
+    pool: &Pool,
+    caller_role_id: &str,
+    bounded_context: &str,
+) -> crate::error::Result<(std::collections::BTreeSet<String>, Vec<RoleAccessMapping>)> {
+    let mut tx = begin_repeatable_read_only(pool).await?;
+    let result = list_capability_delegation_on(&mut tx, caller_role_id, bounded_context).await;
+    match result {
+        Ok(value) => {
+            tx.rollback().await?;
+            Ok(value)
+        }
+        Err(err) => {
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
+}
+
+/// `RoleAccessMappingRow::into_domain` for many rows belonging to one already
+/// hydrated `bc` over an existing snapshot connection: every Role they name in
+/// one query instead of per row. A row naming a Role that's gone is skipped.
+async fn mappings_from_rows_on(
+    conn: &mut sqlx::PgConnection,
+    rows: Vec<RoleAccessMappingRow>,
+    bc: &BoundedContext,
+) -> crate::error::Result<Vec<RoleAccessMapping>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut role_ids: Vec<&str> = rows.iter().map(|r| r.role_id.as_str()).collect();
+    role_ids.sort_unstable();
+    role_ids.dedup();
+    let roles: std::collections::HashMap<String, Role> =
+        sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)"
+        )))
+        .bind(&role_ids)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| {
+            let role = row.into_domain();
+            (role.id.clone(), role)
+        })
+        .collect();
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(RoleAccessMapping {
+                role: roles.get(&row.role_id)?.clone(),
+                bounded_context: bc.clone(),
+                level: access_level_from_str(&row.level),
+                can_read_sensitive: row.can_read_sensitive,
+                scope: row.scope,
+                capabilities: row.capabilities.into_iter().collect(),
+                delegable: row.delegable.into_iter().collect(),
+                status: role_status_from_str(&row.status),
+                created_at: row.created_at,
+                revoked_at: row.revoked_at,
+            })
+        })
+        .collect())
+}
+
+/// `RoleAccessMappingRow::into_domain` for many rows at once over `pool`,
+/// checking out a connection per query rather than pinning one across multiple
+/// bounded-context lookups: every Role they name in one query, and each
+/// distinct bounded context once (`known`, when the caller already has it, not
+/// at all). A row naming a Role or bounded context that's gone is skipped.
 pub(super) async fn mappings_from_rows(
     pool: &Pool,
     rows: Vec<RoleAccessMappingRow>,

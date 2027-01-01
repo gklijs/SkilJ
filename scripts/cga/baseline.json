@@ -277,7 +277,7 @@
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
       "message": "call to associated function `tracing::level_filters::LevelFilter::current` which can panic",
       "source": "&& $lvl <= $crate::level_filters::LevelFilter::current()",
-      "count": 159
+      "count": 164
     },
     {
       "file": "<registry>/tracing-0.1.45/src/macros.rs",
@@ -391,6 +391,12 @@
       "file": "<rust>/library/alloc/src/collections/btree/map.rs",
       "message": "call to method `std::collections::BTreeMap::<K, V, A>::remove_entry` which can panic",
       "source": "self.remove_entry(key).map(|(_, v)| v)",
+      "count": 1
+    },
+    {
+      "file": "<rust>/library/alloc/src/collections/btree/set.rs",
+      "message": "call to method `<std::collections::BTreeMap<K, V, A> as std::clone::Clone>::clone` which can panic",
+      "source": "BTreeSet { map: self.map.clone() }",
       "count": 1
     },
     {
@@ -971,6 +977,12 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to drop of `access_control::RoleAccessMapping` which can panic",
+      "source": "}",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to drop of `jsonwebtoken::DecodingKey` which can panic",
       "source": "}",
       "count": 1
@@ -1033,7 +1045,13 @@
       "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 1
+      "count": 3
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "})",
+      "count": 2
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
@@ -1085,6 +1103,12 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to function `event_store::private_field_default_reader` which can panic",
+      "source": "crate::event_store::private_field_default_reader(record, declared, role)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to function `jsonwebtoken::decode_header` which can panic",
       "source": "jsonwebtoken::decode_header(jwt).map_err(|e| Error::MalformedJwt(e.to_string()))?;",
       "count": 1
@@ -1097,6 +1121,36 @@
     },
     {
       "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to method `<access_control::Role as std::clone::Clone>::clone` which can panic",
+      "source": "grantee: grantee.clone(),",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to method `<access_control::Role as std::clone::Clone>::clone` which can panic",
+      "source": "grantor: access_mapping.role.clone(),",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to method `<access_control::Role as std::clone::Clone>::clone` which can panic",
+      "source": "pub role: Role,",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to method `<access_control::RoleAccessMapping as std::clone::Clone>::clone` which can panic",
+      "source": "let mut updated = target.clone();",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to method `<event_store::BoundedContext as std::clone::Clone>::clone` which can panic",
+      "source": "bounded_context: access_mapping.bounded_context.clone(),",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to method `<jsonwebtoken::DecodingKey as std::clone::Clone>::clone` which can panic",
       "source": "return Ok(Some(key.clone()));",
       "count": 2
@@ -1105,6 +1159,12 @@
       "file": "skilj-core/src/access_control/mod.rs",
       "message": "call to method `<std::option::Option<T> as std::clone::Clone>::clone` which can panic",
       "source": "jwk.common.key_id.clone(),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/access_control/mod.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::find` which can panic",
+      "source": "let declared = record .private_fields() .iter() .find(|p| p.field == name)",
       "count": 1
     },
     {
@@ -2119,7 +2179,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\",
-      "count": 2
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2137,7 +2197,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\"",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2149,6 +2209,12 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "WHERE conrelid = '{schema}.events'::regclass AND contype = 'c' \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "{lock}\"",
       "count": 1
     },
     {
@@ -2171,15 +2237,27 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
-      "message": "call to drop of `access_control::Role` which can panic",
+      "message": "call to drop of `(std::collections::BTreeSet<std::string::String>, std::vec::Vec<access_control::RoleAccessMapping>)` which can panic",
       "source": "}",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `access_control::RoleAccessMapping` which can panic",
+      "source": "}",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `access_control::Role` which can panic",
+      "source": "}",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `access_control::Role` which can panic",
       "source": "})",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2201,8 +2279,26 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `db::contexts::ContextGeneration` which can panic",
+      "source": "Ok(_gen) => true,",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `error::Error` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `error::Error` which can panic",
+      "source": "};",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `event_store::BoundedContext` which can panic",
-      "source": "}))",
+      "source": "})",
       "count": 1
     },
     {
@@ -2291,7 +2387,19 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `sqlx::sqlx_postgres::PgRow` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `std::array::IntoIter<access_trail::AccessEventKind, 8>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `std::collections::HashMap<std::string::String, access_control::Role>` which can panic",
       "source": "}",
       "count": 1
     },
@@ -2300,6 +2408,12 @@
       "message": "call to drop of `std::collections::HashMap<std::string::String, std::option::Option<event_store::BoundedContext>>` which can panic",
       "source": "}",
       "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `std::option::Option<access_control::RoleAccessMapping>` which can panic",
+      "source": "}",
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2339,6 +2453,18 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `std::result::Result<(), sqlx::Error>` which can panic",
+      "source": "let _ = tx.rollback().await;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "));",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "contexts.insert(bc.name.clone(), Some(bc.clone()));",
       "count": 1
@@ -2353,13 +2479,19 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 2
+      "count": 3
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "};",
       "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `std::vec::Vec<&str>` which can panic",
+      "source": "}",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2371,7 +2503,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `std::vec::Vec<db::access::RoleAccessMappingRow>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2383,7 +2515,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
-      "count": 21
+      "count": 23
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2411,9 +2543,27 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::rollback()}` which can panic",
+      "source": "let _ = tx.rollback().await;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::rollback()}` which can panic",
+      "source": "tx.rollback().await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 10
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2441,6 +2591,12 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::access::RoleAccessMappingRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::access::RoleAccessMappingRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
       "count": 3
@@ -2449,6 +2605,12 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::access::RoleAccessMappingRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::roles::RoleRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?",
       "count": 1
     },
     {
@@ -2477,6 +2639,12 @@
     },
     {
       "file": "skilj-core/src/db/access.rs",
+      "message": "call to function `access_control::revoke_capability` which can panic",
+      "source": "crate::access_control::revoke_capability(actor, target, capability)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
       "message": "call to function `access_trail::access_event_type` which can panic",
       "source": "let wanted = crate::access_trail::access_event_type(&admin, kind);",
       "count": 1
@@ -2490,7 +2658,7 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `db::contexts::hydrated_bounded_context` which can panic",
-      "source": "let bounded_context = hydrated_bounded_context(&row)?;",
+      "source": "let bounded_context = hydrated_bounded_context(row)?;",
       "count": 1
     },
     {
@@ -2509,6 +2677,12 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query_as` which can panic",
       "source": "let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as( \"SELECT m.bounded_context, m.capabilities, m.level FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.role_id = $1 AND m.status = 'active' AND r.status = 'active'\", )",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.bounded_context = $1 AND m.status = 'active' AND r.status = 'active' \\ AND ($2::text IS NULL OR m.scope = $2) \\ ORDER BY m.id\" )))",
       "count": 1
     },
     {
@@ -2539,7 +2713,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query_as` which can panic",
       "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" )))",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2563,7 +2737,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to function `sqlx::query` which can panic",
       "source": "let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2694,13 +2868,61 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "let context_present = match lock_context_generation(&mut tx, bounded_context).await {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "let result = list_capability_delegation_on(&mut tx, caller_role_id, bounded_context).await;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "let roles = lock_roles_share(&mut tx, &[actor_role_id, role_id]).await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "let roles = lock_roles_share(&mut tx, &[actor_role_id]).await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "let sequence = next_sequence(&mut **tx, &admin.name).await?;",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "lock_active_role_access_mapping(&mut tx, actor_role_id, bounded_context, false)",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "lock_active_role_access_mapping(&mut tx, role_id, bounded_context, true)",
+      "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "lock_active_role_access_mapping(&mut tx, role_id, bounded_context, true).await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "remove_mapping_capability(&mut *tx, role_id, bounded_context, capability).await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `<std::option::Option<T> as std::clone::Clone>::clone` which can panic",
+      "source": "(target.clone(), target)",
       "count": 1
     },
     {
@@ -2731,7 +2953,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
       "source": "role_ids.sort_unstable();",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -2839,13 +3061,13 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql)) .bind(role_id)",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql)) .bind(role_id) .bind(bounded_context)",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -3024,6 +3246,18 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.bounded_context = $1 AND m.status = 'active' AND r.status = 'active' \\ AND ($2::text IS NULL OR m.scope = $2) \\ ORDER BY m.id\" ))) .bind(&admin.bounded_context.name)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.bounded_context = $1 AND m.status = 'active' AND r.status = 'active' \\ AND ($2::text IS NULL OR m.scope = $2) \\ ORDER BY m.id\" ))) .bind(&admin.bounded_context.name) .bind(scope_filter)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let rows: Vec<RoleAccessMappingRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {QUALIFIED_ROLE_ACCESS_MAPPING_COLUMNS} FROM role_access_mappings m \\ JOIN roles r ON r.id = m.role_id \\ WHERE m.bounded_context = $1 AND m.status = 'active' AND r.status = 'active' \\ ORDER BY m.id\" ))) .bind(&bounded_context.name)",
       "count": 1
     },
@@ -3055,7 +3289,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" ))) .bind(&role_ids)",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -3080,6 +3314,12 @@
       "message": "call to method `std::collections::HashMap::<K, V, S, A>::contains_key` which can panic",
       "source": "if !contexts.contains_key(&row.bounded_context) {",
       "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
+      "source": "let Some(actor_role) = roles.get(actor_role_id) else {",
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -3138,19 +3378,7 @@
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "capabilities: capabilities.into_iter().collect(),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "capabilities: row.capabilities.into_iter().collect(),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/access.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "delegable: delegable.into_iter().collect(),",
       "count": 1
     },
     {
@@ -3163,12 +3391,24 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "let mut role_ids: Vec<&str> = rows.iter().map(|r| r.role_id.as_str()).collect();",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" ))) .bind(&role_ids) .fetch_all(&mut *conn) .await? .into_iter() .map(|row| { let role = row.into_domain(); (role.id.clone(), role) }) .collect();",
       "count": 1
     },
     {
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" ))) .bind(&role_ids) .fetch_all(pool) .await? .into_iter() .map(|row| { let role = row.into_domain(); (role.id.clone(), role) }) .collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/access.rs",
+      "message": "call to method `std::option::Option::<T>::filter` which can panic",
+      "source": "get_active_role_access_mapping_on(&mut *conn, caller_role_id, bounded_context) .await? .filter(|m| m.level == AccessLevel::Admin)",
       "count": 1
     },
     {
@@ -3187,7 +3427,7 @@
       "file": "skilj-core/src/db/access.rs",
       "message": "call to method `std::vec::Vec::<T, A>::dedup` which can panic",
       "source": "role_ids.dedup();",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/access.rs",
@@ -6121,12 +6361,6 @@
       "file": "skilj-core/src/db/command_records.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/command_records.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/command_records.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/command_records.rs}>` which can panic",
-      "source": "#[tracing::instrument(skip_all, fields(bounded_context = %bounded_context))]",
       "count": 1
     },
     {
@@ -20017,7 +20251,7 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `sqlx::Transaction<'_, sqlx::Postgres>` which can panic",
       "source": "}",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -20051,6 +20285,12 @@
     },
     {
       "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".execute(&mut *tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
       "count": 3
@@ -20072,6 +20312,12 @@
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/mod.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
       "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
+      "source": "let mut tx = pool.begin().await?;",
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/mod.rs",
@@ -20111,6 +20357,12 @@
     },
     {
       "file": "skilj-core/src/db/mod.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await",
       "count": 3
@@ -20141,6 +20393,12 @@
     },
     {
       "file": "skilj-core/src/db/mod.rs",
+      "message": "call to function `sqlx::query` which can panic",
+      "source": "sqlx::query(\"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY\")",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
       "source": "let payload = serde_json::json!({ \"role_id\": mapping.role_id, \"bounded_context\": mapping.bounded_context, \"origin_instance_id\": origin_instance_id, }) .to_string();",
       "count": 1
@@ -20149,6 +20407,12 @@
       "file": "skilj-core/src/db/mod.rs",
       "message": "call to method `<T as std::string::ToString>::to_string` which can panic",
       "source": "let payload = serde_json::json!({ \"role_id\": revoked.role_id, \"origin_instance_id\": origin_instance_id, }) .to_string();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/mod.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": ".execute(&mut *tx)",
       "count": 1
     },
     {
@@ -21757,6 +22021,660 @@
       "file": "skilj-core/src/db/preflight.rs",
       "message": "call to method `std::vec::Vec::<T, A>::push` which can panic",
       "source": "unknown.push(Unknown { check: \"access_trail_baseline\".into(), reason: \"the admin context's tag index is patched first; the grants to baseline \\ can't be read until then\" .into(), });",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `access_trail::AccessChange::private_field_granted` which can panic",
+      "source": "AccessChange::private_field_granted(&validated),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `access_trail::AccessChange::private_field_revoked` which can panic",
+      "source": "AccessChange::private_field_revoked(revoked),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"LOCK TABLE {schema}.commands, {schema}.private_field_grants IN ACCESS SHARE MODE\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT id, external_id FROM {schema}.commands WHERE id = ANY($1)\"",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants WHERE id = $1\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants \\",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\"",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "JOIN {schema}.command_types ct ON ct.name = c.command_type_name \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "JOIN {schema}.event_types et ON et.name = e.event_type_name \\",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
+      "source": "std::collections::HashMap::new()",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `access_control::RoleAccessMapping` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `access_control::Role` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `access_control::Role` which can panic",
+      "source": "})",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `db::contexts::ContextGeneration` which can panic",
+      "source": "Ok(_gen) => {}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `db::private_field_grants::PrivateFieldGrantRow` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `error::Error` which can panic",
+      "source": "}",
+      "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `event_store::BoundedContext` which can panic",
+      "source": "Some(command) => Some(command.id),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `event_store::BoundedContext` which can panic",
+      "source": "};",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(grant.created_at.to_sqlx())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(grant.field.as_deref())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(grant.revoked_at.map(|t| t.to_sqlx()))",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(token_status_to_str(grant.status))",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, db::private_field_grants::LockedCommandGrantTarget, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(grant.field.as_deref())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, db::private_field_grants::LockedCommandGrantTarget, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".fetch_optional(&mut *tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, db::private_field_grants::LockedEventGrantTarget, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".bind(grant.field.as_deref())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `sqlx::query::QueryAs<'_, sqlx::Postgres, db::private_field_grants::LockedEventGrantTarget, sqlx::sqlx_postgres::PgArguments>` which can panic",
+      "source": ".fetch_optional(&mut *tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::collections::HashMap<std::string::String, access_control::Role>` which can panic",
+      "source": "}",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::option::Option<access_control::Role>` which can panic",
+      "source": "};",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::option::Option<std::vec::Vec<access_control::PrivateFieldGrant>>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::result::Result<(), sqlx::Error>` which can panic",
+      "source": "let _ = tx.rollback().await;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "}",
+      "count": 5
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "}))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "},",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::string::String` which can panic",
+      "source": "};",
+      "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::vec::Vec<&str>` which can panic",
+      "source": "}",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `std::vec::Vec<db::private_field_grants::PrivateFieldGrantRow>` which can panic",
+      "source": "}",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `tracing::Span` which can panic",
+      "source": "}",
+      "count": 8
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/private_field_grants.rs}>` which can panic",
+      "source": "#[tracing::instrument(skip_all)]",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
+      "source": "let mut tx = pool.begin().await?;",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::rollback()}` which can panic",
+      "source": "let _ = tx.rollback().await;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::Transaction<'_, sqlx::Postgres>::rollback()}` which can panic",
+      "source": "tx.rollback().await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::private_field_grants::LockedCommandGrantTarget, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::private_field_grants::LockedEventGrantTarget, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::private_field_grants::PrivateFieldGrantRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::private_field_grants::PrivateFieldGrantRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::private_field_grants::PrivateFieldGrantRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::roles::RoleRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::roles::RoleRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
+      "source": ".await?",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `access_control::grant_private_field_access_for_command` which can panic",
+      "source": "let validated = crate::access_control::grant_private_field_access_for_command( &grantor_mapping, grantee, Some(&command), grant.field.as_deref(), grant.id.clone(), grant.created_at, )?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `access_control::grant_private_field_access_for_event` which can panic",
+      "source": "let validated = crate::access_control::grant_private_field_access_for_event( &grantor_mapping, grantee, None, grant.field.as_deref(), grant.id.clone(), grant.created_at, )?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `access_control::grant_private_field_access_for_event` which can panic",
+      "source": "let validated = crate::access_control::grant_private_field_access_for_event( &grantor_mapping, grantee, Some(&event), grant.field.as_deref(), grant.id.clone(), grant.created_at, )?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `db::schema::is_missing_schema` which can panic",
+      "source": "if super::is_missing_schema(&mapped) {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let row: Option<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants WHERE id = $1\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let rows: Vec<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants \\ WHERE grantee_role_id = $1 AND status = 'active'\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let rows: Vec<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants \\ WHERE grantor_role_id = $1\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let rows: Vec<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let target: LockedCommandGrantTarget = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT c.id AS internal_id, c.external_id, \\ CASE \\ WHEN EXISTS ( \\ SELECT 1 \\ FROM jsonb_array_elements(ct.private_fields::jsonb) AS pf \\ WHERE pf ->> 'kind' = 'addressed' \\ AND ($2::text IS NULL OR pf ->> 'field' = $2) \\ ) \\ THEN c.payload \\ ELSE '{{}}' \\ END AS payload, \\ c.metadata_type, c.metadata_version, c.metadata_client_id, \\ c.metadata_created_at, c.consistency_tags, \\ ct.name AS command_type_name, ct.owner_tag_key, ct.private_fields \\ FROM {schema}.commands c \\ JOIN {schema}.command_types ct ON ct.name = c.command_type_name \\ WHERE c.external_id = $1 \\ FOR SHARE OF ct\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let target: LockedEventGrantTarget = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT CASE \\ WHEN EXISTS ( \\ SELECT 1 \\ FROM jsonb_array_elements(et.private_fields::jsonb) AS pf \\ WHERE pf ->> 'kind' = 'addressed' \\ AND ($2::text IS NULL OR pf ->> 'field' = $2) \\ ) \\ THEN e.payload \\ ELSE '{{}}' \\ END AS payload, \\ e.metadata_type, e.metadata_version, e.metadata_client_id, \\ e.metadata_created_at, e.tags, \\ et.name AS event_type_name, et.owner_tag_key, et.private_fields \\ FROM {schema}.events e \\ JOIN {schema}.event_types et ON et.name = e.event_type_name \\ WHERE e.sequence = $1 \\ FOR SHARE OF et\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!( \"SELECT id, external_id FROM {schema}.commands WHERE id = ANY($1)\" )))",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
+      "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" )))",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query` which can panic",
+      "source": "if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!( \"LOCK TABLE {schema}.commands, {schema}.private_field_grants IN ACCESS SHARE MODE\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query` which can panic",
+      "source": "let done = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\ WHERE id = $3 AND status = 'active'\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to function `sqlx::query` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `<event_store::BoundedContext as std::clone::Clone>::clone` which can panic",
+      "source": "bounded_context: bounded_context.clone(),",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `<event_store::BoundedContext as std::clone::Clone>::clone` which can panic",
+      "source": "bounded_context: grantor_mapping.bounded_context.clone(),",
+      "count": 4
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "&mut tx,",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": ".fetch_optional(&mut *tx)",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "if !update_private_field_grant(&mut *tx, revoked).await? {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "insert_private_field_grant_row(&mut *tx, &validated, internal_command_id).await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "list_private_field_grants_on(&mut tx, caller_role_id, bounded_context, grantor_role_id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
+      "source": "match lock_context_generation(&mut tx, &grant.bounded_context.name).await {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `<std::string::String as std::clone::Clone>::clone` which can panic",
+      "source": "grant.id.clone(),",
+      "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::Row::try_get` which can panic",
+      "source": "#[derive(sqlx::FromRow)]",
+      "count": 3
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let done = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\ WHERE id = $3 AND status = 'active'\" ))) .bind(token_status_to_str(grant.status))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let done = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\ WHERE id = $3 AND status = 'active'\" ))) .bind(token_status_to_str(grant.status)) .bind(grant.revoked_at.map(|t| t.to_sqlx()))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let done = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\ WHERE id = $3 AND status = 'active'\" ))) .bind(token_status_to_str(grant.status)) .bind(grant.revoked_at.map(|t| t.to_sqlx())) .bind(&grant.id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id) .bind(token_status_to_str(grant.status))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id) .bind(token_status_to_str(grant.status)) .bind(grant.created_at.to_sqlx())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id) .bind(token_status_to_str(grant.status)) .bind(grant.created_at.to_sqlx()) .bind(grant.revoked_at.map(|t| t.to_sqlx()))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id) .bind(token_status_to_str(grant.status)) .bind(grant.created_at.to_sqlx()) .bind(grant.revoked_at.map(|t| t.to_sqlx())) .bind(grant.field.as_deref())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let row: Option<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants WHERE id = $1\" ))) .bind(id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants \\ WHERE grantee_role_id = $1 AND status = 'active'\" ))) .bind(&grantee.id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants \\ WHERE grantor_role_id = $1\" ))) .bind(grantor_role_id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let target: LockedCommandGrantTarget = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT c.id AS internal_id, c.external_id, \\ CASE \\ WHEN EXISTS ( \\ SELECT 1 \\ FROM jsonb_array_elements(ct.private_fields::jsonb) AS pf \\ WHERE pf ->> 'kind' = 'addressed' \\ AND ($2::text IS NULL OR pf ->> 'field' = $2) \\ ) \\ THEN c.payload \\ ELSE '{{}}' \\ END AS payload, \\ c.metadata_type, c.metadata_version, c.metadata_client_id, \\ c.metadata_created_at, c.consistency_tags, \\ ct.name AS command_type_name, ct.owner_tag_key, ct.private_fields \\ FROM {schema}.commands c \\ JOIN {schema}.command_types ct ON ct.name = c.command_type_name \\ WHERE c.external_id = $1 \\ FOR SHARE OF ct\" ))) .bind(ext_id)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let target: LockedCommandGrantTarget = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT c.id AS internal_id, c.external_id, \\ CASE \\ WHEN EXISTS ( \\ SELECT 1 \\ FROM jsonb_array_elements(ct.private_fields::jsonb) AS pf \\ WHERE pf ->> 'kind' = 'addressed' \\ AND ($2::text IS NULL OR pf ->> 'field' = $2) \\ ) \\ THEN c.payload \\ ELSE '{{}}' \\ END AS payload, \\ c.metadata_type, c.metadata_version, c.metadata_client_id, \\ c.metadata_created_at, c.consistency_tags, \\ ct.name AS command_type_name, ct.owner_tag_key, ct.private_fields \\ FROM {schema}.commands c \\ JOIN {schema}.command_types ct ON ct.name = c.command_type_name \\ WHERE c.external_id = $1 \\ FOR SHARE OF ct\" ))) .bind(ext_id) .bind(grant.field.as_deref())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let target: LockedEventGrantTarget = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT CASE \\ WHEN EXISTS ( \\ SELECT 1 \\ FROM jsonb_array_elements(et.private_fields::jsonb) AS pf \\ WHERE pf ->> 'kind' = 'addressed' \\ AND ($2::text IS NULL OR pf ->> 'field' = $2) \\ ) \\ THEN e.payload \\ ELSE '{{}}' \\ END AS payload, \\ e.metadata_type, e.metadata_version, e.metadata_client_id, \\ e.metadata_created_at, e.tags, \\ et.name AS event_type_name, et.owner_tag_key, et.private_fields \\ FROM {schema}.events e \\ JOIN {schema}.event_types et ON et.name = e.event_type_name \\ WHERE e.sequence = $1 \\ FOR SHARE OF et\" ))) .bind(seq)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let target: LockedEventGrantTarget = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT CASE \\ WHEN EXISTS ( \\ SELECT 1 \\ FROM jsonb_array_elements(et.private_fields::jsonb) AS pf \\ WHERE pf ->> 'kind' = 'addressed' \\ AND ($2::text IS NULL OR pf ->> 'field' = $2) \\ ) \\ THEN e.payload \\ ELSE '{{}}' \\ END AS payload, \\ e.metadata_type, e.metadata_version, e.metadata_client_id, \\ e.metadata_created_at, e.tags, \\ et.name AS event_type_name, et.owner_tag_key, et.private_fields \\ FROM {schema}.events e \\ JOIN {schema}.event_types et ON et.name = e.event_type_name \\ WHERE e.sequence = $1 \\ FOR SHARE OF et\" ))) .bind(seq) .bind(grant.field.as_deref())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!( \"SELECT id, external_id FROM {schema}.commands WHERE id = ANY($1)\" ))) .bind(&command_ids)",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" ))) .bind(&role_ids)",
+      "count": 2
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `std::collections::HashMap::<K, V, S, A>::get` which can panic",
+      "source": "let Some(grantee) = roles.get(&grant.grantee.id) else {",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!( \"SELECT id, external_id FROM {schema}.commands WHERE id = ANY($1)\" ))) .bind(&command_ids) .fetch_all(&mut *conn) .await? .into_iter() .collect()",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!( \"SELECT id, external_id FROM {schema}.commands WHERE id = ANY($1)\" ))) .bind(&command_ids) .fetch_all(pool) .await? .into_iter() .collect()",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" ))) .bind(&role_ids) .fetch_all(&mut *conn) .await? .into_iter() .map(|row| { let role = row.into_domain(); (role.id.clone(), role) }) .collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" ))) .bind(&role_ids) .fetch_all(pool) .await? .into_iter() .map(|row| { let role = row.into_domain(); (role.id.clone(), role) }) .collect();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::dedup` which can panic",
+      "source": "command_ids.dedup();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/private_field_grants.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::dedup` which can panic",
+      "source": "role_ids.dedup();",
       "count": 1
     },
     {
@@ -25782,7 +26700,25 @@
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
+      "source": "\"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1) ORDER BY id FOR SHARE\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT {ROLE_COLUMNS} FROM roles\"",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
+      "source": "return Ok(std::collections::HashMap::new());",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to drop of `access_control::Role` which can panic",
+      "source": "})",
       "count": 1
     },
     {
@@ -25829,15 +26765,15 @@
     },
     {
       "file": "skilj-core/src/db/roles.rs",
-      "message": "call to drop of `tracing::Span` which can panic",
+      "message": "call to drop of `std::vec::Vec<&str>` which can panic",
       "source": "}",
-      "count": 4
+      "count": 1
     },
     {
       "file": "skilj-core/src/db/roles.rs",
-      "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/roles.rs}>` which can panic",
-      "source": "#[tracing::instrument(skip_all)]",
-      "count": 1
+      "message": "call to drop of `tracing::Span` which can panic",
+      "source": "}",
+      "count": 4
     },
     {
       "file": "skilj-core/src/db/roles.rs",
@@ -25860,6 +26796,12 @@
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (bool,), sqlx::sqlx_postgres::PgArguments>::fetch_one<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
+      "source": ".await?;",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::roles::RoleRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 1
     },
@@ -25896,6 +26838,12 @@
     {
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to function `sqlx::query_as` which can panic",
+      "source": "let rows: Vec<RoleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1) ORDER BY id FOR SHARE\" )))",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let rows: Vec<RoleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles\" )))",
       "count": 1
     },
@@ -25921,6 +26869,12 @@
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".fetch_one(&mut *tx)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
+      "source": "ids.sort_unstable();",
       "count": 1
     },
     {
@@ -25987,6 +26941,30 @@
       "file": "skilj-core/src/db/roles.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let rows: Vec<RoleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE external_subject = $1 AND status = 'active'\" ))) .bind(external_subject)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
+      "source": "let rows: Vec<RoleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1) ORDER BY id FOR SHARE\" ))) .bind(&ids)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to method `std::iter::Iterator::collect` which can panic",
+      "source": "Ok(rows .into_iter() .map(|row| { let role = row.into_domain(); (role.id.clone(), role) }) .collect())",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to method `std::slice::<impl [T]>::to_vec` which can panic",
+      "source": "let mut ids: Vec<&str> = role_ids.to_vec();",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/db/roles.rs",
+      "message": "call to method `std::vec::Vec::<T, A>::dedup` which can panic",
+      "source": "ids.dedup();",
       "count": 1
     },
     {
@@ -27749,18 +28727,6 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `access_trail::AccessChange::private_field_granted` which can panic",
-      "source": "record_access_event(&mut tx, &admin, AccessChange::private_field_granted(grant)).await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `access_trail::AccessChange::private_field_revoked` which can panic",
-      "source": "AccessChange::private_field_revoked(revoked),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"ALTER TABLE {schema}.access_tokens ADD COLUMN IF NOT EXISTS start_at_sequence BIGINT\"",
       "count": 1
@@ -28038,12 +29004,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"INSERT INTO {schema}.sequence (next_value) VALUES (-1)\"",
       "count": 1
     },
@@ -28057,12 +29017,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"SELECT id FROM {schema}.commands WHERE external_id = $1\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT id, external_id FROM {schema}.commands WHERE id = ANY($1)\"",
       "count": 1
     },
     {
@@ -28104,30 +29058,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants WHERE id = $1\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants \\",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\"",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"UPDATE {schema}.blind_tags SET erasure = $2, \\",
       "count": 1
     },
@@ -28147,12 +29077,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
       "source": "\"UPDATE {schema}.events e SET tags = {} WHERE e.tags @> $2\",",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `core::fmt::rt::Argument::<'_>::new_display` which can panic",
-      "source": "\"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\",
       "count": 1
     },
     {
@@ -28511,12 +29435,6 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to associated function `std::collections::HashMap::<K, V>::new` which can panic",
-      "source": "std::collections::HashMap::new()",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `(std::string::String, jiff::Timestamp)` which can panic",
       "source": "}",
       "count": 1
@@ -28525,30 +29443,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `[std::string::String; 4]` which can panic",
       "source": ".join(\";\\n\");",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `access_control::Role` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `access_control::Role` which can panic",
-      "source": "})",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `db::schema::PrivateFieldGrantRow` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `event_store::BoundedContext` which can panic",
-      "source": "Some(command) => Some(command.id),",
       "count": 1
     },
     {
@@ -28584,24 +29478,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
-      "source": ".bind(grant.created_at.to_sqlx())",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
-      "source": ".bind(grant.field.as_deref())",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
-      "source": ".bind(grant.revoked_at.map(|t| t.to_sqlx()))",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(i64::from(declaration.key_generation))",
       "count": 2
     },
@@ -28622,12 +29498,6 @@
       "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
       "source": ".bind(now.to_sqlx())",
       "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>` which can panic",
-      "source": ".bind(token_status_to_str(grant.status))",
-      "count": 2
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -28753,19 +29623,7 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `std::string::String` which can panic",
       "source": "}",
-      "count": 44
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `std::string::String` which can panic",
-      "source": "}))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `std::string::String` which can panic",
-      "source": "};",
-      "count": 1
+      "count": 42
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -28793,18 +29651,6 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `std::vec::Vec<db::schema::PrivateFieldGrantRow>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `std::vec::Vec<i64>` which can panic",
-      "source": "}",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `std::vec::Vec<std::string::String>` which can panic",
       "source": ".join(\" OR \");",
       "count": 1
@@ -28819,13 +29665,13 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `tracing::Span` which can panic",
       "source": "}",
-      "count": 23
+      "count": 16
     },
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `tracing::instrument::Instrumented<{async block@skilj-core/src/db/schema.rs}>` which can panic",
       "source": "#[tracing::instrument(skip_all)]",
-      "count": 14
+      "count": 13
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -28837,7 +29683,7 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::Pool<sqlx::Postgres>::begin()}` which can panic",
       "source": "let mut tx = pool.begin().await?;",
-      "count": 7
+      "count": 5
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -28855,13 +29701,13 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 65
+      "count": 64
     },
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::Query<'_, sqlx::Postgres, sqlx::sqlx_postgres::PgArguments>::execute<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
       "source": ".await?;",
-      "count": 58
+      "count": 57
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -28879,12 +29725,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::option::Option<std::string::String>, i64), sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (i64, std::string::String), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?",
       "count": 1
     },
     {
@@ -28934,24 +29774,6 @@
       "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, (std::string::String,), sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &mut sqlx::PgConnection>()}` which can panic",
       "source": ".await?;",
       "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::roles::RoleRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::schema::PrivateFieldGrantRow, sqlx::sqlx_postgres::PgArguments>::fetch_all<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?;",
-      "count": 2
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to drop of `{async fn body of sqlx::query::QueryAs<'_, sqlx::Postgres, db::schema::PrivateFieldGrantRow, sqlx::sqlx_postgres::PgArguments>::fetch_optional<'_, '_, &sqlx::Pool<sqlx::Postgres>>()}` which can panic",
-      "source": ".await?;",
-      "count": 1
     },
     {
       "file": "skilj-core/src/db/schema.rs",
@@ -29022,12 +29844,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let row: Option<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants WHERE id = $1\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let rows: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT tag_key, key_generation FROM {schema}.blind_tags\" )))",
       "count": 1
     },
@@ -29040,18 +29856,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let rows: Vec<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants \\ WHERE grantee_role_id = $1 AND status = 'active'\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "let rows: Vec<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
       "source": "let stored: Option<(i64, Option<String>, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT normalizer_version, key_fingerprint, key_generation FROM {schema}.blind_tags \\ WHERE tag_key = $1\" )))",
       "count": 1
     },
@@ -29059,18 +29863,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to function `sqlx::query_as` which can panic",
       "source": "let stored: Option<(i64,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT key_generation FROM {schema}.blind_tags WHERE tag_key = $1 FOR UPDATE\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!( \"SELECT id, external_id FROM {schema}.commands WHERE id = ANY($1)\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query_as` which can panic",
-      "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" )))",
       "count": 1
     },
     {
@@ -29089,12 +29881,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to function `sqlx::query_scalar` which can panic",
       "source": "let blind_keys: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!( \"SELECT tag_key FROM {schema}.blind_tags WHERE tag_key = ANY($1)\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query` which can panic",
-      "source": "let done = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\ WHERE id = $3 AND status = 'active'\" )))",
       "count": 1
     },
     {
@@ -29688,12 +30474,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to function `sqlx::query` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" )))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to function `sqlx::query` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.sequence (next_value) VALUES (-1)\" )))",
       "count": 1
     },
@@ -29819,12 +30599,6 @@
     },
     {
       "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `<event_store::BoundedContext as std::clone::Clone>::clone` which can panic",
-      "source": "bounded_context: bounded_context.clone(),",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": ".execute(&mut **tx)",
       "count": 43
@@ -29934,19 +30708,7 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "if !update_private_field_grant(&mut *tx, revoked).await? {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
       "source": "if tag_key_mapped_in_the_clear(&mut *tx, bounded_context, &declaration.tag_key).await? {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `<sqlx::Transaction<'_, DB> as std::ops::DerefMut>::deref_mut` which can panic",
-      "source": "insert_private_field_grant_row(&mut *tx, grant, command_id).await?;",
       "count": 1
     },
     {
@@ -30001,42 +30763,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `blind::BlindIndex::declares_any` which can panic",
       "source": "if !blind.declares_any(bounded_context) {",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
-      "source": "command_ids.sort_unstable();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `core::slice::<impl [T]>::sort_unstable` which can panic",
-      "source": "role_ids.sort_unstable();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::Row::try_get` which can panic",
-      "source": "#[derive(sqlx::FromRow)]",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let done = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\ WHERE id = $3 AND status = 'active'\" ))) .bind(token_status_to_str(grant.status))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let done = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\ WHERE id = $3 AND status = 'active'\" ))) .bind(token_status_to_str(grant.status)) .bind(grant.revoked_at.map(|t| t.to_sqlx()))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let done = sqlx::query(sqlx::AssertSqlSafe(format!( \"UPDATE {schema}.private_field_grants SET status = $1, revoked_at = $2 \\ WHERE id = $3 AND status = 'active'\" ))) .bind(token_status_to_str(grant.status)) .bind(grant.revoked_at.map(|t| t.to_sqlx())) .bind(&grant.id)",
       "count": 1
     },
     {
@@ -30163,60 +30889,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.event_tag_values(tag_key, tag_value) \\ SELECT DISTINCT $1, new FROM skilj_blind_rotation ORDER BY 1, 2 \\ ON CONFLICT (tag_key, tag_value) DO NOTHING\" ))) .bind(tag_key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id) .bind(token_status_to_str(grant.status))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id) .bind(token_status_to_str(grant.status)) .bind(grant.created_at.to_sqlx())",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id) .bind(token_status_to_str(grant.status)) .bind(grant.created_at.to_sqlx()) .bind(grant.revoked_at.map(|t| t.to_sqlx()))",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::Query::<'_, DB, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query(sqlx::AssertSqlSafe(format!( \"INSERT INTO {schema}.private_field_grants ({PRIVATE_FIELD_GRANT_COLUMNS}) \\ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)\" ))) .bind(&grant.id) .bind(&grant.grantor.id) .bind(&grant.grantee.id) .bind(grant.event_sequence) .bind(command_id) .bind(token_status_to_str(grant.status)) .bind(grant.created_at.to_sqlx()) .bind(grant.revoked_at.map(|t| t.to_sqlx())) .bind(grant.field.as_deref())",
       "count": 1
     },
     {
@@ -30390,18 +31062,6 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let row: Option<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants WHERE id = $1\" ))) .bind(id)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "let rows: Vec<PrivateFieldGrantRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT {PRIVATE_FIELD_GRANT_COLUMNS} FROM {schema}.private_field_grants \\ WHERE grantee_role_id = $1 AND status = 'active'\" ))) .bind(&grantee.id)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let stored: Option<(i64, Option<String>, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT normalizer_version, key_fingerprint, key_generation FROM {schema}.blind_tags \\ WHERE tag_key = $1\" ))) .bind(&declaration.tag_key)",
       "count": 1
     },
@@ -30409,18 +31069,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
       "source": "let stored: Option<(i64,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!( \"SELECT key_generation FROM {schema}.blind_tags WHERE tag_key = $1 FOR UPDATE\" ))) .bind(tag_key)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!( \"SELECT id, external_id FROM {schema}.commands WHERE id = ANY($1)\" ))) .bind(&command_ids)",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `sqlx::query::QueryAs::<'q, DB, O, <DB as sqlx::Database>::Arguments>::bind` which can panic",
-      "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" ))) .bind(&role_ids)",
       "count": 1
     },
     {
@@ -30468,31 +31116,7 @@
     {
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let mut command_ids: Vec<i64> = rows.iter().filter_map(|r| r.command_id).collect();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "let mut role_ids: Vec<&str> = rows .iter() .flat_map(|r| [r.grantor_role_id.as_str(), r.grantee_role_id.as_str()]) .collect();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
       "source": "let new = old .iter() .map(|v| wrap(v)) .collect::<crate::error::Result<Vec<String>>>()?;",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!( \"SELECT id, external_id FROM {schema}.commands WHERE id = ANY($1)\" ))) .bind(&command_ids) .fetch_all(pool) .await? .into_iter() .collect()",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `std::iter::Iterator::collect` which can panic",
-      "source": "sqlx::query_as::<_, RoleRow>(sqlx::AssertSqlSafe(format!( \"SELECT {ROLE_COLUMNS} FROM roles WHERE id = ANY($1)\" ))) .bind(&role_ids) .fetch_all(pool) .await? .into_iter() .map(|row| { let role = row.into_domain(); (role.id.clone(), role) }) .collect();",
       "count": 1
     },
     {
@@ -30547,18 +31171,6 @@
       "file": "skilj-core/src/db/schema.rs",
       "message": "call to method `std::sync::Mutex::<T>::lock` which can panic",
       "source": "if current_bounded_contexts() .lock()",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::dedup` which can panic",
-      "source": "command_ids.dedup();",
-      "count": 1
-    },
-    {
-      "file": "skilj-core/src/db/schema.rs",
-      "message": "call to method `std::vec::Vec::<T, A>::dedup` which can panic",
-      "source": "role_ids.dedup();",
       "count": 1
     },
     {
@@ -34285,7 +34897,7 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to drop of `serde_json::Value` which can panic",
       "source": "}",
-      "count": 7
+      "count": 8
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
@@ -34303,7 +34915,7 @@
       "file": "skilj-core/src/event_store/mod.rs",
       "message": "call to drop of `std::result::Result<serde_json::Value, serde_json::Error>` which can panic",
       "source": "};",
-      "count": 1
+      "count": 2
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",
@@ -34598,6 +35210,24 @@
       "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::all` which can panic",
       "source": "if query.iter().all(|item| item.latest.is_none()) {",
       "count": 2
+    },
+    {
+      "file": "skilj-core/src/event_store/mod.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
+      "source": "if !private_fields .iter() .any(|p| p.kind == PrivateFieldKind::Addressed)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/event_store/mod.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
+      "source": "if private_fields .iter() .any(|p| p.kind == PrivateFieldKind::Own)",
+      "count": 1
+    },
+    {
+      "file": "skilj-core/src/event_store/mod.rs",
+      "message": "call to method `<std::slice::Iter<'a, T> as std::iter::Iterator>::any` which can panic",
+      "source": "private_fields.iter().any(|p| { p.kind == PrivateFieldKind::Addressed && p.addressee_field .as_deref() .and_then(|af| payload_field_value(&parsed, af)) .and_then(json_scalar_to_string) .is_some_and(|addressee| addressee == role.external_subject) })",
+      "count": 1
     },
     {
       "file": "skilj-core/src/event_store/mod.rs",

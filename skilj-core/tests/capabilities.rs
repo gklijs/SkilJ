@@ -379,3 +379,111 @@ fn lowering_delegable_leaves_what_was_already_granted() {
     // keeps what it was given.
     assert!(granted.capabilities.contains("staff"));
 }
+
+#[test]
+fn scoped_admin_delegates_only_to_matching_scope() {
+    let sa = role("root", true);
+    let mut scoped_admin = admin_delegating(&["staff"]);
+    scoped_admin.scope = Some("tenant-a".into());
+    let unscoped_admin = admin_delegating(&["staff"]);
+
+    let mut same_scope = mapping(role("agent-a", false), bc("helpdesk"), AccessLevel::Write);
+    same_scope.scope = Some("tenant-a".into());
+    let mut other_scope = mapping(role("agent-b", false), bc("helpdesk"), AccessLevel::Write);
+    other_scope.scope = Some("tenant-b".into());
+    let unscoped_target = mapping(
+        role("agent-none", false),
+        bc("helpdesk"),
+        AccessLevel::Write,
+    );
+
+    // Matching scope works for both grant and revoke.
+    let granted = access_control::grant_capability(
+        CapabilityActor::Admin(&scoped_admin),
+        &same_scope,
+        "staff",
+    )
+    .unwrap();
+    assert!(granted.capabilities.contains("staff"));
+    let revoked =
+        access_control::revoke_capability(CapabilityActor::Admin(&scoped_admin), &granted, "staff")
+            .unwrap();
+    assert!(revoked.capabilities.is_empty());
+
+    // Scoped admin cannot grant or revoke on another tenant or an unscoped target.
+    for target in [&other_scope, &unscoped_target] {
+        assert_eq!(
+            code(access_control::grant_capability(
+                CapabilityActor::Admin(&scoped_admin),
+                target,
+                "staff"
+            )),
+            "grant_scope_mismatch"
+        );
+        let mut holding = target.clone();
+        holding.capabilities.insert("staff".into());
+        assert_eq!(
+            code(access_control::revoke_capability(
+                CapabilityActor::Admin(&scoped_admin),
+                &holding,
+                "staff"
+            )),
+            "grant_scope_mismatch"
+        );
+    }
+
+    // Existing guards still hold for a scoped admin.
+    assert_eq!(
+        code(access_control::grant_capability(
+            CapabilityActor::Admin(&scoped_admin),
+            &scoped_admin,
+            "staff"
+        )),
+        "self_grant_refused"
+    );
+    assert_eq!(
+        code(access_control::grant_capability(
+            CapabilityActor::Admin(&scoped_admin),
+            &same_scope,
+            "finance"
+        )),
+        "capability_not_delegable"
+    );
+    let mut elsewhere = mapping(role("agent-c", false), bc("billing"), AccessLevel::Write);
+    elsewhere.scope = Some("tenant-a".into());
+    assert_eq!(
+        code(access_control::grant_capability(
+            CapabilityActor::Admin(&scoped_admin),
+            &elsewhere,
+            "staff"
+        )),
+        "grant_bounded_context_mismatch"
+    );
+
+    // Unscoped admin and superadmin keep bounded-context-wide delegation.
+    for target in [&same_scope, &other_scope, &unscoped_target] {
+        let granted = access_control::grant_capability(
+            CapabilityActor::Admin(&unscoped_admin),
+            target,
+            "staff",
+        )
+        .unwrap();
+        assert!(granted.capabilities.contains("staff"));
+        let revoked = access_control::revoke_capability(
+            CapabilityActor::Admin(&unscoped_admin),
+            &granted,
+            "staff",
+        )
+        .unwrap();
+        assert!(revoked.capabilities.is_empty());
+
+        let granted =
+            access_control::grant_capability(CapabilityActor::Superadmin(&sa), target, "staff")
+                .unwrap();
+        assert!(granted.capabilities.contains("staff"));
+        let revoked =
+            access_control::revoke_capability(CapabilityActor::Superadmin(&sa), &granted, "staff")
+                .unwrap();
+        assert!(revoked.capabilities.is_empty());
+    }
+}

@@ -76,14 +76,14 @@ fn change_field(n: &Naming, name: &'static str, grant: bool) -> Field {
                 };
                 let target = target_mapping(state, &role_id, &bounded_context_name).await?;
 
-                let updated = if grant {
+                let _ = if grant {
                     skilj_core::access_control::grant_capability(actor, &target, &capability)
                 } else {
                     skilj_core::access_control::revoke_capability(actor, &target, &capability)
                 }
                 .map_err(to_graphql_error)?;
 
-                let applied = skilj_core::db::change_mapping_capability_with_trail(
+                let updated = skilj_core::db::change_mapping_capability_checked_with_trail(
                     &state.pool,
                     &role_id,
                     &bounded_context_name,
@@ -94,15 +94,6 @@ fn change_field(n: &Naming, name: &'static str, grant: bool) -> Field {
                 )
                 .await
                 .map_err(to_graphql_error)?;
-                if !applied {
-                    // A concurrent change got there first: the decision
-                    // above was made on a mapping that has since moved.
-                    return Err(to_graphql_error(if grant {
-                        skilj_core::access_control::Error::CapabilityNotAdded
-                    } else {
-                        skilj_core::access_control::Error::CapabilityNotRevoked
-                    }));
-                }
                 tracing::info!(
                     actor = %caller.id,
                     target_role = %role_id,
@@ -217,30 +208,36 @@ pub struct DelegationGrant {
 pub struct CapabilityDelegation {
     /// What the admin grant may hand out.
     pub delegable: BTreeSet<String>,
-    /// Every active grant in the bounded context.
+    /// Active grants in the bounded context visible to the caller (every active
+    /// grant for an unscoped admin or eligible superadmin; matching-scope active
+    /// grants for a scoped ordinary admin).
     pub grants: Vec<DelegationGrant>,
 }
 
 /// `capabilityDelegation(boundedContext: String!): CapabilityDelegation!` -
 /// an admin grant's own `delegable` set, and who holds what in its
-/// bounded context.
+/// bounded context. Requires an active `Admin` mapping even for a superadmin
+/// (`grant_not_active` otherwise). Scoped ordinary admins see only active
+/// grants with the exact same `scope`; unscoped admins and eligible
+/// superadmins see every active grant in the bounded context. Reads from one
+/// `REPEATABLE READ READ ONLY` snapshot.
 pub fn capability_delegation_field(n: &Naming) -> Field {
     Field::new(
         n.root("capabilityDelegation"),
         TypeRef::named_nn(n.ty("CapabilityDelegation")),
         |ctx| {
             FieldFuture::new(async move {
+                let caller = require_caller(&ctx)?;
                 let state = ctx.data::<GraphqlState>()?;
                 let bounded_context_name =
                     ctx.args.try_get("boundedContext")?.string()?.to_string();
-                let admin = require_admin_mapping(&ctx, &state.pool, &bounded_context_name).await?;
-                let mappings =
-                    skilj_core::db::list_active_role_access_mappings_for_bounded_context(
-                        &state.pool,
-                        &admin.bounded_context,
-                    )
-                    .await
-                    .map_err(to_graphql_error)?;
+                let (delegable, mappings) = skilj_core::db::list_capability_delegation_snapshot(
+                    &state.pool,
+                    &caller.id,
+                    &bounded_context_name,
+                )
+                .await
+                .map_err(to_graphql_error)?;
                 let grants = mappings
                     .into_iter()
                     .map(|m| DelegationGrant {
@@ -250,7 +247,7 @@ pub fn capability_delegation_field(n: &Naming) -> Field {
                     })
                     .collect();
                 Ok(Some(FieldValue::owned_any(CapabilityDelegation {
-                    delegable: admin.delegable,
+                    delegable,
                     grants,
                 })))
             })

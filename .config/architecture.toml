@@ -46,9 +46,15 @@ approve_growth = true
 # tools (`agent`) and the Streamable HTTP transport (`http`); skilj from 175
 # to 178, for `Skilj::agent_router`, `SkiljBuilder::agent_endpoint_url` and
 # `SkiljBuilder::agent_tool_definitions`.
+# `skilj-core` from 1200 to 1203, for issue #335's checked capability writer
+# (`change_mapping_capability_checked_with_trail`), `REPEATABLE READ` snapshot
+# listing wrappers (`list_capability_delegation_snapshot` and
+# `list_private_field_grants_snapshot`), and the `private_field_grants` module
+# re-export extracted from `db/schema.rs` to stay under the 2000-line file
+# limit (`begin_repeatable_read_only` and both `*_on` helpers are internal).
 [surface]
 skilj = 178
-skilj-core = 1200
+skilj-core = 1203
 skilj-graphql = 290
 skilj-rest = 25
 skilj-macros = 10

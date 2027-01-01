@@ -2888,6 +2888,537 @@ fn private_field_grant_lifecycle_end_to_end() {
     });
 }
 
+/// AC2 owner-scope enforcement end to end: records from two owners are created
+/// by one unrestricted caller, whose mapping is then narrowed to `"acme"`.
+/// Denied named-event, named-command, and blanket shares return
+/// `grant_scope_mismatch`, write no grant rows or `PrivateFieldAccessGranted`
+/// trail events, and leave rendered event and command payloads redacted for an
+/// unrestricted grantee.
+#[test]
+fn private_field_grants_respect_owner_scope() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, creator_jwt, creator_role) = setup_with(|builder| {
+            builder
+                .event_type::<CaseNoteAdded>()
+                .command_type::<AddCaseNote>()
+        })
+        .await;
+        let router = skilj.graphql_router().await.unwrap();
+        let bc = db::get_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let grantee_subject = unique_name("grantee");
+        let grantee_role = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: grantee_subject.clone(),
+            name: "Grantee".to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        db::insert_role(&pool, &grantee_role).await.unwrap();
+        db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: grantee_role.clone(),
+                bounded_context: bc.clone(),
+                level: AccessLevel::Admin,
+                can_read_sensitive: false,
+                scope: None,
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        let grantee_jwt = sign_jwt(&grantee_subject);
+
+        let submit_case = |company: &str, note: &str| {
+            let router = router.clone();
+            let creator_jwt = creator_jwt.clone();
+            let bc_name = bc_name.clone();
+            let payload = json!({ "case_id": "c1", "company_id": company, "note": note });
+            async move {
+                let response = graphql_request(
+                    &router,
+                    Some(&creator_jwt),
+                    SUBMIT_COMMAND_MUTATION,
+                    json!({ "bc": bc_name, "name": "AddCaseNote", "payload": payload.to_string() }),
+                )
+                .await;
+                assert!(response.get("errors").is_none(), "{response:?}");
+                assert_eq!(response["data"]["submitCommand"]["accepted"], true);
+                response["data"]["submitCommand"]["triggeredEventSequences"][0]
+                    .as_i64()
+                    .unwrap()
+            }
+        };
+        let acme_seq = submit_case("acme", "acme-secret").await;
+        let globex_seq = submit_case("globex", "globex-secret").await;
+
+        let commands = db::list_commands_for_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap();
+        let acme_cmd_id = commands
+            .iter()
+            .find(|c| c.command_type.name == "AddCaseNote" && c.payload.contains("\"acme\""))
+            .unwrap()
+            .id
+            .clone();
+        let globex_cmd_id = commands
+            .iter()
+            .find(|c| c.command_type.name == "AddCaseNote" && c.payload.contains("\"globex\""))
+            .unwrap()
+            .id
+            .clone();
+
+        // Narrow the creator's active mapping from unscoped to "acme".
+        db::revoke_role_access_mapping_with_trail(
+            &pool,
+            &creator_role.id,
+            &bc_name,
+            test_now(),
+            &creator_role.id,
+        )
+        .await
+        .unwrap();
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &RoleAccessMapping {
+                role: creator_role.clone(),
+                bounded_context: bc,
+                level: AccessLevel::Admin,
+                can_read_sensitive: false,
+                scope: Some("acme".to_string()),
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+            Some(&creator_role.id),
+        )
+        .await
+        .unwrap();
+
+        let code = |response: &serde_json::Value| {
+            response["errors"][0]["extensions"]["code"]
+                .as_str()
+                .map(str::to_string)
+        };
+        const GRANT_EVENT: &str = "\
+            mutation($bc: String!, $grantee: ID!, $seq: Int, $field: String) { \
+                grantPrivateFieldAccessForEvent( \
+                    boundedContext: $bc, granteeRoleId: $grantee, eventSequence: $seq, field: $field \
+                ) { id status field } \
+            }";
+        const GRANT_COMMAND: &str = "\
+            mutation($bc: String!, $grantee: ID!, $cmd: ID, $field: String) { \
+                grantPrivateFieldAccessForCommand( \
+                    boundedContext: $bc, granteeRoleId: $grantee, commandId: $cmd, field: $field \
+                ) { id status field } \
+            }";
+        const INSPECT_EVENT: &str = "\
+            query($bc: String!, $seq: Int!) { \
+                inspectEvent(boundedContext: $bc, sequence: $seq) { \
+                    renderedPayload event { origin { triggeringCommandPayload } } \
+                } \
+            }";
+        const FETCH_COMMANDS: &str = "\
+            query($bc: String!) { \
+                fetchCommands(boundedContext: $bc, commandTypes: [\"AddCaseNote\"]) { id payload } \
+            }";
+
+        for field in [serde_json::Value::Null, json!("note")] {
+            // Denied foreign event grant.
+            let response = graphql_request(
+                &router,
+                Some(&creator_jwt),
+                GRANT_EVENT,
+                json!({ "bc": bc_name, "grantee": grantee_role.id, "seq": globex_seq, "field": field }),
+            )
+            .await;
+            assert_eq!(
+                code(&response).as_deref(),
+                Some("grant_scope_mismatch"),
+                "{response:?}"
+            );
+
+            // Denied foreign command grant.
+            let response = graphql_request(
+                &router,
+                Some(&creator_jwt),
+                GRANT_COMMAND,
+                json!({ "bc": bc_name, "grantee": grantee_role.id, "cmd": globex_cmd_id, "field": field }),
+            )
+            .await;
+            assert_eq!(
+                code(&response).as_deref(),
+                Some("grant_scope_mismatch"),
+                "{response:?}"
+            );
+
+            // Denied blanket event grant from scoped caller.
+            let response = graphql_request(
+                &router,
+                Some(&creator_jwt),
+                GRANT_EVENT,
+                json!({ "bc": bc_name, "grantee": grantee_role.id, "seq": null, "field": field }),
+            )
+            .await;
+            assert_eq!(
+                code(&response).as_deref(),
+                Some("grant_scope_mismatch"),
+                "{response:?}"
+            );
+
+            // Denied blanket command grant from scoped caller.
+            let response = graphql_request(
+                &router,
+                Some(&creator_jwt),
+                GRANT_COMMAND,
+                json!({ "bc": bc_name, "grantee": grantee_role.id, "cmd": null, "field": field }),
+            )
+            .await;
+            assert_eq!(
+                code(&response).as_deref(),
+                Some("grant_scope_mismatch"),
+                "{response:?}"
+            );
+        }
+
+        // Denied writes must persist zero grant rows and zero trail events.
+        assert!(
+            db::list_private_field_grants_for_context(&pool, &bc_name)
+                .await
+                .unwrap()
+                .is_empty(),
+            "denied shares persisted a grant row"
+        );
+        let granted_trail_count = db::list_events_for_bounded_context(
+            &pool,
+            skilj_core::bootstrap::ADMIN_BOUNDED_CONTEXT_NAME,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type.name == "PrivateFieldAccessGranted")
+        .filter(|e| {
+            let p: serde_json::Value = serde_json::from_str(&e.payload).unwrap();
+            p["bounded_context"] == bc_name.as_str() && p["role_id"] == grantee_role.id.as_str()
+        })
+        .count();
+        assert_eq!(granted_trail_count, 0);
+
+        let inspect_note = |seq: i64| {
+            let router = router.clone();
+            let grantee_jwt = grantee_jwt.clone();
+            let bc_name = bc_name.clone();
+            async move {
+                let response = graphql_request(
+                    &router,
+                    Some(&grantee_jwt),
+                    INSPECT_EVENT,
+                    json!({ "bc": bc_name, "seq": seq }),
+                )
+                .await;
+                assert!(response.get("errors").is_none(), "{response:?}");
+                let parse = |v: &serde_json::Value| {
+                    serde_json::from_str::<serde_json::Value>(v.as_str().unwrap()).unwrap()["note"]
+                        .clone()
+                };
+                let inspected = &response["data"]["inspectEvent"];
+                (
+                    parse(&inspected["renderedPayload"]),
+                    parse(&inspected["event"]["origin"]["triggeringCommandPayload"]),
+                )
+            }
+        };
+        let command_note = |cmd_id: &str| {
+            let router = router.clone();
+            let grantee_jwt = grantee_jwt.clone();
+            let bc_name = bc_name.clone();
+            let cmd_id = cmd_id.to_string();
+            async move {
+                let response = graphql_request(
+                    &router,
+                    Some(&grantee_jwt),
+                    FETCH_COMMANDS,
+                    json!({ "bc": bc_name }),
+                )
+                .await;
+                assert!(response.get("errors").is_none(), "{response:?}");
+                let payload = response["data"]["fetchCommands"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["id"] == cmd_id.as_str())
+                    .unwrap()["payload"]
+                    .as_str()
+                    .unwrap();
+                serde_json::from_str::<serde_json::Value>(payload).unwrap()["note"].clone()
+            }
+        };
+
+        assert_eq!(inspect_note(globex_seq).await, (json!(null), json!(null)));
+        assert_eq!(command_note(&globex_cmd_id).await, json!(null));
+        assert_eq!(command_note(&acme_cmd_id).await, json!(null));
+
+        // Same-owner event and command shares still succeed and unredact only "acme".
+        let response = graphql_request(
+            &router,
+            Some(&creator_jwt),
+            GRANT_EVENT,
+            json!({ "bc": bc_name, "grantee": grantee_role.id, "seq": acme_seq, "field": null }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response:?}");
+        let response = graphql_request(
+            &router,
+            Some(&creator_jwt),
+            GRANT_COMMAND,
+            json!({ "bc": bc_name, "grantee": grantee_role.id, "cmd": acme_cmd_id, "field": null }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response:?}");
+
+        assert_eq!(
+            inspect_note(acme_seq).await,
+            (json!("acme-secret"), json!("acme-secret"))
+        );
+        assert_eq!(inspect_note(globex_seq).await, (json!(null), json!(null)));
+        assert_eq!(command_note(&acme_cmd_id).await, json!("acme-secret"));
+        assert_eq!(command_note(&globex_cmd_id).await, json!(null));
+    });
+}
+
+/// AC2 oversight matrix for `listPrivateFieldGrants`: cross-grantor queries
+/// authorize before looking up the foreign role id, so a scoped admin gets
+/// `unscoped_admin_required` and a non-admin gets `insufficient_access_level`
+/// for both existing and nonexistent foreign ids, while self-listing works for
+/// every active caller and an unscoped admin keeps full oversight (receiving
+/// `Role_not_found` for a missing grantor).
+#[test]
+fn private_field_grant_listing_authorizes_before_role_lookup() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, unscoped_admin_jwt, _unscoped_admin_role) =
+            setup_with(|builder| {
+                builder
+                    .event_type::<CaseNoteAdded>()
+                    .command_type::<AddCaseNote>()
+            })
+            .await;
+        let router = skilj.graphql_router().await.unwrap();
+        let bc = db::get_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let seed_member = |prefix: &str, level: AccessLevel, scope: Option<&str>| {
+            let pool = pool.clone();
+            let bc = bc.clone();
+            let prefix = prefix.to_string();
+            let subject = unique_name(&prefix);
+            let scope = scope.map(str::to_string);
+            async move {
+                let role = Role {
+                    identity_subject_key: None,
+                    id: generate_token_id(),
+                    external_subject: subject.clone(),
+                    name: prefix,
+                    superadmin: false,
+                    status: RoleStatus::Active,
+                    created_at: test_now(),
+                    revoked_at: None,
+                };
+                db::insert_role(&pool, &role).await.unwrap();
+                db::insert_role_access_mapping(
+                    &pool,
+                    &RoleAccessMapping {
+                        role: role.clone(),
+                        bounded_context: bc,
+                        level,
+                        can_read_sensitive: false,
+                        scope,
+                        capabilities: Default::default(),
+                        delegable: Default::default(),
+                        status: RoleStatus::Active,
+                        created_at: test_now(),
+                        revoked_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+                (role, sign_jwt(&subject))
+            }
+        };
+
+        let (other_grantor, other_jwt) =
+            seed_member("other-grantor", AccessLevel::Write, Some("acme")).await;
+        let (scoped_admin, scoped_admin_jwt) =
+            seed_member("scoped-admin", AccessLevel::Admin, Some("acme")).await;
+        let (scoped_reader, scoped_reader_jwt) =
+            seed_member("scoped-reader", AccessLevel::Read, Some("acme")).await;
+        let (unscoped_writer, unscoped_writer_jwt) =
+            seed_member("unscoped-writer", AccessLevel::Write, None).await;
+        let (grantee, _grantee_jwt) = seed_member("grantee", AccessLevel::Read, None).await;
+
+        let share_acme_note = |jwt: &str, note: &str| {
+            let router = router.clone();
+            let jwt = jwt.to_string();
+            let bc_name = bc_name.clone();
+            let grantee_id = grantee.id.clone();
+            let payload = json!({ "case_id": "c1", "company_id": "acme", "note": note });
+            async move {
+                let submitted = graphql_request(
+                    &router,
+                    Some(&jwt),
+                    SUBMIT_COMMAND_MUTATION,
+                    json!({ "bc": bc_name, "name": "AddCaseNote", "payload": payload.to_string() }),
+                )
+                .await;
+                let seq = submitted["data"]["submitCommand"]["triggeredEventSequences"][0]
+                    .as_i64()
+                    .unwrap();
+                let granted = graphql_request(
+                    &router,
+                    Some(&jwt),
+                    "mutation($bc: String!, $grantee: ID!, $seq: Int!) { \
+                        grantPrivateFieldAccessForEvent( \
+                            boundedContext: $bc, granteeRoleId: $grantee, eventSequence: $seq \
+                        ) { id } \
+                    }",
+                    json!({ "bc": bc_name, "grantee": grantee_id, "seq": seq }),
+                )
+                .await;
+                assert!(granted.get("errors").is_none(), "{granted:?}");
+                granted["data"]["grantPrivateFieldAccessForEvent"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            }
+        };
+        let other_grant_id = share_acme_note(&other_jwt, "other-note").await;
+        let scoped_admin_grant_id = share_acme_note(&scoped_admin_jwt, "admin-note").await;
+
+        const LIST_OMITTED: &str = "\
+            query($bc: String!) { listPrivateFieldGrants(boundedContext: $bc) { id } }";
+        const LIST_FOR: &str = "\
+            query($bc: String!, $grantor: ID!) { \
+                listPrivateFieldGrants(boundedContext: $bc, grantorRoleId: $grantor) { id } \
+            }";
+        let code = |response: &serde_json::Value| {
+            response["errors"][0]["extensions"]["code"]
+                .as_str()
+                .map(str::to_string)
+        };
+        let missing_id = "missing-role-id";
+
+        // Scoped admin is denied before foreign role lookup.
+        for target in [other_grantor.id.as_str(), missing_id] {
+            let response = graphql_request(
+                &router,
+                Some(&scoped_admin_jwt),
+                LIST_FOR,
+                json!({ "bc": bc_name, "grantor": target }),
+            )
+            .await;
+            assert_eq!(
+                code(&response).as_deref(),
+                Some("unscoped_admin_required"),
+                "target={target} response={response:?}"
+            );
+        }
+
+        // Non-admins are denied with insufficient_access_level before foreign role lookup.
+        for jwt in [&scoped_reader_jwt, &unscoped_writer_jwt] {
+            for target in [other_grantor.id.as_str(), missing_id] {
+                let response = graphql_request(
+                    &router,
+                    Some(jwt),
+                    LIST_FOR,
+                    json!({ "bc": bc_name, "grantor": target }),
+                )
+                .await;
+                assert_eq!(
+                    code(&response).as_deref(),
+                    Some("insufficient_access_level"),
+                    "target={target} response={response:?}"
+                );
+            }
+        }
+
+        // Self-listing (omitted and explicit) works for every active caller.
+        for (role, jwt, expected_ids) in [
+            (&scoped_reader, &scoped_reader_jwt, vec![]),
+            (&unscoped_writer, &unscoped_writer_jwt, vec![]),
+            (
+                &scoped_admin,
+                &scoped_admin_jwt,
+                vec![scoped_admin_grant_id.as_str()],
+            ),
+        ] {
+            for (query, vars) in [
+                (LIST_OMITTED, json!({ "bc": bc_name })),
+                (LIST_FOR, json!({ "bc": bc_name, "grantor": role.id })),
+            ] {
+                let response = graphql_request(&router, Some(jwt), query, vars).await;
+                assert!(response.get("errors").is_none(), "{response:?}");
+                let ids: Vec<&str> = response["data"]["listPrivateFieldGrants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|g| g["id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(ids, expected_ids);
+            }
+        }
+
+        // Unscoped admin lists another grantor and gets Role_not_found for a missing one.
+        let response = graphql_request(
+            &router,
+            Some(&unscoped_admin_jwt),
+            LIST_FOR,
+            json!({ "bc": bc_name, "grantor": other_grantor.id }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response:?}");
+        let ids: Vec<&str> = response["data"]["listPrivateFieldGrants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec![other_grant_id.as_str()]);
+
+        let response = graphql_request(
+            &router,
+            Some(&unscoped_admin_jwt),
+            LIST_FOR,
+            json!({ "bc": bc_name, "grantor": missing_id }),
+        )
+        .await;
+        assert_eq!(
+            code(&response).as_deref(),
+            Some("Role_not_found"),
+            "{response:?}"
+        );
+    });
+}
+
 /// `queryEvents` serves at most `max_events_per_read` events (3 here),
 /// oldest first, and a caller pages on with `afterSequence` = the last
 /// one's `sequence`. With a two-event cache window, the early pages come
@@ -4816,5 +5347,446 @@ fn submit_commands_over_the_limit_is_refused_whole() {
                 .unwrap()
                 .is_empty()
         );
+    });
+}
+
+/// AC2 snapshot-isolation test for `listPrivateFieldGrants` (`CLAUDE-2`, `OP-5`,
+/// `CODE-7`, `CONC-3`): proves `list_private_field_grants_snapshot` runs inside
+/// `REPEATABLE READ READ ONLY` using connection-local `pg_temp` views requiring
+/// `transaction_isolation = 'repeatable read'` and `transaction_read_only = 'on'`
+/// (plain `READ COMMITTED` returns 0 rows), and uses `pg_temp.pause_on_second_stmt`
+/// with an advisory-lock gate to prove one coherent MVCC snapshot across a
+/// concurrent admin narrowing and new foreign grant commit.
+#[test]
+fn private_field_grant_listing_uses_one_snapshot() {
+    runtime().block_on(async {
+        use sqlx::Connection as _;
+
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (_skilj, pool, bc_name, _jwt, admin) = setup_with(|builder| {
+            builder
+                .event_type::<CaseNoteAdded>()
+                .command_type::<AddCaseNote>()
+        })
+        .await;
+        let bc = db::get_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap()
+            .unwrap();
+        let seed_role = |name: &str| {
+            let pool = pool.clone();
+            let name = name.to_string();
+            async move {
+                let role = Role {
+                    identity_subject_key: None,
+                    id: generate_token_id(),
+                    external_subject: unique_name(&name),
+                    name,
+                    superadmin: false,
+                    status: RoleStatus::Active,
+                    created_at: test_now(),
+                    revoked_at: None,
+                };
+                db::insert_role(&pool, &role).await.unwrap();
+                role
+            }
+        };
+        let grantor = seed_role("snap-grantor").await;
+        let grantee = seed_role("snap-grantee").await;
+        db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: grantor.clone(),
+                bounded_context: bc.clone(),
+                level: AccessLevel::Write,
+                can_read_sensitive: false,
+                scope: None,
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        let grant_1 = skilj_core::access_control::PrivateFieldGrant {
+            id: generate_token_id(),
+            bounded_context: bc.clone(),
+            grantor: grantor.clone(),
+            grantee: grantee.clone(),
+            event_sequence: None,
+            command_id: None,
+            field: None,
+            status: skilj_core::access_control::TokenStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        db::grant_private_field_access_with_trail(&pool, &grant_1)
+            .await
+            .unwrap();
+
+        let opts = (*pool.connect_options()).clone();
+        let snap_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .connect_with(opts.clone())
+            .await
+            .unwrap();
+
+        // 1. Prove the real `list_private_field_grants_snapshot` wrapper runs
+        // inside REPEATABLE READ READ ONLY using session-local temp views.
+        sqlx::query(
+            "CREATE TEMP VIEW pg_temp.roles AS \
+             SELECT * FROM public.roles \
+             WHERE current_setting('transaction_isolation') = 'repeatable read' \
+               AND current_setting('transaction_read_only') = 'on'",
+        )
+        .execute(&snap_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TEMP VIEW pg_temp.role_access_mappings AS \
+             SELECT * FROM public.role_access_mappings \
+             WHERE current_setting('transaction_isolation') = 'repeatable read' \
+               AND current_setting('transaction_read_only') = 'on'",
+        )
+        .execute(&snap_pool)
+        .await
+        .unwrap();
+        let (rc_mappings,): (i64,) = sqlx::query_as("SELECT count(*) FROM role_access_mappings")
+            .fetch_one(&snap_pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            rc_mappings, 0,
+            "plain READ COMMITTED read must see 0 rows through temp view"
+        );
+
+        let snap_check = db::list_private_field_grants_snapshot(
+            &snap_pool,
+            &admin.id,
+            &bc_name,
+            Some(&grantor.id),
+        )
+        .await
+        .expect("list_private_field_grants_snapshot must run REPEATABLE READ READ ONLY")
+        .unwrap();
+        assert_eq!(
+            snap_check.into_iter().map(|g| g.id).collect::<Vec<_>>(),
+            vec![grant_1.id.clone()]
+        );
+
+        // 2. Prove mid-flight MVCC snapshot coherence on the real snapshot wrapper
+        // across concurrent narrowing + grant_2.
+        let pre_admin = db::get_active_role_access_mapping(&pool, &admin.id, &bc_name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pre_admin.scope, None);
+
+        let lock_key: i64 = 0x3350_0003;
+        sqlx::query(
+            "CREATE FUNCTION pg_temp.pause_on_second_stmt(lock_key bigint) \
+             RETURNS boolean LANGUAGE plpgsql AS $$ \
+             BEGIN \
+               IF coalesce(current_setting('skilj_test.first_stmt', true), '') = '' THEN \
+                 PERFORM set_config('skilj_test.first_stmt', statement_timestamp()::text, true); \
+                 PERFORM pg_sleep(0.005); \
+                 RETURN true; \
+               END IF; \
+               IF current_setting('skilj_test.first_stmt', true) <> statement_timestamp()::text THEN \
+                 PERFORM pg_advisory_xact_lock_shared(lock_key); \
+               END IF; \
+               RETURN true; \
+             END $$",
+        )
+        .execute(&snap_pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE OR REPLACE TEMP VIEW pg_temp.roles AS \
+             SELECT * FROM public.roles \
+             WHERE current_setting('transaction_isolation') = 'repeatable read' \
+               AND current_setting('transaction_read_only') = 'on' \
+               AND pg_temp.pause_on_second_stmt({lock_key})"
+        )))
+        .execute(&snap_pool)
+        .await
+        .unwrap();
+
+        let mut gate_conn = sqlx::PgConnection::connect_with(&opts).await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(lock_key)
+            .execute(&mut gate_conn)
+            .await
+            .unwrap();
+
+        let list_task = {
+            let snap_pool = snap_pool.clone();
+            let admin_id = admin.id.clone();
+            let bc_name = bc_name.clone();
+            let grantor_id = grantor.id.clone();
+            tokio::spawn(async move {
+                db::list_private_field_grants_snapshot(
+                    &snap_pool,
+                    &admin_id,
+                    &bc_name,
+                    Some(&grantor_id),
+                )
+                .await
+            })
+        };
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let waiting: Option<(i32,)> = sqlx::query_as(
+                "SELECT pid FROM pg_locks \
+                 WHERE locktype = 'advisory' \
+                   AND objsubid = 1 \
+                   AND ((classid::bigint << 32) | objid::bigint) = $1 \
+                   AND NOT granted \
+                 LIMIT 1",
+            )
+            .bind(lock_key)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if waiting.is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+                    .bind(lock_key)
+                    .execute(&mut gate_conn)
+                    .await;
+                panic!("list_private_field_grants_snapshot did not pause on second statement");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        db::revoke_active_role_access_mapping(&pool, &admin.id, &bc_name, test_now())
+            .await
+            .unwrap();
+        db::insert_role_access_mapping(
+            &pool,
+            &RoleAccessMapping {
+                role: admin.clone(),
+                bounded_context: bc.clone(),
+                level: AccessLevel::Admin,
+                can_read_sensitive: false,
+                scope: Some("acme".into()),
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        let grant_2 = skilj_core::access_control::PrivateFieldGrant {
+            id: generate_token_id(),
+            bounded_context: bc,
+            grantor: grantor.clone(),
+            grantee,
+            event_sequence: None,
+            command_id: None,
+            field: None,
+            status: skilj_core::access_control::TokenStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        db::grant_private_field_access_with_trail(&pool, &grant_2)
+            .await
+            .unwrap();
+
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(lock_key)
+            .execute(&mut gate_conn)
+            .await
+            .unwrap();
+
+        let listed = tokio::time::timeout(std::time::Duration::from_secs(10), list_task)
+            .await
+            .expect("in-flight private-field grant listing must finish")
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let listed_ids: std::collections::BTreeSet<String> =
+            listed.into_iter().map(|g| g.id).collect();
+        assert_eq!(listed_ids, [grant_1.id].into_iter().collect());
+        assert!(!listed_ids.contains(&grant_2.id));
+
+        snap_pool.close().await;
+        gate_conn.close().await.unwrap();
+
+        use skilj_core::error::SkiljRejection as _;
+        let err =
+            db::list_private_field_grants_snapshot(&pool, &admin.id, &bc_name, Some(&grantor.id))
+                .await
+                .unwrap_err();
+        assert_eq!(
+            err.code(),
+            skilj_core::access_control::Error::UnscopedAdminRequired.code()
+        );
+    });
+}
+
+/// AC2 role-lock race regression placed under `graphql_business_surfaces
+/// private_field_grant` so `P3` exercises concurrent narrowing end to end.
+#[test]
+fn private_field_grants_recheck_concurrent_narrowing() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let (skilj, pool, bc_name, grantor_jwt, grantor) = setup_with(|builder| {
+            builder
+                .event_type::<CaseNoteAdded>()
+                .command_type::<AddCaseNote>()
+        })
+        .await;
+        let router = skilj.graphql_router().await.unwrap();
+        let bc = db::get_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap()
+            .unwrap();
+        let grantee = Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: unique_name("race-grantee"),
+            name: "race-grantee".into(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        db::insert_role(&pool, &grantee).await.unwrap();
+
+        let submit = graphql_request(
+            &router,
+            Some(&grantor_jwt),
+            SUBMIT_COMMAND_MUTATION,
+            json!({
+                "bc": bc_name,
+                "name": "AddCaseNote",
+                "payload": r#"{"case_id":"case-1","company_id":"tenant-a","note":"secret"}"#,
+            }),
+        )
+        .await;
+        assert!(submit.get("errors").is_none(), "{submit:?}");
+        let events = db::list_events_for_bounded_context(&pool, &bc_name)
+            .await
+            .unwrap();
+        let ev_seq = events[0].sequence;
+
+        let single = |pool: &skilj_core::db::Pool| {
+            let opts = (*pool.connect_options()).clone();
+            async move {
+                let sp = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .min_connections(1)
+                    .connect_with(opts)
+                    .await
+                    .unwrap();
+                let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+                    .fetch_one(&sp)
+                    .await
+                    .unwrap();
+                (sp, pid)
+            }
+        };
+        let (blocker_pool, _) = single(&pool).await;
+        let (writer_pool, writer_pid) = single(&pool).await;
+        let mut blocker_tx = blocker_pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
+            .bind(&grantor.id)
+            .fetch_one(&mut *blocker_tx)
+            .await
+            .unwrap();
+
+        let grant = skilj_core::access_control::PrivateFieldGrant {
+            id: generate_token_id(),
+            bounded_context: bc.clone(),
+            grantor: grantor.clone(),
+            grantee: grantee.clone(),
+            event_sequence: Some(ev_seq),
+            command_id: None,
+            field: Some("note".into()),
+            status: skilj_core::access_control::TokenStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        let grant_id = grant.id.clone();
+        let writer = tokio::spawn(async move {
+            db::grant_private_field_access_with_trail(&writer_pool, &grant).await
+        });
+
+        for attempt in 0.. {
+            let waiting: Option<(i32,)> = sqlx::query_as(
+                "SELECT pid FROM pg_stat_activity \
+                 WHERE wait_event_type = 'Lock' AND pid = $1 AND query LIKE '%FROM roles WHERE id = ANY%'",
+            )
+            .bind(writer_pid)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if waiting.is_some() {
+                break;
+            }
+            assert!(attempt < 1500, "writer never blocked on roles lock");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        assert!(db::revoke_active_role_access_mapping(
+            &mut *blocker_tx,
+            &grantor.id,
+            &bc_name,
+            test_now()
+        )
+        .await
+        .unwrap());
+        db::insert_role_access_mapping(
+            &mut *blocker_tx,
+            &RoleAccessMapping {
+                role: grantor,
+                bounded_context: bc,
+                level: AccessLevel::Write,
+                can_read_sensitive: false,
+                scope: Some("tenant-b".into()),
+                capabilities: Default::default(),
+                delegable: Default::default(),
+                status: RoleStatus::Active,
+                created_at: test_now(),
+                revoked_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        db::commit(blocker_tx).await.unwrap();
+
+        use skilj_core::error::SkiljRejection as _;
+        let err = writer
+            .await
+            .unwrap()
+            .expect_err("narrowed grantor must refuse stale private-field share");
+        assert_eq!(
+            err.code(),
+            skilj_core::access_control::Error::GrantScopeMismatch.code()
+        );
+        assert!(db::get_private_field_grant(&pool, &bc_name, &grant_id)
+            .await
+            .unwrap()
+            .is_none());
+        let trail = db::list_events_for_bounded_context(
+            &pool,
+            skilj_core::bootstrap::ADMIN_BOUNDED_CONTEXT_NAME,
+        )
+        .await
+        .unwrap();
+        assert!(!trail.iter().any(|e| e.payload.contains(&grant_id)));
     });
 }

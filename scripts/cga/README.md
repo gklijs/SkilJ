@@ -538,3 +538,41 @@ in `skilj-core/src/db/contexts.rs` removes one `Option::unwrap` finding and
 reduces the `Option<Box<BoundedContext>>` drop count from 2 to 1, while
 updating the source spans of `Box::new`, that drop, and `HashMap::get_mut`.
 Tool, configuration, lockfile and analysis gaps are unchanged.
+
+Issue #335's owner-scope enforcement and transactional revalidation for
+capability delegation and private-field sharing (docs/architecture.md §§31,
+124, 228, 229, 233, 272) review and re-record the baseline: 172 finding
+identities new, 67 gone (5,908 to 6,013), 8,032 to 8,199 potential panic
+occurrences. The new paths are `access_control::authorize_private_field_grant_listing`
+(`access_control/mod.rs`), internal `begin_repeatable_read_only` (`db/mod.rs`),
+`db::get_role_on` and `db::lock_roles_share` (`db/roles.rs`),
+`db::get_active_role_access_mapping_on`, `lock_active_role_access_mapping`,
+`lock_active_role_access_mapping_share`, `change_mapping_capability_impl`
+(matching missing-context `RowNotFound`, locking only `actor_role_id` when the
+context is absent before calling `access_control::require_active_superadmin`,
+and locking actor `FOR SHARE OF m` / target `FOR UPDATE OF m` in ascending
+`role_id` order), `change_mapping_capability_checked_with_trail`, internal
+`list_capability_delegation_on` (using `get_active_role_access_mapping_on`'s
+joined role row directly), `list_capability_delegation_snapshot` (with
+explicit `tx.rollback().await`), and `mappings_from_rows_on` (`db/access.rs`,
+while `mappings_from_rows` keeps per-query `pool` checkouts outside snapshots),
+and the extracted `db/private_field_grants.rs` module (internal
+`list_private_field_grants_on` acquiring `ACCESS SHARE` locks on
+`{schema}.commands` and `{schema}.private_field_grants` in `DROP SCHEMA ...
+CASCADE` OID order, mapping `super::is_missing_schema` directly to
+`GrantNotActive` without savepoint round trips, and returning grantor-filtered
+rows directly without re-running `list_private_field_grants`;
+`list_private_field_grants_snapshot` with explicit `tx.rollback().await`;
+private `grants_from_rows_on`, `collect_grant_lookup_ids`,
+`hydrate_private_field_grants`, and per-query `pool` `grants_from_rows`; and
+revalidating `grant_private_field_access_with_trail`, which rejects non-active
+grant inputs, maps missing-context `RowNotFound` to `GrantNotActive`, loads
+named event/command authorization fields in a single joined
+`SELECT ... FOR SHARE OF et`/`ct` query without hydrating originating commands
+and projecting record payloads only when an `Addressed` private field is
+checked, and reaches `grant_private_field_access_for_event`/`_for_command`).
+These remain potential panics (SQLx calls, `HashMap`/`BTreeSet` operations,
+cloning, formatting, `tracing`, and drops), not a claim that they cannot occur;
+no production `unwrap`, `expect`, unchecked indexing, arithmetic overflow, or
+unsafe code is added. Tool, configuration, lockfile and the 3,354 analysis gaps
+are unchanged.

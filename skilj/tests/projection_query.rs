@@ -2863,6 +2863,438 @@ fn capability_mutations_and_reads_end_to_end() {
     });
 }
 
+/// AC1 owner-scope matrix for `capabilityDelegation`, `grantCapability`,
+/// and `revokeCapability`: a scoped admin sees and changes only active grants
+/// with the exact same scope, while unscoped admins and superadmins keep
+/// bounded-context-wide delegation and listing (and an unmapped superadmin
+/// still receives `grant_not_active` from `capabilityDelegation`).
+#[test]
+fn capability_delegation_respects_admin_scope() {
+    runtime().block_on(async {
+        if test_database_url().await.is_none() {
+            return;
+        }
+        let database_url = test_database_url().await.unwrap();
+        let jwks_url = serve_jwks().await;
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+
+        let new_role = |prefix: &str, name: &str, superadmin: bool| Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: unique_name(prefix),
+            name: name.to_string(),
+            superadmin,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        let root_role = new_role("root", "Root", true);
+        let scoped_admin = new_role("scoped-admin", "ScopedAdmin", false);
+        let unscoped_admin = new_role("unscoped-admin", "UnscopedAdmin", false);
+        let same_agent = new_role("same-agent", "SameAgent", false);
+        let other_agent = new_role("other-agent", "OtherAgent", false);
+        let unscoped_agent = new_role("unscoped-agent", "UnscopedAgent", false);
+        let revoked_same_agent = new_role("revoked-agent", "RevokedAgent", false);
+        for role in [
+            &root_role,
+            &scoped_admin,
+            &unscoped_admin,
+            &same_agent,
+            &other_agent,
+            &unscoped_agent,
+            &revoked_same_agent,
+        ] {
+            skilj_core::db::insert_role(&pool, role).await.unwrap();
+        }
+
+        let bc_name = unique_name("banking");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+
+        let insert_grant = |role: &Role,
+                            level: AccessLevel,
+                            scope: Option<&str>,
+                            capabilities: &[&str],
+                            delegable: &[&str],
+                            status: RoleStatus| {
+            let pool = pool.clone();
+            let role = role.clone();
+            let bc = bc.clone();
+            let scope = scope.map(str::to_string);
+            let capabilities = capabilities.iter().map(|s| s.to_string()).collect();
+            let delegable = delegable.iter().map(|s| s.to_string()).collect();
+            async move {
+                skilj_core::db::insert_role_access_mapping(
+                    &pool,
+                    &RoleAccessMapping {
+                        role,
+                        bounded_context: bc,
+                        level,
+                        can_read_sensitive: false,
+                        scope,
+                        capabilities,
+                        delegable,
+                        status,
+                        created_at: test_now(),
+                        revoked_at: (status == RoleStatus::Revoked).then(test_now),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        };
+
+        insert_grant(
+            &scoped_admin,
+            AccessLevel::Admin,
+            Some("acme"),
+            &[],
+            &["support"],
+            RoleStatus::Active,
+        )
+        .await;
+        insert_grant(
+            &unscoped_admin,
+            AccessLevel::Admin,
+            None,
+            &[],
+            &["support"],
+            RoleStatus::Active,
+        )
+        .await;
+        insert_grant(
+            &same_agent,
+            AccessLevel::Read,
+            Some("acme"),
+            &["alpha"],
+            &[],
+            RoleStatus::Active,
+        )
+        .await;
+        insert_grant(
+            &other_agent,
+            AccessLevel::Read,
+            Some("globex"),
+            &["beta"],
+            &[],
+            RoleStatus::Active,
+        )
+        .await;
+        insert_grant(
+            &unscoped_agent,
+            AccessLevel::Read,
+            None,
+            &["gamma"],
+            &[],
+            RoleStatus::Active,
+        )
+        .await;
+        insert_grant(
+            &revoked_same_agent,
+            AccessLevel::Read,
+            Some("acme"),
+            &["revoked"],
+            &[],
+            RoleStatus::Revoked,
+        )
+        .await;
+
+        let (skilj, report) = Skilj::builder(database_url.clone())
+            .identity_provider(IdpConfig::new(
+                jwks_url.parse().unwrap(),
+                TEST_ISSUER,
+                TEST_AUDIENCE,
+                SigningAlgorithm::Rs256,
+            ))
+            .bounded_context(bc_name.clone())
+            .event_type::<MoneyDeposited>()
+            .command_type::<WithdrawMoney>()
+            .reconciliation_role(unscoped_admin.external_subject.clone())
+            .build()
+            .await
+            .unwrap();
+        assert_eq!(report.skipped_no_access, Vec::<String>::new());
+        let router = skilj.graphql_router().await.unwrap();
+
+        let root_jwt = sign_jwt(&root_role.external_subject);
+        let scoped_admin_jwt = sign_jwt(&scoped_admin.external_subject);
+        let unscoped_admin_jwt = sign_jwt(&unscoped_admin.external_subject);
+
+        let code = |response: &serde_json::Value| {
+            response["errors"][0]["extensions"]["code"]
+                .as_str()
+                .map(str::to_string)
+        };
+        let visible_role_ids =
+            |response: &serde_json::Value| -> std::collections::BTreeSet<String> {
+                response["data"]["capabilityDelegation"]["grants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|g| g["roleId"].as_str().unwrap().to_string())
+                    .collect()
+            };
+        const DELEGATION: &str = "query($bc: String!) { \
+            capabilityDelegation(boundedContext: $bc) { \
+                delegable grants { roleId capabilities } \
+            } \
+        }";
+        const GRANT: &str = "mutation($r: ID!, $bc: String!, $c: String!) { \
+            grantCapability(roleId: $r, boundedContext: $bc, capability: $c) { capabilities } \
+        }";
+        const REVOKE: &str = "mutation($r: ID!, $bc: String!, $c: String!) { \
+            revokeCapability(roleId: $r, boundedContext: $bc, capability: $c) { capabilities } \
+        }";
+
+        // Unmapped superadmin still hits require_admin_mapping's grant_not_active.
+        let response = graphql_request(
+            &router,
+            Some(&root_jwt),
+            DELEGATION,
+            json!({ "bc": bc_name }),
+        )
+        .await;
+        assert_eq!(
+            code(&response).as_deref(),
+            Some("grant_not_active"),
+            "{response:?}"
+        );
+
+        // Scoped admin sees only active grants with matching scope, plus own delegable.
+        let response = graphql_request(
+            &router,
+            Some(&scoped_admin_jwt),
+            DELEGATION,
+            json!({ "bc": bc_name }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response:?}");
+        assert_eq!(
+            response["data"]["capabilityDelegation"]["delegable"],
+            json!(["support"])
+        );
+        assert_eq!(
+            visible_role_ids(&response),
+            [scoped_admin.id.clone(), same_agent.id.clone()]
+                .into_iter()
+                .collect()
+        );
+
+        // Unscoped admin sees every active grant and excludes revoked ones.
+        let response = graphql_request(
+            &router,
+            Some(&unscoped_admin_jwt),
+            DELEGATION,
+            json!({ "bc": bc_name }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response:?}");
+        assert_eq!(
+            visible_role_ids(&response),
+            [
+                scoped_admin.id.clone(),
+                unscoped_admin.id.clone(),
+                same_agent.id.clone(),
+                other_agent.id.clone(),
+                unscoped_agent.id.clone(),
+            ]
+            .into_iter()
+            .collect()
+        );
+
+        // Superadmin with an active scoped admin mapping still sees every active grant.
+        insert_grant(
+            &root_role,
+            AccessLevel::Admin,
+            Some("acme"),
+            &[],
+            &[],
+            RoleStatus::Active,
+        )
+        .await;
+        let response = graphql_request(
+            &router,
+            Some(&root_jwt),
+            DELEGATION,
+            json!({ "bc": bc_name }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response:?}");
+        assert_eq!(
+            visible_role_ids(&response),
+            [
+                root_role.id.clone(),
+                scoped_admin.id.clone(),
+                unscoped_admin.id.clone(),
+                same_agent.id.clone(),
+                other_agent.id.clone(),
+                unscoped_agent.id.clone(),
+            ]
+            .into_iter()
+            .collect()
+        );
+
+        let caps_of = |role: &Role| {
+            let pool = pool.clone();
+            let role_id = role.id.clone();
+            let bc_name = bc_name.clone();
+            async move {
+                skilj_core::db::get_active_role_access_mapping(&pool, &role_id, &bc_name)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .capabilities
+            }
+        };
+        let trail_kinds = |role: &Role| {
+            let pool = pool.clone();
+            let role_id = role.id.clone();
+            let bc_name = bc_name.clone();
+            async move {
+                skilj_core::db::list_access_event_records(&pool, &role_id, &bc_name)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| r.kind)
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        // Scoped admin cannot grant on foreign-scoped or unscoped targets, leaving
+        // stored capabilities and trail untouched.
+        for (target, expected_cap) in [(&other_agent, "beta"), (&unscoped_agent, "gamma")] {
+            let response = graphql_request(
+                &router,
+                Some(&scoped_admin_jwt),
+                GRANT,
+                json!({ "r": target.id, "bc": bc_name, "c": "support" }),
+            )
+            .await;
+            assert_eq!(
+                code(&response).as_deref(),
+                Some("grant_scope_mismatch"),
+                "{response:?}"
+            );
+            assert_eq!(
+                caps_of(target).await,
+                [expected_cap.to_string()].into_iter().collect()
+            );
+            assert!(
+                !trail_kinds(target)
+                    .await
+                    .contains(&skilj_core::access_trail::AccessEventKind::CapabilityGranted),
+                "denied grant recorded a trail event"
+            );
+        }
+
+        // Self-grant remains refused; matching-scope grant succeeds.
+        let response = graphql_request(
+            &router,
+            Some(&scoped_admin_jwt),
+            GRANT,
+            json!({ "r": scoped_admin.id, "bc": bc_name, "c": "support" }),
+        )
+        .await;
+        assert_eq!(code(&response).as_deref(), Some("self_grant_refused"));
+
+        let response = graphql_request(
+            &router,
+            Some(&scoped_admin_jwt),
+            GRANT,
+            json!({ "r": same_agent.id, "bc": bc_name, "c": "support" }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response:?}");
+        assert_eq!(
+            caps_of(&same_agent).await,
+            ["alpha".to_string(), "support".to_string()]
+                .into_iter()
+                .collect()
+        );
+
+        // Give foreign and unscoped targets "support" as superadmin, then verify
+        // scoped admin cannot revoke either.
+        for target in [&other_agent, &unscoped_agent] {
+            let response = graphql_request(
+                &router,
+                Some(&root_jwt),
+                GRANT,
+                json!({ "r": target.id, "bc": bc_name, "c": "support" }),
+            )
+            .await;
+            assert!(response.get("errors").is_none(), "{response:?}");
+        }
+        for (target, initial_cap) in [(&other_agent, "beta"), (&unscoped_agent, "gamma")] {
+            let response = graphql_request(
+                &router,
+                Some(&scoped_admin_jwt),
+                REVOKE,
+                json!({ "r": target.id, "bc": bc_name, "c": "support" }),
+            )
+            .await;
+            assert_eq!(
+                code(&response).as_deref(),
+                Some("grant_scope_mismatch"),
+                "{response:?}"
+            );
+            assert_eq!(
+                caps_of(target).await,
+                [initial_cap.to_string(), "support".to_string()]
+                    .into_iter()
+                    .collect()
+            );
+            assert!(
+                !trail_kinds(target)
+                    .await
+                    .contains(&skilj_core::access_trail::AccessEventKind::CapabilityRevoked),
+                "denied revoke recorded a trail event"
+            );
+        }
+
+        // Scoped admin can revoke matching scope; unscoped admin can revoke and
+        // re-grant foreign and unscoped targets.
+        let response = graphql_request(
+            &router,
+            Some(&scoped_admin_jwt),
+            REVOKE,
+            json!({ "r": same_agent.id, "bc": bc_name, "c": "support" }),
+        )
+        .await;
+        assert!(response.get("errors").is_none(), "{response:?}");
+        assert_eq!(
+            caps_of(&same_agent).await,
+            ["alpha".to_string()].into_iter().collect()
+        );
+
+        for target in [&other_agent, &unscoped_agent] {
+            let response = graphql_request(
+                &router,
+                Some(&unscoped_admin_jwt),
+                REVOKE,
+                json!({ "r": target.id, "bc": bc_name, "c": "support" }),
+            )
+            .await;
+            assert!(response.get("errors").is_none(), "{response:?}");
+            let response = graphql_request(
+                &router,
+                Some(&unscoped_admin_jwt),
+                GRANT,
+                json!({ "r": target.id, "bc": bc_name, "c": "support" }),
+            )
+            .await;
+            assert!(response.get("errors").is_none(), "{response:?}");
+        }
+    });
+}
+
 // --- runtime registerProjection protection tightening regression test ---
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -3628,5 +4060,255 @@ fn runtime_register_projection_tightening_enforces_stored_protections_on_query_a
         assert!(both_schema.get("errors").is_none(), "{both_schema:?}");
 
         skilj.shutdown(std::time::Duration::from_secs(10)).await;
+    });
+}
+
+/// AC1 snapshot-isolation test for `capabilityDelegation` (`CLAUDE-2`, `OP-5`,
+/// `CODE-7`, `CONC-3`): proves `list_capability_delegation_snapshot` runs inside
+/// `REPEATABLE READ READ ONLY` using connection-local `pg_temp` views requiring
+/// `transaction_isolation = 'repeatable read'` and `transaction_read_only = 'on'`
+/// (plain `READ COMMITTED` returns 0 rows), and uses `pg_temp.pause_on_second_stmt`
+/// with an advisory-lock gate to prove one coherent MVCC snapshot across a
+/// concurrent admin narrowing and foreign grant commit.
+#[test]
+fn capability_delegation_uses_one_snapshot() {
+    runtime().block_on(async {
+        use sqlx::Connection as _;
+
+        let Some(database_url) = test_database_url().await else {
+            return;
+        };
+        let pool = skilj_core::db::connect(&database_url).await.unwrap();
+        let new_role = |name: &str| Role {
+            identity_subject_key: None,
+            id: generate_token_id(),
+            external_subject: unique_name(name),
+            name: name.to_string(),
+            superadmin: false,
+            status: RoleStatus::Active,
+            created_at: test_now(),
+            revoked_at: None,
+        };
+        let admin = new_role("snap-admin");
+        let agent_a = new_role("snap-a");
+        let agent_b = new_role("snap-b");
+        let agent_c = new_role("snap-c");
+        for role in [&admin, &agent_a, &agent_b, &agent_c] {
+            skilj_core::db::insert_role(&pool, role).await.unwrap();
+        }
+        let bc_name = unique_name("cap_snap");
+        let bc = BoundedContext {
+            name: bc_name.clone(),
+            status: BoundedContextStatus::Active,
+            created_at: test_now(),
+            created_by: ContextCreator::SystemCreator,
+            template: None,
+        };
+        skilj_core::db::insert_bounded_context(&pool, &bc)
+            .await
+            .unwrap();
+        let insert_grant = |role: &Role, level: AccessLevel, scope: Option<&str>| {
+            let pool = pool.clone();
+            let role = role.clone();
+            let bc = bc.clone();
+            let scope = scope.map(str::to_string);
+            let delegable = if level == AccessLevel::Admin {
+                ["support".to_string()].into_iter().collect()
+            } else {
+                Default::default()
+            };
+            async move {
+                skilj_core::db::insert_role_access_mapping(
+                    &pool,
+                    &RoleAccessMapping {
+                        role,
+                        bounded_context: bc,
+                        level,
+                        can_read_sensitive: false,
+                        scope,
+                        capabilities: Default::default(),
+                        delegable,
+                        status: RoleStatus::Active,
+                        created_at: test_now(),
+                        revoked_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        };
+        insert_grant(&admin, AccessLevel::Admin, None).await;
+        insert_grant(&agent_a, AccessLevel::Write, Some("acme")).await;
+        insert_grant(&agent_b, AccessLevel::Write, Some("globex")).await;
+
+        let opts = (*pool.connect_options()).clone();
+        let snap_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .connect_with(opts.clone())
+            .await
+            .unwrap();
+
+        // 1. Prove the real `list_capability_delegation_snapshot` wrapper runs
+        // inside REPEATABLE READ READ ONLY using session-local temp views.
+        sqlx::query(
+            "CREATE TEMP VIEW pg_temp.roles AS \
+             SELECT * FROM public.roles \
+             WHERE current_setting('transaction_isolation') = 'repeatable read' \
+               AND current_setting('transaction_read_only') = 'on'",
+        )
+        .execute(&snap_pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TEMP VIEW pg_temp.role_access_mappings AS \
+             SELECT * FROM public.role_access_mappings \
+             WHERE current_setting('transaction_isolation') = 'repeatable read' \
+               AND current_setting('transaction_read_only') = 'on'",
+        )
+        .execute(&snap_pool)
+        .await
+        .unwrap();
+        let (rc_count,): (i64,) = sqlx::query_as("SELECT count(*) FROM role_access_mappings")
+            .fetch_one(&snap_pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            rc_count, 0,
+            "plain READ COMMITTED read must see 0 rows through temp view"
+        );
+        let (_, snap_check) =
+            skilj_core::db::list_capability_delegation_snapshot(&snap_pool, &admin.id, &bc_name)
+                .await
+                .expect("list_capability_delegation_snapshot must run REPEATABLE READ READ ONLY");
+        let snap_check_ids: std::collections::BTreeSet<String> =
+            snap_check.into_iter().map(|m| m.role.id).collect();
+        assert_eq!(
+            snap_check_ids,
+            [admin.id.clone(), agent_a.id.clone(), agent_b.id.clone()]
+                .into_iter()
+                .collect()
+        );
+
+        // 2. Prove mid-flight MVCC snapshot coherence on the real snapshot wrapper
+        // across concurrent narrowing + new foreign grant.
+        let pre_admin = skilj_core::db::get_active_role_access_mapping(&pool, &admin.id, &bc_name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pre_admin.scope, None);
+
+        let lock_key: i64 = 0x3350_0002;
+        sqlx::query(
+            "CREATE FUNCTION pg_temp.pause_on_second_stmt(lock_key bigint) \
+             RETURNS boolean LANGUAGE plpgsql AS $$ \
+             BEGIN \
+               IF coalesce(current_setting('skilj_test.first_stmt', true), '') = '' THEN \
+                 PERFORM set_config('skilj_test.first_stmt', statement_timestamp()::text, true); \
+                 PERFORM pg_sleep(0.005); \
+                 RETURN true; \
+               END IF; \
+               IF current_setting('skilj_test.first_stmt', true) <> statement_timestamp()::text THEN \
+                 PERFORM pg_advisory_xact_lock_shared(lock_key); \
+               END IF; \
+               RETURN true; \
+             END $$",
+        )
+        .execute(&snap_pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE OR REPLACE TEMP VIEW pg_temp.role_access_mappings AS \
+             SELECT * FROM public.role_access_mappings \
+             WHERE current_setting('transaction_isolation') = 'repeatable read' \
+               AND current_setting('transaction_read_only') = 'on' \
+               AND pg_temp.pause_on_second_stmt({lock_key})"
+        )))
+        .execute(&snap_pool)
+        .await
+        .unwrap();
+
+        let mut gate_conn = sqlx::PgConnection::connect_with(&opts).await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(lock_key)
+            .execute(&mut gate_conn)
+            .await
+            .unwrap();
+
+        let list_task = {
+            let snap_pool = snap_pool.clone();
+            let admin_id = admin.id.clone();
+            let bc_name = bc_name.clone();
+            tokio::spawn(async move {
+                skilj_core::db::list_capability_delegation_snapshot(&snap_pool, &admin_id, &bc_name)
+                    .await
+            })
+        };
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let waiting: Option<(i32,)> = sqlx::query_as(
+                "SELECT pid FROM pg_locks \
+                 WHERE locktype = 'advisory' \
+                   AND objsubid = 1 \
+                   AND ((classid::bigint << 32) | objid::bigint) = $1 \
+                   AND NOT granted \
+                 LIMIT 1",
+            )
+            .bind(lock_key)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if waiting.is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+                    .bind(lock_key)
+                    .execute(&mut gate_conn)
+                    .await;
+                panic!("list_capability_delegation_snapshot did not pause on second statement");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        skilj_core::db::revoke_active_role_access_mapping(&pool, &admin.id, &bc_name, test_now())
+            .await
+            .unwrap();
+        insert_grant(&admin, AccessLevel::Admin, Some("acme")).await;
+        insert_grant(&agent_c, AccessLevel::Write, Some("globex")).await;
+
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(lock_key)
+            .execute(&mut gate_conn)
+            .await
+            .unwrap();
+
+        let (_, snap_mappings) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), list_task)
+                .await
+                .expect("in-flight capability delegation listing must finish")
+                .unwrap()
+                .unwrap();
+        let snap_ids: std::collections::BTreeSet<String> =
+            snap_mappings.into_iter().map(|m| m.role.id).collect();
+        assert_eq!(
+            snap_ids,
+            [admin.id.clone(), agent_a.id.clone(), agent_b.id.clone()]
+                .into_iter()
+                .collect()
+        );
+        assert!(!snap_ids.contains(&agent_c.id));
+
+        snap_pool.close().await;
+        gate_conn.close().await.unwrap();
+
+        let (_, fresh_mappings) =
+            skilj_core::db::list_capability_delegation_snapshot(&pool, &admin.id, &bc_name)
+                .await
+                .unwrap();
+        let fresh_ids: std::collections::BTreeSet<String> =
+            fresh_mappings.into_iter().map(|m| m.role.id).collect();
+        assert_eq!(fresh_ids, [admin.id, agent_a.id].into_iter().collect());
     });
 }

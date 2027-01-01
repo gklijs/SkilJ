@@ -99,6 +99,22 @@ async fn seed_role(pool: &Pool) -> Role {
     role
 }
 
+async fn seed_superadmin(pool: &Pool) -> Role {
+    let role = Role {
+        superadmin: true,
+        ..seed_role(pool).await
+    };
+    db::update_role(pool, &role).await.unwrap();
+    role
+}
+
+fn unscoped_mapping(role: &Role, bc: &BoundedContext, level: AccessLevel) -> RoleAccessMapping {
+    RoleAccessMapping {
+        scope: None,
+        ..mapping(role, bc, level)
+    }
+}
+
 async fn seed_bounded_context(pool: &Pool) -> BoundedContext {
     let bc = BoundedContext {
         name: format!("bc_{}", generate_token_id()),
@@ -336,8 +352,18 @@ fn capability_changes_are_recorded_only_when_they_apply() {
             return;
         };
         let role = seed_role(&pool).await;
-        let actor = seed_role(&pool).await;
+        let actor = seed_superadmin(&pool).await;
         let bc = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &RoleAccessMapping {
+                delegable: BTreeSet::from(["staff".to_string()]),
+                ..unscoped_mapping(&actor, &bc, AccessLevel::Admin)
+            },
+            Some(&actor.id),
+        )
+        .await
+        .unwrap();
         db::grant_role_access_mapping_with_trail(
             &pool,
             &mapping(&role, &bc, AccessLevel::Admin),
@@ -399,7 +425,7 @@ fn a_capability_change_on_a_revoked_grant_applies_nothing_and_records_nothing() 
             return;
         };
         let role = seed_role(&pool).await;
-        let actor = seed_role(&pool).await;
+        let actor = seed_superadmin(&pool).await;
         let bc = seed_bounded_context(&pool).await;
         db::grant_role_access_mapping_with_trail(
             &pool,
@@ -628,6 +654,13 @@ fn a_private_field_grant_and_its_revoke_are_recorded_by_the_grantee() {
         let grantor = seed_role(&pool).await;
         let grantee = seed_role(&pool).await;
         let bc = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&grantor, &bc, AccessLevel::Write),
+            None,
+        )
+        .await
+        .unwrap();
         let grant = blanket_grant(&grantor, &grantee, &bc);
 
         db::grant_private_field_access_with_trail(&pool, &grant)
@@ -678,6 +711,13 @@ fn a_private_field_grant_that_cannot_be_recorded_is_not_made() {
         let grantor = seed_role(&pool).await;
         let grantee = seed_role(&pool).await;
         let bc = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&grantor, &bc, AccessLevel::Write),
+            None,
+        )
+        .await
+        .unwrap();
         let grant = blanket_grant(&grantor, &grantee, &bc);
         // The grant row and its event commit together: a second insert of
         // the same id fails on the primary key and leaves one event.
@@ -701,6 +741,13 @@ fn a_private_field_grant_for_a_missing_command_is_an_error_not_a_panic() {
         let grantor = seed_role(&pool).await;
         let grantee = seed_role(&pool).await;
         let bc = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&grantor, &bc, AccessLevel::Write),
+            None,
+        )
+        .await
+        .unwrap();
         let mut grant = blanket_grant(&grantor, &grantee, &bc);
         grant.command_id = Some("no-such-command".into());
         for result in [
@@ -838,6 +885,13 @@ fn deleting_a_bounded_context_ends_its_active_grants_in_the_trail() {
             &bc.name,
             now(),
             &deleter.id,
+        )
+        .await
+        .unwrap();
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&sharer, &bc, AccessLevel::Write),
+            None,
         )
         .await
         .unwrap();
@@ -1112,7 +1166,7 @@ fn a_raw_grant_with_a_capability_event_is_still_baselined() {
         };
         let _serial = BASELINES.lock().await;
         let role = seed_role(&pool).await;
-        let actor = seed_role(&pool).await;
+        let actor = seed_superadmin(&pool).await;
         let bc = seed_bounded_context(&pool).await;
         db::insert_role_access_mapping(&pool, &mapping(&role, &bc, AccessLevel::Write))
             .await
@@ -1716,6 +1770,2687 @@ fn concurrent_revoke_and_grant_race_never_leaves_active_mapping_on_revoked_role(
                     .await
                     .unwrap()
                     .is_empty()
+            );
+        }
+    });
+}
+
+/// Stale-decision regression for AC1 (PLAN-7): when a target mapping is
+/// revoked and replaced under another scope before the writer runs,
+/// `change_mapping_capability_with_trail` must recheck the live target row,
+/// reject with `grant_scope_mismatch`, leave the replacement mapping untouched,
+/// and write no `CapabilityGranted` trail event.
+#[test]
+fn capability_grant_rechecks_replaced_target_scope() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let admin = seed_role(&pool).await;
+        let target = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+
+        let mut admin_mapping = mapping(&admin, &bc, AccessLevel::Admin);
+        admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&admin.id))
+            .await
+            .unwrap();
+
+        let initial_target = mapping(&target, &bc, AccessLevel::Write);
+        db::grant_role_access_mapping_with_trail(&pool, &initial_target, Some(&admin.id))
+            .await
+            .unwrap();
+
+        // Replace the target grant under a different owner scope before the writer runs.
+        db::revoke_role_access_mapping_with_trail(&pool, &target.id, &bc.name, now(), &admin.id)
+            .await
+            .unwrap();
+        let replaced_target = RoleAccessMapping {
+            scope: Some("tenant-b".into()),
+            ..mapping(&target, &bc, AccessLevel::Write)
+        };
+        db::grant_role_access_mapping_with_trail(&pool, &replaced_target, Some(&admin.id))
+            .await
+            .unwrap();
+        let trail_before = trail(&pool, &target, &bc).await;
+
+        let err = db::change_mapping_capability_with_trail(
+            &pool, &target.id, &bc.name, "staff", true, &admin.id, true,
+        )
+        .await
+        .expect_err("replaced target scope must refuse capability grant");
+        assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+
+        let stored = db::get_active_role_access_mapping(&pool, &target.id, &bc.name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.scope.as_deref(), Some("tenant-b"));
+        assert!(stored.capabilities.is_empty());
+
+        let trail_after = trail(&pool, &target, &bc).await;
+        assert_eq!(trail_after.len(), trail_before.len());
+        assert!(!kinds(&trail_after).contains(&AccessEventKind::CapabilityGranted));
+    });
+}
+
+/// Stale-decision regression for AC1 revoke path (PLAN-7): when a target
+/// mapping holding `"staff"` is revoked and replaced under another scope
+/// before the writer runs, `change_mapping_capability_with_trail` must reject
+/// with `grant_scope_mismatch`, keep `"staff"` on the replacement mapping, and
+/// write no `CapabilityRevoked` trail event.
+#[test]
+fn capability_revoke_rechecks_replaced_target_scope() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let admin = seed_role(&pool).await;
+        let target = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+
+        let mut admin_mapping = mapping(&admin, &bc, AccessLevel::Admin);
+        admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&admin.id))
+            .await
+            .unwrap();
+
+        let mut initial_target = mapping(&target, &bc, AccessLevel::Write);
+        initial_target.capabilities = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &initial_target, Some(&admin.id))
+            .await
+            .unwrap();
+
+        // Replace the target grant under a different owner scope while still holding "staff".
+        db::revoke_role_access_mapping_with_trail(&pool, &target.id, &bc.name, now(), &admin.id)
+            .await
+            .unwrap();
+        let mut replaced_target = RoleAccessMapping {
+            scope: Some("tenant-b".into()),
+            ..mapping(&target, &bc, AccessLevel::Write)
+        };
+        replaced_target.capabilities = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &replaced_target, Some(&admin.id))
+            .await
+            .unwrap();
+        let trail_before = trail(&pool, &target, &bc).await;
+
+        let err = db::change_mapping_capability_with_trail(
+            &pool, &target.id, &bc.name, "staff", false, &admin.id, true,
+        )
+        .await
+        .expect_err("replaced target scope must refuse capability revoke");
+        assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+
+        let stored = db::get_active_role_access_mapping(&pool, &target.id, &bc.name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.scope.as_deref(), Some("tenant-b"));
+        assert!(stored.capabilities.contains("staff"));
+
+        let trail_after = trail(&pool, &target, &bc).await;
+        assert_eq!(trail_after.len(), trail_before.len());
+        assert!(!kinds(&trail_after).contains(&AccessEventKind::CapabilityRevoked));
+    });
+}
+
+/// Stale-decision regression for AC1 actor authority (PLAN-7): narrowing,
+/// revoking, or lowering `delegable` on the acting admin mapping before
+/// `change_mapping_capability_with_trail` runs must refuse the mutation
+/// without touching target capabilities or writing trail events.
+#[test]
+fn capability_changes_recheck_admin_authority() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+
+        // Case 1: actor scope narrowed from tenant-a to tenant-b.
+        {
+            let admin = seed_role(&pool).await;
+            let target = seed_role(&pool).await;
+            let bc = seed_bounded_context(&pool).await;
+            let mut admin_mapping = mapping(&admin, &bc, AccessLevel::Admin);
+            admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+            db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&admin.id))
+                .await
+                .unwrap();
+            db::grant_role_access_mapping_with_trail(
+                &pool,
+                &mapping(&target, &bc, AccessLevel::Write),
+                Some(&admin.id),
+            )
+            .await
+            .unwrap();
+
+            db::revoke_role_access_mapping_with_trail(&pool, &admin.id, &bc.name, now(), &admin.id)
+                .await
+                .unwrap();
+            let narrowed = RoleAccessMapping {
+                scope: Some("tenant-b".into()),
+                ..admin_mapping
+            };
+            db::grant_role_access_mapping_with_trail(&pool, &narrowed, Some(&admin.id))
+                .await
+                .unwrap();
+
+            let err = db::change_mapping_capability_with_trail(
+                &pool, &target.id, &bc.name, "staff", true, &admin.id, true,
+            )
+            .await
+            .expect_err("narrowed admin scope must refuse grant");
+            assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+            assert!(
+                db::get_active_role_access_mapping(&pool, &target.id, &bc.name)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .capabilities
+                    .is_empty()
+            );
+            assert!(!kinds(&trail(&pool, &target, &bc).await)
+                .contains(&AccessEventKind::CapabilityGranted));
+        }
+
+        // Case 2: actor mapping revoked.
+        {
+            let admin = seed_role(&pool).await;
+            let target = seed_role(&pool).await;
+            let bc = seed_bounded_context(&pool).await;
+            let mut admin_mapping = mapping(&admin, &bc, AccessLevel::Admin);
+            admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+            db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&admin.id))
+                .await
+                .unwrap();
+            db::grant_role_access_mapping_with_trail(
+                &pool,
+                &mapping(&target, &bc, AccessLevel::Write),
+                Some(&admin.id),
+            )
+            .await
+            .unwrap();
+            db::revoke_role_access_mapping_with_trail(&pool, &admin.id, &bc.name, now(), &admin.id)
+                .await
+                .unwrap();
+
+            let err = db::change_mapping_capability_with_trail(
+                &pool, &target.id, &bc.name, "staff", true, &admin.id, true,
+            )
+            .await
+            .expect_err("revoked admin mapping must refuse grant");
+            assert_eq!(err.code(), access_control::Error::GrantNotActive.code());
+            assert!(
+                db::get_active_role_access_mapping(&pool, &target.id, &bc.name)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .capabilities
+                    .is_empty()
+            );
+            assert!(!kinds(&trail(&pool, &target, &bc).await)
+                .contains(&AccessEventKind::CapabilityGranted));
+        }
+
+        // Case 3: actor's delegable set lowered before grant and revoke.
+        {
+            let admin = seed_role(&pool).await;
+            let target = seed_role(&pool).await;
+            let bc = seed_bounded_context(&pool).await;
+            let mut admin_mapping = mapping(&admin, &bc, AccessLevel::Admin);
+            admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+            db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&admin.id))
+                .await
+                .unwrap();
+            db::grant_role_access_mapping_with_trail(
+                &pool,
+                &mapping(&target, &bc, AccessLevel::Write),
+                Some(&admin.id),
+            )
+            .await
+            .unwrap();
+            db::set_mapping_delegable_with_trail(
+                &pool,
+                &admin.id,
+                &bc.name,
+                &BTreeSet::new(),
+                &admin.id,
+            )
+            .await
+            .unwrap();
+
+            let err = db::change_mapping_capability_with_trail(
+                &pool, &target.id, &bc.name, "staff", true, &admin.id, true,
+            )
+            .await
+            .expect_err("lowered delegable must refuse grant");
+            assert_eq!(
+                err.code(),
+                access_control::Error::CapabilityNotDelegable.code()
+            );
+            assert!(
+                db::get_active_role_access_mapping(&pool, &target.id, &bc.name)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .capabilities
+                    .is_empty()
+            );
+            assert!(!kinds(&trail(&pool, &target, &bc).await)
+                .contains(&AccessEventKind::CapabilityGranted));
+        }
+    });
+}
+
+/// Stale-decision regression for AC2 (PLAN-7): when a grantor's active mapping
+/// is revoked and replaced with a narrower scope before
+/// `grant_private_field_access_with_trail` runs, named event, named command,
+/// and blanket shares must all fail with `grant_scope_mismatch`, persisting no
+/// grant rows and recording no `PrivateFieldAccessGranted` trail events.
+#[test]
+fn private_field_grants_recheck_concurrent_narrowing() {
+    use skilj_core::event_store::{Command, CommandType, Event, EventType};
+    use skilj_core::shared::{Metadata, PrivateField, PrivateFieldKind, Tag, TagMapping};
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let grantor = seed_role(&pool).await;
+        let grantee = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+
+        let schema = r#"{"type":"object","properties":{"company_id":{"type":"string"},"note":{"type":"string"}}}"#;
+        let tag_mappings = vec![TagMapping {
+            key: "company".into(),
+            field: "company_id".into(),
+            blind: false,
+        }];
+        let private_fields = vec![PrivateField {
+            field: "note".into(),
+            kind: PrivateFieldKind::Own,
+            capability: None,
+            addressee_field: None,
+        }];
+        let et = EventType {
+            bounded_context: bc.clone(),
+            name: "CaseNoteAdded".into(),
+            schema: schema.into(),
+            schema_version: 1,
+            tag_mappings: tag_mappings.clone(),
+            owner_tag_key: Some("company".into()),
+            sensitive_fields: Vec::new(),
+            private_fields: private_fields.clone(),
+            blob_fields: Vec::new(),
+            external_creation_allowed: false,
+            direct_creation_allowed: true,
+            system_triggered_allowed: false,
+            system_triggered_schedule: None,
+            missed_occurrence_policy: None,
+            schedule_position: None,
+            last_fired_at: None,
+            event_read_allowed: true,
+        };
+        let ct = CommandType {
+            bounded_context: bc.clone(),
+            name: "AddCaseNote".into(),
+            schema: schema.into(),
+            schema_version: 1,
+            tag_mappings,
+            owner_tag_key: Some("company".into()),
+            sensitive_fields: Vec::new(),
+            private_fields,
+            blob_fields: Vec::new(),
+            rest_trigger_allowed: false,
+        };
+        db::upsert_event_type(&pool, &et).await.unwrap();
+        db::upsert_command_type(&pool, &ct).await.unwrap();
+
+        let payload = r#"{"company_id":"tenant-a","note":"secret"}"#;
+        let tags = vec![Tag {
+            key: "company".into(),
+            value: Some("tenant-a".into()),
+        }];
+        let cmd = Command {
+            id: generate_token_id(),
+            bounded_context: bc.clone(),
+            command_type: ct.clone(),
+            payload: payload.into(),
+            metadata: Metadata {
+                r#type: ct.name.clone(),
+                version: 1,
+                client_id: grantor.id.clone(),
+                created_at: now(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            encryption_keys: Vec::new(),
+            consistency_tags: tags.clone(),
+            consistency_query: Vec::new(),
+            consistency_boundary: None,
+        };
+        let mut tx = pool.begin().await.unwrap();
+        let seq = db::next_sequence(&mut *tx, &bc.name).await.unwrap();
+        let cmd_row_id = db::insert_command(&mut tx, &cmd, &[]).await.unwrap();
+        let ev = Event {
+            bounded_context: bc.clone(),
+            event_type: et,
+            payload: payload.into(),
+            metadata: Metadata {
+                r#type: "CaseNoteAdded".into(),
+                version: 1,
+                client_id: grantor.id.clone(),
+                created_at: now(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence: seq,
+            tags,
+            encryption_keys: Vec::new(),
+            origin: EventOrigin::CommandTriggered {
+                command: Box::new(cmd.clone()),
+            },
+        };
+        db::insert_event(&mut *tx, &ev, Some(cmd_row_id))
+            .await
+            .unwrap();
+        db::commit(tx).await.unwrap();
+
+        // Grantor starts unscoped, then is narrowed to tenant-b before the writer runs.
+        let unscoped = RoleAccessMapping {
+            scope: None,
+            ..mapping(&grantor, &bc, AccessLevel::Write)
+        };
+        db::grant_role_access_mapping_with_trail(&pool, &unscoped, Some(&grantor.id))
+            .await
+            .unwrap();
+        db::revoke_role_access_mapping_with_trail(&pool, &grantor.id, &bc.name, now(), &grantor.id)
+            .await
+            .unwrap();
+        let narrowed = RoleAccessMapping {
+            scope: Some("tenant-b".into()),
+            ..mapping(&grantor, &bc, AccessLevel::Write)
+        };
+        db::grant_role_access_mapping_with_trail(&pool, &narrowed, Some(&grantor.id))
+            .await
+            .unwrap();
+
+        let attempts = [
+            PrivateFieldGrant {
+                event_sequence: Some(ev.sequence),
+                ..blanket_grant(&grantor, &grantee, &bc)
+            },
+            PrivateFieldGrant {
+                command_id: Some(cmd.id.clone()),
+                ..blanket_grant(&grantor, &grantee, &bc)
+            },
+            PrivateFieldGrant {
+                field: Some("note".into()),
+                ..blanket_grant(&grantor, &grantee, &bc)
+            },
+            blanket_grant(&grantor, &grantee, &bc),
+        ];
+
+        for grant in &attempts {
+            let err = db::grant_private_field_access_with_trail(&pool, grant)
+                .await
+                .expect_err("narrowed grantor must refuse stale private-field share");
+            assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+            assert!(db::get_private_field_grant(&pool, &bc.name, &grant.id)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(private_field_events(&pool, &grant.id).await.is_empty());
+        }
+        assert!(db::list_private_field_grants_for_context(&pool, &bc.name)
+            .await
+            .unwrap()
+            .is_empty());
+    });
+}
+
+// ---------------------------------------------------------------------
+// Deterministic role-lock races, actor lock-mode check, deadlock tests,
+// and ignored throughput guard (skilj-335).
+// ---------------------------------------------------------------------
+
+async fn seed_owned_event_and_command(
+    pool: &Pool,
+    bc: &BoundedContext,
+    creator: &Role,
+    company: &str,
+) -> (
+    skilj_core::event_store::Event,
+    skilj_core::event_store::Command,
+) {
+    use skilj_core::event_store::{Command, CommandType, Event, EventType};
+    use skilj_core::shared::{Metadata, PrivateField, PrivateFieldKind, Tag, TagMapping};
+
+    let schema = r#"{"type":"object","properties":{"company_id":{"type":"string"},"note":{"type":"string"}}}"#;
+    let tag_mappings = vec![TagMapping {
+        key: "company".into(),
+        field: "company_id".into(),
+        blind: false,
+    }];
+    let private_fields = vec![PrivateField {
+        field: "note".into(),
+        kind: PrivateFieldKind::Own,
+        capability: None,
+        addressee_field: None,
+    }];
+    let et = EventType {
+        bounded_context: bc.clone(),
+        name: "CaseNoteAdded".into(),
+        schema: schema.into(),
+        schema_version: 1,
+        tag_mappings: tag_mappings.clone(),
+        owner_tag_key: Some("company".into()),
+        sensitive_fields: Vec::new(),
+        private_fields: private_fields.clone(),
+        blob_fields: Vec::new(),
+        external_creation_allowed: false,
+        direct_creation_allowed: true,
+        system_triggered_allowed: false,
+        system_triggered_schedule: None,
+        missed_occurrence_policy: None,
+        schedule_position: None,
+        last_fired_at: None,
+        event_read_allowed: true,
+    };
+    let ct = CommandType {
+        bounded_context: bc.clone(),
+        name: "AddCaseNote".into(),
+        schema: schema.into(),
+        schema_version: 1,
+        tag_mappings,
+        owner_tag_key: Some("company".into()),
+        sensitive_fields: Vec::new(),
+        private_fields,
+        blob_fields: Vec::new(),
+        rest_trigger_allowed: false,
+    };
+    db::upsert_event_type(pool, &et).await.unwrap();
+    db::upsert_command_type(pool, &ct).await.unwrap();
+
+    let payload = format!(r#"{{"company_id":"{company}","note":"secret"}}"#);
+    let tags = vec![Tag {
+        key: "company".into(),
+        value: Some(company.into()),
+    }];
+    let cmd = Command {
+        id: generate_token_id(),
+        bounded_context: bc.clone(),
+        command_type: ct,
+        payload: payload.clone(),
+        metadata: Metadata {
+            r#type: "AddCaseNote".into(),
+            version: 1,
+            client_id: creator.id.clone(),
+            created_at: now(),
+            correlation_id: None,
+            causation_id: None,
+        },
+        encryption_keys: Vec::new(),
+        consistency_tags: tags.clone(),
+        consistency_query: Vec::new(),
+        consistency_boundary: None,
+    };
+    let mut tx = pool.begin().await.unwrap();
+    let seq = db::next_sequence(&mut *tx, &bc.name).await.unwrap();
+    let cmd_row_id = db::insert_command(&mut tx, &cmd, &[]).await.unwrap();
+    let ev = Event {
+        bounded_context: bc.clone(),
+        event_type: et,
+        payload,
+        metadata: Metadata {
+            r#type: "CaseNoteAdded".into(),
+            version: 1,
+            client_id: creator.id.clone(),
+            created_at: now(),
+            correlation_id: None,
+            causation_id: None,
+        },
+        sequence: seq,
+        tags,
+        encryption_keys: Vec::new(),
+        origin: EventOrigin::CommandTriggered {
+            command: Box::new(cmd.clone()),
+        },
+    };
+    db::insert_event(&mut *tx, &ev, Some(cmd_row_id))
+        .await
+        .unwrap();
+    db::commit(tx).await.unwrap();
+    (ev, cmd)
+}
+
+fn scoped_mapping(
+    role: &Role,
+    bc: &BoundedContext,
+    level: AccessLevel,
+    scope: Option<&str>,
+) -> RoleAccessMapping {
+    RoleAccessMapping {
+        scope: scope.map(str::to_string),
+        ..mapping(role, bc, level)
+    }
+}
+
+#[test]
+fn capability_grant_race_rechecks_replaced_target_scope() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let admin = seed_role(&pool).await;
+        let target = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+
+        let mut admin_mapping = scoped_mapping(&admin, &bc, AccessLevel::Admin, Some("tenant-a"));
+        admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&admin.id))
+            .await
+            .unwrap();
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &scoped_mapping(&target, &bc, AccessLevel::Write, Some("tenant-a")),
+            Some(&admin.id),
+        )
+        .await
+        .unwrap();
+
+        let (blocker_pool, _) = single_connection_pool(&pool).await;
+        let (writer_pool, writer_pid) = single_connection_pool(&pool).await;
+        let mut blocker_tx = blocker_pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
+            .bind(&target.id)
+            .fetch_one(&mut *blocker_tx)
+            .await
+            .unwrap();
+
+        let (target_id, bc_name, admin_id) = (target.id.clone(), bc.name.clone(), admin.id.clone());
+        let writer = tokio::spawn(async move {
+            db::change_mapping_capability_checked_with_trail(
+                &writer_pool,
+                &target_id,
+                &bc_name,
+                "staff",
+                true,
+                &admin_id,
+                true,
+            )
+            .await
+        });
+
+        wait_until_pid_blocked_on_lock(&pool, writer_pid, "%FROM roles WHERE id = ANY%").await;
+
+        assert!(db::revoke_active_role_access_mapping(
+            &mut *blocker_tx,
+            &target.id,
+            &bc.name,
+            now()
+        )
+        .await
+        .unwrap());
+        db::insert_role_access_mapping(
+            &mut *blocker_tx,
+            &scoped_mapping(&target, &bc, AccessLevel::Write, Some("tenant-b")),
+        )
+        .await
+        .unwrap();
+        db::commit(blocker_tx).await.unwrap();
+
+        let err = writer
+            .await
+            .unwrap()
+            .expect_err("writer blocked on role lock must recheck replaced target scope");
+        assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+
+        let stored = db::get_active_role_access_mapping(&pool, &target.id, &bc.name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.scope.as_deref(), Some("tenant-b"));
+        assert!(stored.capabilities.is_empty());
+        assert!(
+            !kinds(&trail(&pool, &target, &bc).await).contains(&AccessEventKind::CapabilityGranted)
+        );
+    });
+}
+
+#[test]
+fn capability_revoke_race_rechecks_replaced_target_scope() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let admin = seed_role(&pool).await;
+        let target = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+
+        let mut admin_mapping = scoped_mapping(&admin, &bc, AccessLevel::Admin, Some("tenant-a"));
+        admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&admin.id))
+            .await
+            .unwrap();
+        let mut initial_target = scoped_mapping(&target, &bc, AccessLevel::Write, Some("tenant-a"));
+        initial_target.capabilities = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &initial_target, Some(&admin.id))
+            .await
+            .unwrap();
+
+        let (blocker_pool, _) = single_connection_pool(&pool).await;
+        let (writer_pool, writer_pid) = single_connection_pool(&pool).await;
+        let mut blocker_tx = blocker_pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
+            .bind(&target.id)
+            .fetch_one(&mut *blocker_tx)
+            .await
+            .unwrap();
+
+        let (target_id, bc_name, admin_id) = (target.id.clone(), bc.name.clone(), admin.id.clone());
+        let writer = tokio::spawn(async move {
+            db::change_mapping_capability_checked_with_trail(
+                &writer_pool,
+                &target_id,
+                &bc_name,
+                "staff",
+                false,
+                &admin_id,
+                true,
+            )
+            .await
+        });
+
+        wait_until_pid_blocked_on_lock(&pool, writer_pid, "%FROM roles WHERE id = ANY%").await;
+
+        assert!(db::revoke_active_role_access_mapping(
+            &mut *blocker_tx,
+            &target.id,
+            &bc.name,
+            now()
+        )
+        .await
+        .unwrap());
+        let mut replaced = scoped_mapping(&target, &bc, AccessLevel::Write, Some("tenant-b"));
+        replaced.capabilities = BTreeSet::from(["staff".to_string()]);
+        db::insert_role_access_mapping(&mut *blocker_tx, &replaced)
+            .await
+            .unwrap();
+        db::commit(blocker_tx).await.unwrap();
+
+        let err = writer
+            .await
+            .unwrap()
+            .expect_err("revoke blocked on role lock must recheck replaced target scope");
+        assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+
+        let stored = db::get_active_role_access_mapping(&pool, &target.id, &bc.name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.scope.as_deref(), Some("tenant-b"));
+        assert!(stored.capabilities.contains("staff"));
+        assert!(
+            !kinds(&trail(&pool, &target, &bc).await).contains(&AccessEventKind::CapabilityRevoked)
+        );
+    });
+}
+
+#[test]
+fn capability_race_rechecks_narrowed_admin_authority() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let admin = seed_role(&pool).await;
+        let target = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+
+        let mut admin_mapping = scoped_mapping(&admin, &bc, AccessLevel::Admin, Some("tenant-a"));
+        admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&admin.id))
+            .await
+            .unwrap();
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &scoped_mapping(&target, &bc, AccessLevel::Write, Some("tenant-a")),
+            Some(&admin.id),
+        )
+        .await
+        .unwrap();
+
+        let (blocker_pool, _) = single_connection_pool(&pool).await;
+        let (writer_pool, writer_pid) = single_connection_pool(&pool).await;
+        let mut blocker_tx = blocker_pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
+            .bind(&admin.id)
+            .fetch_one(&mut *blocker_tx)
+            .await
+            .unwrap();
+
+        let (target_id, bc_name, admin_id) = (target.id.clone(), bc.name.clone(), admin.id.clone());
+        let writer = tokio::spawn(async move {
+            db::change_mapping_capability_checked_with_trail(
+                &writer_pool,
+                &target_id,
+                &bc_name,
+                "staff",
+                true,
+                &admin_id,
+                true,
+            )
+            .await
+        });
+
+        wait_until_pid_blocked_on_lock(&pool, writer_pid, "%FROM roles WHERE id = ANY%").await;
+
+        assert!(db::revoke_active_role_access_mapping(
+            &mut *blocker_tx,
+            &admin.id,
+            &bc.name,
+            now()
+        )
+        .await
+        .unwrap());
+        let mut narrowed = scoped_mapping(&admin, &bc, AccessLevel::Admin, Some("tenant-b"));
+        narrowed.delegable = BTreeSet::from(["staff".to_string()]);
+        db::insert_role_access_mapping(&mut *blocker_tx, &narrowed)
+            .await
+            .unwrap();
+        db::commit(blocker_tx).await.unwrap();
+
+        let err = writer
+            .await
+            .unwrap()
+            .expect_err("writer blocked on admin role lock must recheck narrowed authority");
+        assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+        assert!(
+            db::get_active_role_access_mapping(&pool, &target.id, &bc.name)
+                .await
+                .unwrap()
+                .unwrap()
+                .capabilities
+                .is_empty()
+        );
+        assert!(
+            !kinds(&trail(&pool, &target, &bc).await).contains(&AccessEventKind::CapabilityGranted)
+        );
+    });
+}
+
+/// Polls PostgreSQL's `pg_blocking_pids` over a dedicated `observer` pool so
+/// tests both verify the exact blocking backend PID (CONC-12) and never starve
+/// behind parallel trail writers competing for the shared test pool (CONC-13).
+async fn wait_until_pid_blocked_by(
+    observer: &Pool,
+    blocker_pid: i32,
+    blocked_pid: i32,
+    label: &str,
+) {
+    for attempt in 0.. {
+        let (is_blocked,): (bool,) = sqlx::query_as("SELECT $1 = ANY(pg_blocking_pids($2))")
+            .bind(blocker_pid)
+            .bind(blocked_pid)
+            .fetch_one(observer)
+            .await
+            .unwrap();
+        if is_blocked {
+            return;
+        }
+        assert!(
+            attempt < 1500,
+            "{label}: backend {blocked_pid} was not blocked by pid {blocker_pid}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// Transitive variant of [`wait_until_pid_blocked_by`] for shared `admin.sequence`
+/// contention where an unrelated parallel trail writer may queue behind
+/// `blocker_pid` ahead of `blocked_pid` (CODE-21 / CONC-15). Mapping and type
+/// lock checks continue to use direct [`wait_until_pid_blocked_by`] (CONC-12).
+async fn wait_until_pid_transitively_blocked_by(
+    observer: &Pool,
+    blocker_pid: i32,
+    blocked_pid: i32,
+    label: &str,
+) {
+    for attempt in 0.. {
+        let (is_blocked,): (bool,) = sqlx::query_as(
+            "WITH RECURSIVE blockers(pid, depth) AS ( \
+                 SELECT unnest(pg_blocking_pids($2)), 1 \
+                 UNION \
+                 SELECT unnest(pg_blocking_pids(b.pid)), b.depth + 1 \
+                 FROM blockers b \
+                 WHERE b.depth < 16 \
+             ) \
+             SELECT $1 = ANY(SELECT pid FROM blockers)",
+        )
+        .bind(blocker_pid)
+        .bind(blocked_pid)
+        .fetch_one(observer)
+        .await
+        .unwrap();
+        if is_blocked {
+            return;
+        }
+        assert!(
+            attempt < 1500,
+            "{label}: backend {blocked_pid} was not transitively blocked by pid {blocker_pid}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// Regression for CONC-1: concurrent `grantCapability` calls by the same
+/// admin targeting distinct roles lock the actor mapping `FOR SHARE OF m`
+/// (not `FOR UPDATE OF m`), so a second delegation completes even while the
+/// first holds `FOR SHARE OF m` on the actor row and waits on its target row.
+#[test]
+fn same_admin_capability_grants_do_not_block_on_actor_mapping() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let superadmin = seed_superadmin(&pool).await;
+        let mut roles = vec![
+            seed_role(&pool).await,
+            seed_role(&pool).await,
+            seed_role(&pool).await,
+        ];
+        roles.sort_by(|a, b| a.id.cmp(&b.id));
+        let target_2 = roles.pop().unwrap();
+        let target_1 = roles.pop().unwrap();
+        let admin = roles.pop().unwrap();
+        assert!(admin.id < target_1.id && admin.id < target_2.id);
+
+        let bc = seed_bounded_context(&pool).await;
+        let mut admin_mapping = scoped_mapping(&admin, &bc, AccessLevel::Admin, Some("tenant-a"));
+        admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&admin.id))
+            .await
+            .unwrap();
+        for target in [&target_1, &target_2] {
+            db::grant_role_access_mapping_with_trail(
+                &pool,
+                &scoped_mapping(target, &bc, AccessLevel::Write, Some("tenant-a")),
+                Some(&admin.id),
+            )
+            .await
+            .unwrap();
+        }
+
+        let (observer_pool, _) = single_connection_pool(&pool).await;
+        let (blocker_pool, blocker_pid) = single_connection_pool(&pool).await;
+        let (writer_1_pool, writer_1_pid) = single_connection_pool(&pool).await;
+        let mut blocker_tx = blocker_pool.begin().await.unwrap();
+        sqlx::query(
+            "SELECT role_id FROM role_access_mappings \
+             WHERE role_id = $1 AND bounded_context = $2 AND status = 'active' FOR UPDATE",
+        )
+        .bind(&target_1.id)
+        .bind(&bc.name)
+        .fetch_one(&mut *blocker_tx)
+        .await
+        .unwrap();
+
+        let (t1_id, bc1, a1) = (target_1.id.clone(), bc.name.clone(), admin.id.clone());
+        let writer_1 = tokio::spawn(async move {
+            let res = db::change_mapping_capability_checked_with_trail(
+                &writer_1_pool,
+                &t1_id,
+                &bc1,
+                "staff",
+                true,
+                &a1,
+                true,
+            )
+            .await;
+            writer_1_pool.close().await;
+            res
+        });
+
+        // Writer 1 already holds FOR SHARE OF m on admin (smaller id) and is blocked on target_1.
+        wait_until_pid_blocked_by(
+            &observer_pool,
+            blocker_pid,
+            writer_1_pid,
+            "writer_1 waiting on target_1 row lock",
+        )
+        .await;
+
+        // Writer 2 shares the same admin and targets target_2; it must complete immediately.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            db::change_mapping_capability_checked_with_trail(
+                &pool,
+                &target_2.id,
+                &bc.name,
+                "staff",
+                true,
+                &admin.id,
+                true,
+            ),
+        )
+        .await
+        .expect("second delegation by same admin blocked on actor mapping row")
+        .unwrap();
+
+        // Revert-sensitivity check (CODE-15 / CONC-12): while writer_1 is still waiting on
+        // target_1, it must hold `FOR SHARE OF m` on admin's active mapping row so
+        // `writer_1_pid` specifically appears in `pg_blocking_pids(delegable_pid)`.
+        let (delegable_pool, delegable_pid) = single_connection_pool(&pool).await;
+        let (del_admin_id, del_bc, del_root_id) =
+            (admin.id.clone(), bc.name.clone(), superadmin.id.clone());
+        let delegable_task = tokio::spawn(async move {
+            let next = BTreeSet::from(["staff".to_string(), "extra".to_string()]);
+            let res = db::set_mapping_delegable_with_trail(
+                &delegable_pool,
+                &del_admin_id,
+                &del_bc,
+                &next,
+                &del_root_id,
+            )
+            .await;
+            delegable_pool.close().await;
+            res
+        });
+        wait_until_pid_blocked_by(
+            &observer_pool,
+            writer_1_pid,
+            delegable_pid,
+            "set_mapping_delegable_with_trail waiting on admin's FOR SHARE OF m lock",
+        )
+        .await;
+
+        db::commit(blocker_tx).await.unwrap();
+        blocker_pool.close().await;
+        observer_pool.close().await;
+        writer_1.await.unwrap().unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(10), delegable_task)
+                .await
+                .expect("delegable update must finish after writer_1 commits")
+                .unwrap()
+                .unwrap()
+        );
+
+        for target in [&target_1, &target_2] {
+            let stored = db::get_active_role_access_mapping(&pool, &target.id, &bc.name)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(stored.capabilities.contains("staff"));
+            assert!(kinds(&trail(&pool, target, &bc).await)
+                .contains(&AccessEventKind::CapabilityGranted));
+        }
+    });
+}
+
+#[test]
+fn private_field_grant_race_rechecks_narrowed_grantor() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let grantor = seed_role(&pool).await;
+        let grantee = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+        let (ev, cmd) = seed_owned_event_and_command(&pool, &bc, &grantor, "tenant-a").await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&grantor, &bc, AccessLevel::Write),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let (blocker_pool, _) = single_connection_pool(&pool).await;
+        let (writer_pool, writer_pid) = single_connection_pool(&pool).await;
+        let mut blocker_tx = blocker_pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
+            .bind(&grantor.id)
+            .fetch_one(&mut *blocker_tx)
+            .await
+            .unwrap();
+
+        let grant = PrivateFieldGrant {
+            event_sequence: Some(ev.sequence),
+            field: Some("note".into()),
+            ..blanket_grant(&grantor, &grantee, &bc)
+        };
+        let grant_id = grant.id.clone();
+        let writer = tokio::spawn(async move {
+            db::grant_private_field_access_with_trail(&writer_pool, &grant).await
+        });
+
+        wait_until_pid_blocked_on_lock(&pool, writer_pid, "%FROM roles WHERE id = ANY%").await;
+
+        assert!(db::revoke_active_role_access_mapping(
+            &mut *blocker_tx,
+            &grantor.id,
+            &bc.name,
+            now()
+        )
+        .await
+        .unwrap());
+        db::insert_role_access_mapping(
+            &mut *blocker_tx,
+            &scoped_mapping(&grantor, &bc, AccessLevel::Write, Some("tenant-b")),
+        )
+        .await
+        .unwrap();
+        db::commit(blocker_tx).await.unwrap();
+
+        let err = writer
+            .await
+            .unwrap()
+            .expect_err("private-field writer must recheck grantor scope after role lock");
+        assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+        assert!(db::get_private_field_grant(&pool, &bc.name, &grant_id)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(private_field_events(&pool, &grant_id).await.is_empty());
+
+        for extra in [
+            PrivateFieldGrant {
+                command_id: Some(cmd.id.clone()),
+                field: Some("note".into()),
+                ..blanket_grant(&grantor, &grantee, &bc)
+            },
+            blanket_grant(&grantor, &grantee, &bc),
+        ] {
+            let err = db::grant_private_field_access_with_trail(&pool, &extra)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+            assert!(private_field_events(&pool, &extra.id).await.is_empty());
+        }
+    });
+}
+
+fn assert_expected_concurrent_capability_error(err: &skilj_core::Error, round: usize, label: &str) {
+    assert!(
+        matches!(
+            err,
+            skilj_core::Error::AccessControl(
+                access_control::Error::GrantNotActive | access_control::Error::RoleNotActive
+            )
+        ),
+        "round {round} {label} failed with unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn capability_writes_do_not_deadlock_with_revoke_or_delete_context() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let superadmin = seed_superadmin(&pool).await;
+
+        // Pair A: capability grant/revoke concurrently with `revoke_role_and_mappings`.
+        for round in 0..16 {
+            let bc = seed_bounded_context(&pool).await;
+            let admin = seed_role(&pool).await;
+            let target = seed_role(&pool).await;
+            let mut admin_mapping = unscoped_mapping(&admin, &bc, AccessLevel::Admin);
+            admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+            db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&superadmin.id))
+                .await
+                .unwrap();
+            db::grant_role_access_mapping_with_trail(
+                &pool,
+                &scoped_mapping(&target, &bc, AccessLevel::Write, Some("tenant-a")),
+                Some(&superadmin.id),
+            )
+            .await
+            .unwrap();
+
+            let (p1, p2) = (pool.clone(), pool.clone());
+            let bc1 = bc.name.clone();
+            let (admin_id, target_role, root_id) =
+                (admin.id.clone(), target.clone(), superadmin.id.clone());
+            let cap_task = tokio::spawn(async move {
+                for i in 0..6 {
+                    let res = db::change_mapping_capability_with_trail(
+                        &p1,
+                        &target_role.id,
+                        &bc1,
+                        "staff",
+                        i % 2 == 0,
+                        &admin_id,
+                        true,
+                    )
+                    .await;
+                    if let Err(err) = res {
+                        assert_expected_concurrent_capability_error(
+                            &err,
+                            round,
+                            "capability_vs_revoke",
+                        );
+                    }
+                }
+            });
+            let revoke_role = if round % 2 == 0 { target } else { admin };
+            let revoked_id = revoke_role.id.clone();
+            let revoke_task = tokio::spawn(async move {
+                let revoked = Role {
+                    status: RoleStatus::Revoked,
+                    revoked_at: Some(now()),
+                    ..revoke_role
+                };
+                db::revoke_role_and_mappings(&p2, &revoked, &root_id)
+                    .await
+                    .unwrap_or_else(|err| {
+                        panic!("round {round} revoke_role_and_mappings failed: {err:?}")
+                    });
+            });
+
+            cap_task.await.unwrap();
+            revoke_task.await.unwrap();
+
+            assert_eq!(
+                db::get_role(&pool, &revoked_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                RoleStatus::Revoked
+            );
+            assert!(
+                db::get_active_role_access_mapping(&pool, &revoked_id, &bc.name)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        // Pair B: capability grant/revoke concurrently with `hard_delete_bounded_context_with_trail`.
+        // `revoke_role_and_mappings` and `hard_delete_bounded_context_with_trail` are not run
+        // together because that pre-existing pair locks `roles` and `role_access_mappings`
+        // in opposite orders (tracked separately outside skilj-335).
+        for round in 0..16 {
+            let bc = seed_bounded_context(&pool).await;
+            let admin = seed_role(&pool).await;
+            let target = seed_role(&pool).await;
+            let mut admin_mapping = unscoped_mapping(&admin, &bc, AccessLevel::Admin);
+            admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+            db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&superadmin.id))
+                .await
+                .unwrap();
+            db::grant_role_access_mapping_with_trail(
+                &pool,
+                &scoped_mapping(&target, &bc, AccessLevel::Write, Some("tenant-a")),
+                Some(&superadmin.id),
+            )
+            .await
+            .unwrap();
+
+            let (p1, p2) = (pool.clone(), pool.clone());
+            let (bc1, bc2) = (bc.name.clone(), bc.name.clone());
+            let (admin_id, target_id, root_id) =
+                (admin.id.clone(), target.id.clone(), superadmin.id.clone());
+            let cap_task = tokio::spawn(async move {
+                for i in 0..6 {
+                    let res = db::change_mapping_capability_with_trail(
+                        &p1,
+                        &target_id,
+                        &bc1,
+                        "staff",
+                        i % 2 == 0,
+                        &admin_id,
+                        true,
+                    )
+                    .await;
+                    if let Err(err) = res {
+                        assert_expected_concurrent_capability_error(
+                            &err,
+                            round,
+                            "capability_vs_delete",
+                        );
+                    }
+                }
+            });
+            let del_task = tokio::spawn(async move {
+                db::hard_delete_bounded_context_with_trail(&p2, &bc2, &root_id)
+                    .await
+                    .unwrap_or_else(|err| {
+                        panic!(
+                            "round {round} hard_delete_bounded_context_with_trail failed: {err:?}"
+                        )
+                    });
+            });
+
+            cap_task.await.unwrap();
+            del_task.await.unwrap();
+
+            assert!(db::get_bounded_context(&pool, &bc.name)
+                .await
+                .unwrap()
+                .is_none());
+        }
+    });
+}
+
+/// Representative throughput guard for PLAN-6 (run explicitly with `--ignored --nocapture`).
+#[test]
+#[ignore = "throughput guard benchmark; run explicitly with --ignored --nocapture"]
+fn scoped_access_throughput_guard() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let bc = seed_bounded_context(&pool).await;
+        let admin = seed_role(&pool).await;
+        let grantor = seed_role(&pool).await;
+        let mut admin_mapping = scoped_mapping(&admin, &bc, AccessLevel::Admin, Some("tenant-0"));
+        admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, None)
+            .await
+            .unwrap();
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &scoped_mapping(&grantor, &bc, AccessLevel::Write, Some("tenant-0")),
+            None,
+        )
+        .await
+        .unwrap();
+        let (ev, large_cmd) = seed_owned_event_and_command(&pool, &bc, &grantor, "tenant-0").await;
+        // Inflate BOTH the named event's payload and the originating/named
+        // command's payload to ~256 KiB (CONC-10 / CONC-16) so sharing Own-only
+        // fields exercises conditional payload elision without transferring
+        // either large payload under role, mapping, and type locks.
+        let large_payload = format!(
+            r#"{{"company_id":"tenant-0","note":"secret","blob":"{}"}}"#,
+            "x".repeat(256 * 1024)
+        );
+        let schema_ident = format!("\"bc_{}\"", bc.name);
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema_ident}.commands SET payload = $1 WHERE external_id = $2"
+        )))
+        .bind(&large_payload)
+        .bind(&large_cmd.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema_ident}.events SET payload = $1 WHERE sequence = $2"
+        )))
+        .bind(&large_payload)
+        .bind(ev.sequence)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut same_scope_targets = Vec::new();
+        for i in 0..60 {
+            let role = seed_role(&pool).await;
+            let scope = format!("tenant-{}", i % 3);
+            db::grant_role_access_mapping_with_trail(
+                &pool,
+                &scoped_mapping(&role, &bc, AccessLevel::Write, Some(&scope)),
+                None,
+            )
+            .await
+            .unwrap();
+            if i % 3 == 0 {
+                same_scope_targets.push(role);
+            }
+        }
+
+        let start_cap = std::time::Instant::now();
+        let mut cap_tasks = Vec::new();
+        for target in &same_scope_targets {
+            let (p, bc_name, admin_id, target_id) = (
+                pool.clone(),
+                bc.name.clone(),
+                admin.id.clone(),
+                target.id.clone(),
+            );
+            cap_tasks.push(tokio::spawn(async move {
+                db::change_mapping_capability_checked_with_trail(
+                    &p, &target_id, &bc_name, "staff", true, &admin_id, true,
+                )
+                .await
+                .unwrap();
+            }));
+        }
+        for task in cap_tasks {
+            task.await.unwrap();
+        }
+        let cap_elapsed = start_cap.elapsed();
+
+        let start_share = std::time::Instant::now();
+        let mut share_tasks = Vec::new();
+        for target in &same_scope_targets {
+            let (p, g) = (
+                pool.clone(),
+                PrivateFieldGrant {
+                    event_sequence: Some(ev.sequence),
+                    field: Some("note".into()),
+                    ..blanket_grant(&grantor, target, &bc)
+                },
+            );
+            share_tasks.push(tokio::spawn(async move {
+                db::grant_private_field_access_with_trail(&p, &g)
+                    .await
+                    .unwrap();
+            }));
+            let (p2, g2) = (
+                pool.clone(),
+                PrivateFieldGrant {
+                    command_id: Some(large_cmd.id.clone()),
+                    field: Some("note".into()),
+                    ..blanket_grant(&grantor, target, &bc)
+                },
+            );
+            share_tasks.push(tokio::spawn(async move {
+                db::grant_private_field_access_with_trail(&p2, &g2)
+                    .await
+                    .unwrap();
+            }));
+        }
+        for task in share_tasks {
+            task.await.unwrap();
+        }
+        let share_elapsed = start_share.elapsed();
+
+        let start_list = std::time::Instant::now();
+        let mut list_tasks = Vec::new();
+        for _ in 0..20 {
+            let (p, bc_name, admin_id, grantor_id) = (
+                pool.clone(),
+                bc.name.clone(),
+                admin.id.clone(),
+                grantor.id.clone(),
+            );
+            list_tasks.push(tokio::spawn(async move {
+                let (_, del_mappings) =
+                    db::list_capability_delegation_snapshot(&p, &admin_id, &bc_name)
+                        .await
+                        .unwrap();
+                assert_eq!(del_mappings.len(), 22);
+                let pf = db::list_private_field_grants_snapshot(&p, &grantor_id, &bc_name, None)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(pf.len(), 40);
+            }));
+        }
+        for task in list_tasks {
+            task.await.unwrap();
+        }
+        let list_elapsed = start_list.elapsed();
+
+        let start_render = std::time::Instant::now();
+        let mut render_tasks = Vec::new();
+        for target in &same_scope_targets {
+            let (p, bc_name, grantee) = (pool.clone(), bc.name.clone(), target.clone());
+            render_tasks.push(tokio::spawn(async move {
+                let grants =
+                    db::list_active_private_field_grants_for_grantee(&p, &bc_name, &grantee)
+                        .await
+                        .unwrap();
+                assert_eq!(grants.len(), 2);
+                let mappings = db::list_role_access_mappings(&p).await.unwrap();
+                assert!(!mappings.is_empty());
+            }));
+        }
+        for task in render_tasks {
+            task.await.unwrap();
+        }
+        let render_elapsed = start_render.elapsed();
+
+        println!(
+            "scoped_access_throughput_guard: caps={} in {:?}, shares={} in {:?}, listings=40 in {:?}, render_and_mappings={} in {:?}",
+            same_scope_targets.len(),
+            cap_elapsed,
+            same_scope_targets.len() * 2,
+            share_elapsed,
+            list_elapsed,
+            same_scope_targets.len() * 2,
+            render_elapsed
+        );
+    });
+}
+
+/// Regression for CODE-4: missing or concurrently deleted bounded contexts
+/// map `RowNotFound` from `lock_context_generation` to domain errors instead
+/// of `Error::Database(RowNotFound)`, while preserving `require_active_superadmin`
+/// checks on the `!via_admin` path and `Ok(false)` on the bool API for an
+/// active superadmin.
+#[test]
+fn missing_or_deleted_context_maps_to_domain_errors_on_capability_and_private_field_writes() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let superadmin = seed_superadmin(&pool).await;
+        let admin = seed_role(&pool).await;
+        let grantee = seed_role(&pool).await;
+
+        let bc = seed_bounded_context(&pool).await;
+        db::hard_delete_bounded_context_with_trail(&pool, &bc.name, &superadmin.id)
+            .await
+            .unwrap();
+
+        let err = db::change_mapping_capability_checked_with_trail(
+            &pool,
+            &grantee.id,
+            &bc.name,
+            "staff",
+            true,
+            &admin.id,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            skilj_core::Error::AccessControl(access_control::Error::GrantNotActive)
+        ));
+
+        let err = db::change_mapping_capability_with_trail(
+            &pool,
+            &grantee.id,
+            &bc.name,
+            "staff",
+            true,
+            &admin.id,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            skilj_core::Error::AccessControl(access_control::Error::NotSuperadmin)
+        ));
+
+        let missing_actor = generate_token_id();
+        let err = db::change_mapping_capability_with_trail(
+            &pool,
+            &grantee.id,
+            &bc.name,
+            "staff",
+            true,
+            &missing_actor,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            skilj_core::Error::AccessControl(access_control::Error::RoleNotActive)
+        ));
+
+        assert!(!db::change_mapping_capability_with_trail(
+            &pool,
+            &grantee.id,
+            &bc.name,
+            "staff",
+            true,
+            &superadmin.id,
+            false,
+        )
+        .await
+        .unwrap());
+
+        let err = db::change_mapping_capability_checked_with_trail(
+            &pool,
+            &grantee.id,
+            &bc.name,
+            "staff",
+            true,
+            &superadmin.id,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            skilj_core::Error::AccessControl(access_control::Error::GrantNotActive)
+        ));
+
+        let grant = blanket_grant(&admin, &grantee, &bc);
+        let err = db::grant_private_field_access_with_trail(&pool, &grant)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            skilj_core::Error::AccessControl(access_control::Error::GrantNotActive)
+        ));
+
+        // CONC-4: when the context is absent on the `!via_admin` path, we must
+        // lock only the actor role and must not block on the target role row.
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM roles WHERE id = $1 FOR UPDATE")
+            .bind(&grantee.id)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        let bool_res = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            db::change_mapping_capability_with_trail(
+                &pool,
+                &grantee.id,
+                &bc.name,
+                "staff",
+                true,
+                &superadmin.id,
+                false,
+            ),
+        )
+        .await
+        .expect("missing context !via_admin bool API must not wait on target role lock")
+        .unwrap();
+        assert!(!bool_res);
+
+        let checked_err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            db::change_mapping_capability_checked_with_trail(
+                &pool,
+                &grantee.id,
+                &bc.name,
+                "staff",
+                true,
+                &superadmin.id,
+                false,
+            ),
+        )
+        .await
+        .expect("missing context !via_admin checked API must not wait on target role lock")
+        .unwrap_err();
+        assert!(matches!(
+            checked_err,
+            skilj_core::Error::AccessControl(access_control::Error::GrantNotActive)
+        ));
+        blocker.rollback().await.unwrap();
+    });
+}
+
+/// CONC-2: `list_private_field_grants_snapshot` locks `{schema}.private_field_grants`
+/// and `{schema}.commands` in `ACCESS SHARE` mode before touching `public.roles`
+/// or `public.role_access_mappings`, so a concurrent `hard_delete_bounded_context_with_trail`
+/// (`DROP SCHEMA ... CASCADE`) cannot deadlock (`40P01`) with it (§251).
+#[test]
+fn private_field_grant_listing_does_not_deadlock_with_delete_context() {
+    runtime().block_on(async {
+        use sqlx::Connection as _;
+
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let superadmin = seed_superadmin(&pool).await;
+        let admin = seed_role(&pool).await;
+        let grantor = seed_role(&pool).await;
+        let grantee = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&admin, &bc, AccessLevel::Admin),
+            Some(&superadmin.id),
+        )
+        .await
+        .unwrap();
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&grantor, &bc, AccessLevel::Write),
+            Some(&superadmin.id),
+        )
+        .await
+        .unwrap();
+        let grant_1 = blanket_grant(&grantor, &grantee, &bc);
+        db::grant_private_field_access_with_trail(&pool, &grant_1)
+            .await
+            .unwrap();
+
+        let lock_key: i64 = 0x3350_0001;
+        let opts = (*pool.connect_options()).clone();
+        let list_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .connect_with(opts.clone())
+            .await
+            .unwrap();
+        let mut gate_conn = sqlx::PgConnection::connect_with(&opts).await.unwrap();
+
+        sqlx::query(
+            "CREATE FUNCTION pg_temp.pause_on_second_stmt(lock_key bigint) \
+             RETURNS boolean LANGUAGE plpgsql AS $$ \
+             BEGIN \
+               IF coalesce(current_setting('skilj_test.first_stmt', true), '') = '' THEN \
+                 PERFORM set_config('skilj_test.first_stmt', statement_timestamp()::text, true); \
+                 PERFORM pg_sleep(0.005); \
+                 RETURN true; \
+               END IF; \
+               IF current_setting('skilj_test.first_stmt', true) <> statement_timestamp()::text THEN \
+                 PERFORM pg_advisory_xact_lock_shared(lock_key); \
+               END IF; \
+               RETURN true; \
+             END $$",
+        )
+        .execute(&list_pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TEMP VIEW pg_temp.roles AS \
+             SELECT * FROM public.roles WHERE pg_temp.pause_on_second_stmt({lock_key})"
+        )))
+        .execute(&list_pool)
+        .await
+        .unwrap();
+
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(lock_key)
+            .execute(&mut gate_conn)
+            .await
+            .unwrap();
+
+        let list_task = {
+            let list_pool = list_pool.clone();
+            let admin_id = admin.id.clone();
+            let bc_name = bc.name.clone();
+            let grantor_id = grantor.id.clone();
+            tokio::spawn(async move {
+                db::list_private_field_grants_snapshot(
+                    &list_pool,
+                    &admin_id,
+                    &bc_name,
+                    Some(&grantor_id),
+                )
+                .await
+            })
+        };
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let waiting: Option<(i32,)> = sqlx::query_as(
+                "SELECT pid FROM pg_locks \
+                 WHERE locktype = 'advisory' \
+                   AND objsubid = 1 \
+                   AND ((classid::bigint << 32) | objid::bigint) = $1 \
+                   AND NOT granted \
+                 LIMIT 1",
+            )
+            .bind(lock_key)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if waiting.is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+                    .bind(lock_key)
+                    .execute(&mut gate_conn)
+                    .await;
+                panic!("list_private_field_grants_snapshot did not pause at get_role_on");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let delete_task = {
+            let pool = pool.clone();
+            let bc_name = bc.name.clone();
+            let superadmin_id = superadmin.id.clone();
+            tokio::spawn(async move {
+                db::hard_delete_bounded_context_with_trail(&pool, &bc_name, &superadmin_id).await
+            })
+        };
+
+        let schema_name = format!("bc_{}", bc.name);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let waiting: Option<(i32,)> = sqlx::query_as(
+                "SELECT l.pid \
+                 FROM pg_locks l \
+                 JOIN pg_class c ON c.oid = l.relation \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 \
+                   AND c.relname IN ('private_field_grants', 'commands') \
+                   AND l.mode = 'AccessExclusiveLock' \
+                   AND NOT l.granted \
+                 LIMIT 1",
+            )
+            .bind(&schema_name)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if waiting.is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let waits: Vec<(i32, String)> = sqlx::query_as(
+                    "SELECT l.pid, \
+                            format('%s %s.%s %s', l.locktype, \
+                                   coalesce(n.nspname, '-'), coalesce(c.relname, '-'), l.mode) \
+                     FROM pg_locks l \
+                     LEFT JOIN pg_class c ON c.oid = l.relation \
+                     LEFT JOIN pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE NOT l.granted",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+                    .bind(lock_key)
+                    .execute(&mut gate_conn)
+                    .await;
+                panic!(
+                    "hard_delete_bounded_context_with_trail did not block on {schema_name}.(private_field_grants|commands); waits={waits:?}"
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(lock_key)
+            .execute(&mut gate_conn)
+            .await
+            .unwrap();
+
+        let (list_res, delete_res) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            tokio::join!(list_task, delete_task)
+        })
+        .await
+        .expect("listing and context deletion must finish without deadlock");
+
+        let listed = list_res
+            .unwrap()
+            .expect("in-flight listing must succeed without 40P01")
+            .unwrap();
+        assert_eq!(
+            listed.into_iter().map(|g| g.id).collect::<Vec<_>>(),
+            vec![grant_1.id]
+        );
+        delete_res
+            .unwrap()
+            .expect("context deletion must succeed without 40P01");
+
+        let post_err = db::list_private_field_grants_snapshot(
+            &pool,
+            &admin.id,
+            &bc.name,
+            Some(&grantor.id),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            post_err,
+            skilj_core::Error::AccessControl(access_control::Error::GrantNotActive)
+        ));
+
+        list_pool.close().await;
+        gate_conn.close().await.unwrap();
+
+        // Reverse interleaving (`CODE-8` / `CONC-2` / `CLAUDE-1`): deletion
+        // takes `SHARE ROW EXCLUSIVE` on `private_field_grants` (schema.rs:3135)
+        // and `ACCESS EXCLUSIVE` on `commands` (the first table `DROP SCHEMA ...
+        // CASCADE` locks in OID order) BEFORE `list_private_field_grants_snapshot`
+        // starts. Because listing locks `commands` before `private_field_grants`,
+        // it blocks on `commands` without holding `private_field_grants`, so
+        // `DROP SCHEMA ... CASCADE` completes without `40P01` and listing fails
+        // closed with `GrantNotActive` via the missing-schema savepoint.
+        let bc2 = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&admin, &bc2, AccessLevel::Admin),
+            Some(&superadmin.id),
+        )
+        .await
+        .unwrap();
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&grantor, &bc2, AccessLevel::Write),
+            Some(&superadmin.id),
+        )
+        .await
+        .unwrap();
+        let grant_2 = blanket_grant(&grantor, &grantee, &bc2);
+        db::grant_private_field_access_with_trail(&pool, &grant_2)
+            .await
+            .unwrap();
+
+        let schema2_name = format!("bc_{}", bc2.name);
+        let schema2_ident = format!("\"{schema2_name}\"");
+        let mut del_tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT name FROM bounded_contexts WHERE name = $1 FOR UPDATE")
+            .bind(&bc2.name)
+            .fetch_optional(&mut *del_tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "SELECT role_id FROM role_access_mappings \
+             WHERE bounded_context = $1 AND status = 'active' ORDER BY role_id FOR UPDATE",
+        )
+        .bind(&bc2.name)
+        .fetch_all(&mut *del_tx)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {schema2_ident}.private_field_grants IN SHARE ROW EXCLUSIVE MODE"
+        )))
+        .execute(&mut *del_tx)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {schema2_ident}.commands IN ACCESS EXCLUSIVE MODE"
+        )))
+        .execute(&mut *del_tx)
+        .await
+        .unwrap();
+
+        let list2_task = {
+            let pool = pool.clone();
+            let admin_id = admin.id.clone();
+            let bc2_name = bc2.name.clone();
+            let grantor_id = grantor.id.clone();
+            tokio::spawn(async move {
+                db::list_private_field_grants_snapshot(
+                    &pool,
+                    &admin_id,
+                    &bc2_name,
+                    Some(&grantor_id),
+                )
+                .await
+            })
+        };
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let waiting: Option<(i32,)> = sqlx::query_as(
+                "SELECT l.pid \
+                 FROM pg_locks l \
+                 JOIN pg_class c ON c.oid = l.relation \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 \
+                   AND c.relname = 'commands' \
+                   AND l.mode = 'AccessShareLock' \
+                   AND NOT l.granted \
+                 LIMIT 1",
+            )
+            .bind(&schema2_name)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if waiting.is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "list_private_field_grants_snapshot did not block on {schema2_name}.commands"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // Now finish `DROP SCHEMA ... CASCADE` on `del_tx`: if listing had
+        // locked `private_field_grants` before `commands`, this would deadlock
+        // with `40P01`.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA {schema2_ident} CASCADE"
+        )))
+        .execute(&mut *del_tx)
+        .await
+        .expect("DROP SCHEMA CASCADE must not deadlock with listing waiting on commands");
+        sqlx::query("DELETE FROM bounded_contexts WHERE name = $1")
+            .bind(&bc2.name)
+            .execute(&mut *del_tx)
+            .await
+            .unwrap();
+        skilj_core::db::commit(del_tx).await.unwrap();
+
+        let list2_err = tokio::time::timeout(std::time::Duration::from_secs(15), list2_task)
+            .await
+            .expect("reverse-interleaving listing must finish after deletion commits")
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(
+            list2_err,
+            skilj_core::Error::AccessControl(access_control::Error::GrantNotActive)
+        ));
+    });
+}
+
+/// Regression for CODE-14: `grant_private_field_access_with_trail` rejects
+/// non-active or pre-revoked `PrivateFieldGrant` inputs instead of silently
+/// resetting them to `Active` and persisting them.
+#[test]
+fn revoked_private_field_grant_input_is_rejected_without_persisting() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.read().await;
+        let grantor = seed_role(&pool).await;
+        let grantee = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &unscoped_mapping(&grantor, &bc, AccessLevel::Write),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let revoked_status_only = PrivateFieldGrant {
+            status: TokenStatus::Revoked,
+            revoked_at: None,
+            ..blanket_grant(&grantor, &grantee, &bc)
+        };
+        let active_with_revoked_at = PrivateFieldGrant {
+            status: TokenStatus::Active,
+            revoked_at: Some(now()),
+            ..blanket_grant(&grantor, &grantee, &bc)
+        };
+        let revoked_status_and_timestamp = PrivateFieldGrant {
+            status: TokenStatus::Revoked,
+            revoked_at: Some(now()),
+            ..blanket_grant(&grantor, &grantee, &bc)
+        };
+
+        for bad in [
+            revoked_status_only,
+            active_with_revoked_at,
+            revoked_status_and_timestamp,
+        ] {
+            let err = db::grant_private_field_access_with_trail(&pool, &bad)
+                .await
+                .expect_err("non-active private-field grant input must be rejected");
+            assert!(
+                matches!(
+                    err,
+                    skilj_core::Error::AccessControl(
+                        access_control::Error::PrivateFieldGrantNotActive
+                    )
+                ),
+                "expected PrivateFieldGrantNotActive, got {err:?}"
+            );
+            assert!(db::get_private_field_grant(&pool, &bc.name, &bad.id)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(private_field_events(&pool, &bad.id).await.is_empty());
+        }
+    });
+}
+
+/// Regression for CODE-13, CONC-6, and CODE-15: `grant_private_field_access_with_trail`
+/// holds `FOR SHARE OF m` on the grantor's active mapping and locks `{schema}.event_types`
+/// / `{schema}.command_types` `FOR SHARE` before reloading and validating a named record,
+/// so concurrent type re-registrations tightening `owner_tag_key` serialize with the
+/// grant transaction in both directions and cannot leave an out-of-scope grant committed.
+#[test]
+fn private_field_grant_locks_record_type_against_concurrent_owner_tightening() {
+    use skilj_core::event_store::{Command, CommandType, Event, EventType};
+    use skilj_core::shared::{Metadata, PrivateField, PrivateFieldKind, Tag, TagMapping};
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let superadmin = seed_superadmin(&pool).await;
+        let grantor = seed_role(&pool).await;
+        let grantee = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &scoped_mapping(&grantor, &bc, AccessLevel::Write, Some("acme")),
+            Some(&superadmin.id),
+        )
+        .await
+        .unwrap();
+
+        let schema = r#"{"type":"object","properties":{"company_id":{"type":"string"},"note":{"type":"string"}}}"#;
+        let tag_mappings = vec![TagMapping {
+            key: "company".into(),
+            field: "company_id".into(),
+            blind: false,
+        }];
+        let private_fields = vec![PrivateField {
+            field: "note".into(),
+            kind: PrivateFieldKind::Own,
+            capability: None,
+            addressee_field: None,
+        }];
+        let make_et = |name: &str, owner_tag_key: Option<&str>| EventType {
+            bounded_context: bc.clone(),
+            name: name.into(),
+            schema: schema.into(),
+            schema_version: 1,
+            tag_mappings: tag_mappings.clone(),
+            owner_tag_key: owner_tag_key.map(str::to_string),
+            sensitive_fields: Vec::new(),
+            private_fields: private_fields.clone(),
+            blob_fields: Vec::new(),
+            external_creation_allowed: false,
+            direct_creation_allowed: true,
+            system_triggered_allowed: false,
+            system_triggered_schedule: None,
+            missed_occurrence_policy: None,
+            schedule_position: None,
+            last_fired_at: None,
+            event_read_allowed: true,
+        };
+        let ownerless_et = make_et("CaseNoteAdded", None);
+        let ownerless_ct = CommandType {
+            bounded_context: bc.clone(),
+            name: "AddCaseNote".into(),
+            schema: schema.into(),
+            schema_version: 1,
+            tag_mappings: tag_mappings.clone(),
+            owner_tag_key: None,
+            sensitive_fields: Vec::new(),
+            private_fields: private_fields.clone(),
+            blob_fields: Vec::new(),
+            rest_trigger_allowed: false,
+        };
+        let reverse_et = make_et("UnownedNote", None);
+        db::upsert_event_type(&pool, &ownerless_et).await.unwrap();
+        db::upsert_command_type(&pool, &ownerless_ct).await.unwrap();
+        db::upsert_event_type(&pool, &reverse_et).await.unwrap();
+
+        let payload = r#"{"company_id":"globex","note":"secret"}"#.to_string();
+        let tags = vec![Tag {
+            key: "company".into(),
+            value: Some("globex".into()),
+        }];
+        let cmd = Command {
+            id: generate_token_id(),
+            bounded_context: bc.clone(),
+            command_type: ownerless_ct.clone(),
+            payload: payload.clone(),
+            metadata: Metadata {
+                r#type: "AddCaseNote".into(),
+                version: 1,
+                client_id: grantor.id.clone(),
+                created_at: now(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            encryption_keys: Vec::new(),
+            consistency_tags: tags.clone(),
+            consistency_query: Vec::new(),
+            consistency_boundary: None,
+        };
+        let mut seed_tx = pool.begin().await.unwrap();
+        let seq1 = db::next_sequence(&mut *seed_tx, &bc.name).await.unwrap();
+        let cmd_row_id = db::insert_command(&mut seed_tx, &cmd, &[]).await.unwrap();
+        let ev1 = Event {
+            bounded_context: bc.clone(),
+            event_type: ownerless_et.clone(),
+            payload: payload.clone(),
+            metadata: Metadata {
+                r#type: "CaseNoteAdded".into(),
+                version: 1,
+                client_id: grantor.id.clone(),
+                created_at: now(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence: seq1,
+            tags: tags.clone(),
+            encryption_keys: Vec::new(),
+            origin: EventOrigin::CommandTriggered {
+                command: Box::new(cmd.clone()),
+            },
+        };
+        db::insert_event(&mut *seed_tx, &ev1, Some(cmd_row_id))
+            .await
+            .unwrap();
+        let seq2 = db::next_sequence(&mut *seed_tx, &bc.name).await.unwrap();
+        let ev2 = Event {
+            bounded_context: bc.clone(),
+            event_type: reverse_et.clone(),
+            payload,
+            metadata: Metadata {
+                r#type: "UnownedNote".into(),
+                version: 1,
+                client_id: grantor.id.clone(),
+                created_at: now(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence: seq2,
+            tags,
+            encryption_keys: Vec::new(),
+            origin: EventOrigin::DirectlyCreated,
+        };
+        db::insert_event(&mut *seed_tx, &ev2, None).await.unwrap();
+        db::commit(seed_tx).await.unwrap();
+
+        let schema_ident = format!("\"bc_{}\"", bc.name);
+        // Reserve a dedicated observer connection before taking any locks
+        // (including `admin.sequence`) so polling cannot starve behind
+        // parallel trail writers competing for the shared pool (CONC-13).
+        let (observer_pool, _) = single_connection_pool(&pool).await;
+
+        // 1. Event-type tightening race + CODE-15 / CONC-12 grantor `FOR SHARE OF m` check.
+        let (blocker_pool, blocker_pid) = single_connection_pool(&pool).await;
+        let (writer_pool, writer_pid) = single_connection_pool(&pool).await;
+        let (upd_pool, upd_pid) = single_connection_pool(&pool).await;
+        let mut blocker_tx = blocker_pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM {schema_ident}.event_types WHERE name = 'CaseNoteAdded' FOR UPDATE"
+        )))
+        .fetch_one(&mut *blocker_tx)
+        .await
+        .unwrap();
+
+        let ev_grant = PrivateFieldGrant {
+            event_sequence: Some(ev1.sequence),
+            field: Some("note".into()),
+            ..blanket_grant(&grantor, &grantee, &bc)
+        };
+        let ev_grant_id = ev_grant.id.clone();
+        let writer = tokio::spawn(async move {
+            let res = db::grant_private_field_access_with_trail(&writer_pool, &ev_grant).await;
+            writer_pool.close().await;
+            res
+        });
+
+        wait_until_pid_blocked_by(
+            &observer_pool,
+            blocker_pid,
+            writer_pid,
+            "grant_private_field_access_with_trail waiting on event_types FOR SHARE",
+        )
+        .await;
+
+        // CODE-15 / CONC-12: while paused on event_types, writer must hold `FOR SHARE OF m`
+        // on grantor's active mapping so `writer_pid` specifically blocks `upd_pid`.
+        let (u_grantor, u_bc, u_root) = (grantor.id.clone(), bc.name.clone(), superadmin.id.clone());
+        let upd_task = tokio::spawn(async move {
+            let probe = BTreeSet::from(["probe".to_string()]);
+            let res = db::set_mapping_delegable_with_trail(
+                &upd_pool, &u_grantor, &u_bc, &probe, &u_root,
+            )
+            .await;
+            upd_pool.close().await;
+            res
+        });
+        wait_until_pid_blocked_by(
+            &observer_pool,
+            writer_pid,
+            upd_pid,
+            "mapping update waiting on grantor's FOR SHARE OF m lock",
+        )
+        .await;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema_ident}.event_types SET owner_tag_key = 'company' WHERE name = 'CaseNoteAdded'"
+        )))
+        .execute(&mut *blocker_tx)
+        .await
+        .unwrap();
+        db::commit(blocker_tx).await.unwrap();
+        blocker_pool.close().await;
+
+        let err = writer
+            .await
+            .unwrap()
+            .expect_err("private-field writer must reject event whose type gained owner_tag_key");
+        assert_eq!(err.code(), access_control::Error::GrantScopeMismatch.code());
+        assert!(db::get_private_field_grant(&pool, &bc.name, &ev_grant_id)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(private_field_events(&pool, &ev_grant_id).await.is_empty());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(10), upd_task)
+                .await
+                .expect("mapping update must finish after private-field writer rolls back")
+                .unwrap()
+                .unwrap()
+        );
+
+        // 2. Command-type tightening race.
+        let (cmd_blocker_pool, cmd_blocker_pid) = single_connection_pool(&pool).await;
+        let (cmd_writer_pool, cmd_writer_pid) = single_connection_pool(&pool).await;
+        let mut cmd_blocker_tx = cmd_blocker_pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM {schema_ident}.command_types WHERE name = 'AddCaseNote' FOR UPDATE"
+        )))
+        .fetch_one(&mut *cmd_blocker_tx)
+        .await
+        .unwrap();
+
+        let cmd_grant = PrivateFieldGrant {
+            command_id: Some(cmd.id.clone()),
+            field: Some("note".into()),
+            ..blanket_grant(&grantor, &grantee, &bc)
+        };
+        let cmd_grant_id = cmd_grant.id.clone();
+        let cmd_writer = tokio::spawn(async move {
+            let res = db::grant_private_field_access_with_trail(&cmd_writer_pool, &cmd_grant).await;
+            cmd_writer_pool.close().await;
+            res
+        });
+
+        wait_until_pid_blocked_by(
+            &observer_pool,
+            cmd_blocker_pid,
+            cmd_writer_pid,
+            "grant_private_field_access_with_trail waiting on command_types FOR SHARE",
+        )
+        .await;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {schema_ident}.command_types SET owner_tag_key = 'company' WHERE name = 'AddCaseNote'"
+        )))
+        .execute(&mut *cmd_blocker_tx)
+        .await
+        .unwrap();
+        db::commit(cmd_blocker_tx).await.unwrap();
+        cmd_blocker_pool.close().await;
+
+        let cmd_err = cmd_writer
+            .await
+            .unwrap()
+            .expect_err("private-field writer must reject command whose type gained owner_tag_key");
+        assert_eq!(
+            cmd_err.code(),
+            access_control::Error::GrantScopeMismatch.code()
+        );
+        assert!(db::get_private_field_grant(&pool, &bc.name, &cmd_grant_id)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(private_field_events(&pool, &cmd_grant_id).await.is_empty());
+
+        // 3. Reverse order: while grant holds `FOR SHARE` on `event_types` and waits
+        // on admin's sequence lock, concurrent `upsert_event_type` tightening
+        // `owner_tag_key` blocks until the grant transaction commits.
+        let (seq_pool, seq_pid) = single_connection_pool(&pool).await;
+        let (rev_writer_pool, rev_writer_pid) = single_connection_pool(&pool).await;
+        let (upsert_pool, upsert_pid) = single_connection_pool(&pool).await;
+        let mut seq_tx = seq_pool.begin().await.unwrap();
+        let _ = db::next_sequence(&mut *seq_tx, ADMIN_BOUNDED_CONTEXT_NAME)
+            .await
+            .unwrap();
+
+        let rev_grant = PrivateFieldGrant {
+            event_sequence: Some(ev2.sequence),
+            field: Some("note".into()),
+            ..blanket_grant(&grantor, &grantee, &bc)
+        };
+        let rev_grant_id = rev_grant.id.clone();
+        let rev_writer = tokio::spawn(async move {
+            let res = db::grant_private_field_access_with_trail(&rev_writer_pool, &rev_grant).await;
+            rev_writer_pool.close().await;
+            res
+        });
+
+        wait_until_pid_transitively_blocked_by(
+            &observer_pool,
+            seq_pid,
+            rev_writer_pid,
+            "private-field writer waiting on admin sequence lock",
+        )
+        .await;
+
+        let tightened_reverse_et = make_et("UnownedNote", Some("company"));
+        let upsert_task = tokio::spawn(async move {
+            let res = db::upsert_event_type(&upsert_pool, &tightened_reverse_et).await;
+            upsert_pool.close().await;
+            res
+        });
+
+        wait_until_pid_blocked_by(
+            &observer_pool,
+            rev_writer_pid,
+            upsert_pid,
+            "upsert_event_type waiting on event_types FOR SHARE",
+        )
+        .await;
+
+        // Roll back `seq_tx` so no gap is left in the admin sequence.
+        seq_tx.rollback().await.unwrap();
+        seq_pool.close().await;
+        observer_pool.close().await;
+
+        tokio::time::timeout(std::time::Duration::from_secs(15), rev_writer)
+            .await
+            .expect("private-field writer must commit once sequence lock releases")
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(15), upsert_task)
+            .await
+            .expect("upsert_event_type must complete after private-field writer commits")
+            .unwrap()
+            .unwrap();
+        assert!(db::get_private_field_grant(&pool, &bc.name, &rev_grant_id)
+            .await
+            .unwrap()
+            .is_some());
+    });
+}
+
+/// Regression for CODE-17: revoking an unrelated bounded-context creator role
+/// between hydrating the acting admin mapping and locking the target mapping
+/// under `READ COMMITTED` must not cause a false `GrantBoundedContextMismatch`
+/// (`check_capability_actor` compares contexts with `BoundedContext::same_as`, §179).
+#[test]
+fn capability_grant_succeeds_when_unrelated_context_creator_revoked_mid_flight() {
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.write().await;
+        let superadmin = seed_superadmin(&pool).await;
+        let creator = seed_superadmin(&pool).await;
+        let mut roles = vec![seed_role(&pool).await, seed_role(&pool).await];
+        roles.sort_by(|a, b| a.id.cmp(&b.id));
+        let target = roles.pop().unwrap();
+        let admin = roles.pop().unwrap();
+        assert!(admin.id < target.id);
+
+        let bc = BoundedContext {
+            name: format!("bc_{}", generate_token_id()),
+            status: BoundedContextStatus::Active,
+            created_at: now(),
+            created_by: ContextCreator::SuperadminCreator {
+                role: creator.clone(),
+            },
+            template: None,
+        };
+        db::insert_bounded_context(&pool, &bc).await.unwrap();
+
+        let mut admin_mapping = scoped_mapping(&admin, &bc, AccessLevel::Admin, Some("tenant-a"));
+        admin_mapping.delegable = BTreeSet::from(["staff".to_string()]);
+        db::grant_role_access_mapping_with_trail(&pool, &admin_mapping, Some(&superadmin.id))
+            .await
+            .unwrap();
+        db::grant_role_access_mapping_with_trail(
+            &pool,
+            &scoped_mapping(&target, &bc, AccessLevel::Write, Some("tenant-a")),
+            Some(&superadmin.id),
+        )
+        .await
+        .unwrap();
+
+        let (observer_pool, _) = single_connection_pool(&pool).await;
+        let (blocker_pool, blocker_pid) = single_connection_pool(&pool).await;
+        let (writer_pool, writer_pid) = single_connection_pool(&pool).await;
+
+        let mut blocker_tx = blocker_pool.begin().await.unwrap();
+        // Block the acting `admin` mapping row (first in ascending `role_id`
+        // order): `writer` starts `admin`'s `SELECT ... FOR SHARE OF m` (taking
+        // a `READ COMMITTED` snapshot with `creator.status == Active`) and
+        // pauses before `target`'s `SELECT` begins. Revoking `creator` while
+        // paused and rolling back `blocker_tx` without modifying `admin`'s row
+        // guarantees `admin_mapping` hydrates `creator.status == Active` while
+        // `target_mapping`'s subsequent `SELECT` hydrates `creator.status ==
+        // Revoked` (CODE-17 / CODE-20 / CONC-14).
+        sqlx::query(
+            "SELECT role_id FROM role_access_mappings \
+             WHERE role_id = $1 AND bounded_context = $2 AND status = 'active' FOR UPDATE",
+        )
+        .bind(&admin.id)
+        .bind(&bc.name)
+        .fetch_one(&mut *blocker_tx)
+        .await
+        .unwrap();
+
+        let (t_id, bc_name, a_id) = (target.id.clone(), bc.name.clone(), admin.id.clone());
+        let writer = tokio::spawn(async move {
+            let res = db::change_mapping_capability_checked_with_trail(
+                &writer_pool,
+                &t_id,
+                &bc_name,
+                "staff",
+                true,
+                &a_id,
+                true,
+            )
+            .await;
+            writer_pool.close().await;
+            res
+        });
+
+        wait_until_pid_blocked_by(
+            &observer_pool,
+            blocker_pid,
+            writer_pid,
+            "writer waiting on admin mapping lock while creator is active",
+        )
+        .await;
+
+        // Revoke the unrelated context creator role while `admin`'s SELECT is
+        // paused on its pre-revoke snapshot, before `target`'s SELECT starts.
+        let revoked_creator = Role {
+            status: RoleStatus::Revoked,
+            revoked_at: Some(now()),
+            ..creator
+        };
+        db::revoke_role_and_mappings(&pool, &revoked_creator, &superadmin.id)
+            .await
+            .unwrap();
+
+        blocker_tx.rollback().await.unwrap();
+        blocker_pool.close().await;
+        observer_pool.close().await;
+
+        let updated = writer
+            .await
+            .unwrap()
+            .expect("revoking unrelated context creator mid-flight must not trigger GrantBoundedContextMismatch");
+        assert!(updated.capabilities.contains("staff"));
+        assert!(kinds(&trail(&pool, &target, &bc).await)
+            .contains(&AccessEventKind::CapabilityGranted));
+        assert!(matches!(
+            db::get_bounded_context(&pool, &bc.name)
+                .await
+                .unwrap()
+                .unwrap()
+                .created_by,
+            ContextCreator::SuperadminCreator { role } if role.status == RoleStatus::Revoked
+        ));
+    });
+}
+
+/// Regression for CONC-16: `grant_private_field_access_with_trail` conditionally
+/// projects `payload` when an `Addressed` private field is checked (accepting
+/// the addressed party and rejecting non-addressees), while `Own`-only shares
+/// succeed on large records without transferring the record payload.
+#[test]
+fn addressed_private_field_grant_loads_payload_while_own_grant_elides_it() {
+    use skilj_core::event_store::{Command, CommandType, Event, EventType};
+    use skilj_core::shared::{Metadata, PrivateField, PrivateFieldKind, Tag, TagMapping};
+
+    runtime().block_on(async {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let _serial = ROLE_LOCK_OR_SCHEMA_DROP.read().await;
+        let creator = seed_role(&pool).await;
+        let recipient = seed_role(&pool).await;
+        let bystander = seed_role(&pool).await;
+        let grantee = seed_role(&pool).await;
+        let bc = seed_bounded_context(&pool).await;
+
+        for role in [&creator, &recipient, &bystander] {
+            db::grant_role_access_mapping_with_trail(
+                &pool,
+                &scoped_mapping(role, &bc, AccessLevel::Write, Some("acme")),
+                None,
+            )
+            .await
+            .unwrap();
+        }
+
+        let schema = r#"{"type":"object","properties":{"company_id":{"type":"string"},"recipient":{"type":"string"},"own_note":{"type":"string"},"recipient_note":{"type":"string"}}}"#;
+        let tag_mappings = vec![TagMapping {
+            key: "company".into(),
+            field: "company_id".into(),
+            blind: false,
+        }];
+        let private_fields = vec![
+            PrivateField {
+                field: "own_note".into(),
+                kind: PrivateFieldKind::Own,
+                capability: None,
+                addressee_field: None,
+            },
+            PrivateField {
+                field: "recipient_note".into(),
+                kind: PrivateFieldKind::Addressed,
+                capability: None,
+                addressee_field: Some("recipient".into()),
+            },
+        ];
+        let et = EventType {
+            bounded_context: bc.clone(),
+            name: "MixedPrivateNote".into(),
+            schema: schema.into(),
+            schema_version: 1,
+            tag_mappings: tag_mappings.clone(),
+            owner_tag_key: Some("company".into()),
+            sensitive_fields: Vec::new(),
+            private_fields: private_fields.clone(),
+            blob_fields: Vec::new(),
+            external_creation_allowed: false,
+            direct_creation_allowed: true,
+            system_triggered_allowed: false,
+            system_triggered_schedule: None,
+            missed_occurrence_policy: None,
+            schedule_position: None,
+            last_fired_at: None,
+            event_read_allowed: true,
+        };
+        let ct = CommandType {
+            bounded_context: bc.clone(),
+            name: "RecordMixedPrivateNote".into(),
+            schema: schema.into(),
+            schema_version: 1,
+            tag_mappings,
+            owner_tag_key: Some("company".into()),
+            sensitive_fields: Vec::new(),
+            private_fields,
+            blob_fields: Vec::new(),
+            rest_trigger_allowed: false,
+        };
+        db::upsert_event_type(&pool, &et).await.unwrap();
+        db::upsert_command_type(&pool, &ct).await.unwrap();
+
+        let payload = format!(
+            r#"{{"company_id":"acme","recipient":"{}","own_note":"mine","recipient_note":"yours","pad":"{}"}}"#,
+            recipient.external_subject,
+            "x".repeat(64 * 1024)
+        );
+        let tags = vec![Tag {
+            key: "company".into(),
+            value: Some("acme".into()),
+        }];
+        let cmd = Command {
+            id: generate_token_id(),
+            bounded_context: bc.clone(),
+            command_type: ct,
+            payload: payload.clone(),
+            metadata: Metadata {
+                r#type: "RecordMixedPrivateNote".into(),
+                version: 1,
+                client_id: creator.id.clone(),
+                created_at: now(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            encryption_keys: Vec::new(),
+            consistency_tags: tags.clone(),
+            consistency_query: Vec::new(),
+            consistency_boundary: None,
+        };
+        let mut tx = pool.begin().await.unwrap();
+        let seq = db::next_sequence(&mut *tx, &bc.name).await.unwrap();
+        let cmd_row_id = db::insert_command(&mut tx, &cmd, &[]).await.unwrap();
+        let ev = Event {
+            bounded_context: bc.clone(),
+            event_type: et,
+            payload,
+            metadata: Metadata {
+                r#type: "MixedPrivateNote".into(),
+                version: 1,
+                client_id: creator.id.clone(),
+                created_at: now(),
+                correlation_id: None,
+                causation_id: None,
+            },
+            sequence: seq,
+            tags,
+            encryption_keys: Vec::new(),
+            origin: EventOrigin::CommandTriggered {
+                command: Box::new(cmd.clone()),
+            },
+        };
+        db::insert_event(&mut *tx, &ev, Some(cmd_row_id))
+            .await
+            .unwrap();
+        db::commit(tx).await.unwrap();
+
+        // Addressed recipient can share `recipient_note` (and record-level `None`) on
+        // both the event and command; bystander is rejected with NotDefaultPrivateReader.
+        for g in [
+            PrivateFieldGrant {
+                event_sequence: Some(ev.sequence),
+                field: Some("recipient_note".into()),
+                ..blanket_grant(&recipient, &grantee, &bc)
+            },
+            PrivateFieldGrant {
+                event_sequence: Some(ev.sequence),
+                field: None,
+                ..blanket_grant(&recipient, &grantee, &bc)
+            },
+            PrivateFieldGrant {
+                command_id: Some(cmd.id.clone()),
+                field: Some("recipient_note".into()),
+                ..blanket_grant(&recipient, &grantee, &bc)
+            },
+            PrivateFieldGrant {
+                event_sequence: Some(ev.sequence),
+                field: Some("own_note".into()),
+                ..blanket_grant(&creator, &grantee, &bc)
+            },
+            PrivateFieldGrant {
+                command_id: Some(cmd.id.clone()),
+                field: Some("own_note".into()),
+                ..blanket_grant(&creator, &grantee, &bc)
+            },
+        ] {
+            db::grant_private_field_access_with_trail(&pool, &g)
+                .await
+                .unwrap();
+        }
+
+        for denied in [
+            PrivateFieldGrant {
+                event_sequence: Some(ev.sequence),
+                field: Some("recipient_note".into()),
+                ..blanket_grant(&bystander, &grantee, &bc)
+            },
+            PrivateFieldGrant {
+                command_id: Some(cmd.id.clone()),
+                field: Some("recipient_note".into()),
+                ..blanket_grant(&bystander, &grantee, &bc)
+            },
+        ] {
+            let err = db::grant_private_field_access_with_trail(&pool, &denied)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code(),
+                access_control::Error::NotDefaultPrivateReader.code()
             );
         }
     });

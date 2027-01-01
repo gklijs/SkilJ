@@ -1277,7 +1277,7 @@ pub async fn blob_access_for_mapping(
         return Ok(false);
     };
     let grants =
-        schema::list_active_private_field_grants_for_grantee_with_bc(pool, &bc, &mapping.role)
+        super::list_active_private_field_grants_for_grantee_with_bc(pool, &bc, &mapping.role)
             .await?;
     let no_key = |_: &str, _: &str| None;
     let mut after = -1;
